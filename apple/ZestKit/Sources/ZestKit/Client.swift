@@ -123,6 +123,15 @@ public actor ZestClient {
     public func progress(_ item: String, position: Double, duration: Double) async throws { try await retrying { try await $0.progress(item, position: position, duration: duration) } }
     /// Marks an item as watched, or forgets that it was started.
     public func setWatched(_ item: String, _ watched: Bool) async throws { try await retrying { try await $0.watched(item, watched) } }
+    /// Videos that need someone to say what they are, clearest problems first.
+    public func unidentified() async throws -> [Unidentified] { try await retrying { try await $0.unidentified() } }
+    /// Titles it could be. Searches online only if the library has that turned on.
+    public func suggestions(_ item: String, kind: Library.Kind? = nil, query: String = "") async throws -> Suggestions { try await retrying { try await $0.suggestions(item, kind: kind, query: query) } }
+    public func identify(_ item: String, as d: Identification) async throws { try await retrying { try await $0.identify(item, d) } }
+    /// Accepts the names of all films that only lack a year.
+    public func keepNames() async throws { try await retrying { try await $0.keepNames() } }
+    /// Goes back to what the file name says, at the server’s next scan.
+    public func forgetIdentity(_ item: String) async throws { try await retrying { try await $0.forgetIdentity(item) } }
     public func list() async throws -> Listing { try await retrying { try await $0.list() } }
     public func details(_ item: String) async throws -> MediaDetails { try await retrying { try await $0.details(item) } }
     /// The original image file. `show` asks for the whole series' poster.

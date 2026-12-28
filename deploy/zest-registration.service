@@ -4,8 +4,9 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-# Holds OMDB_API_KEY=... and is readable by root only. Metadata lookups are off without it.
+# The OMDb key and the PostgreSQL connection. Readable by root only. See zest-registration.env.example.
 EnvironmentFile=-/etc/zest-registration.env
+# --data is used only if no PostgreSQL connection is set.
 # Listens on this machine only. nginx handles HTTPS and passes requests on.
 ExecStart=/opt/zest-registration/zest-registration --port 42430 --data ${STATE_DIRECTORY}/central.db
 Restart=on-failure

@@ -15,6 +15,7 @@ class Omdb(http.server.BaseHTTPRequestHandler):
         q = {k: v[0] for k, v in urllib.parse.parse_qs(self.path.split("?")[1]).items()}; asked.append(q)
         if mode["fail"]: j = {"Response": "False", "Error": "Request limit reached!"}
         elif q.get("i") == "tt7654321": j = {"Title": "Right Show", "Season": q["Season"], "Episodes": [{"Title": "Right Episode", "Episode": "1", "imdbRating": "7.7", "imdbID": "tt0000011"}], "Response": "True"} if "Season" in q else {"Title": "Right Show", "Type": "series", "Year": "2010–", "Plot": "The right one.", "Genre": "Drama", "imdbID": "tt7654321", "Response": "True"}
+        elif "s" in q: j = {"Search": [{"Title": "Heat", "Year": "1995", "imdbID": "tt0113277", "Type": "movie", "Poster": "https://example.com/h.jpg"}, {"Title": "Bad", "Year": "2000", "imdbID": "<x>"}], "totalResults": "2", "Response": "True"} if q["s"] == "heat" else {"Response": "False", "Error": "Too many results."}
         elif "Season" in q and q["t"] == "Firefly": j = {"Title": "Firefly", "Season": "1", "Episodes": [{"Title": "Bushwhacked", "Episode": "3", "imdbRating": "8.8", "imdbID": "tt0579528"}], "Response": "True"}
         elif q.get("t") == "Firefly": j = {"Title": "Firefly", "Year": "2002–2003", "Rated": "TV-14", "Genre": "Adventure", "Actors": "N/A", "Plot": "Space.", "imdbRating": "9.0", "imdbID": "tt0303461", "Response": "True"}
         else: j = FILMS.get(q.get("i") or q["t"].lower(), {"Response": "False", "Error": "Movie not found!"})
@@ -58,6 +59,12 @@ try:
     mode["fail"] = True; ok(L(type="film", title="Later")[0] == 503, "upstream trouble is not a miss"); mode["fail"] = False
     ok(L(type="film", title="Later")[1] == {"found": False}, "tried again afterwards"); n = len(asked); ok(n == 6 and L(type="film", title="Over limit")[0] == 503 and len(asked) == n, "daily limit"); ok(L(type="film", title="The Matrix", year=1999)[1]["found"], "cached titles still work at the limit")
     procs[0].terminate(); procs[0].wait(); procs[0] = cache(); ok(L(type="film", title="Over limit")[0] == 503, "limit survives a restart"); procs[0].terminate(); procs[0].wait(); procs[0] = cache(1000)
+    n = len(asked); s, d = L(type="search", kind="film", title="heat"); ok(s == 200 and d["data"]["results"] == [{"title": "Heat", "year": 1995, "imdb": "tt0113277"}] and asked[-1]["type"] == "movie", f"search {d}")
+    L(type="search", kind="film", title="HEAT"); ok(len(asked) == n + 1, "searches are cached"); ok(L(type="search", kind="series", title="a")[1] == {"found": False}, "too short a search")
+    find = lambda title, url=cport: subprocess.run([regtest, f"https://127.0.0.1:{url}", root / "c.pem", root / "search.db", "films", title], capture_output=True, text=True).stdout.strip(); n = len(asked)
+    ok(json.loads(find("  HEAT ")) == [{"title": "Heat", "year": 1995, "imdb": "tt0113277"}] and len(asked) == n, "a home server's search uses the shared copy")
+    ok(json.loads(find("heat", 9)) == json.loads(find("heat")) and find("other", 9) == "none", "and keeps its own, so repeats are not sent at all"); ok(find("zz") == "[]", "nothing found")
+    for bad in (dict(type="search", title="heat"), dict(type="search", kind="home", title="heat"), dict(type="film", kind="film", title="heat")): ok(L(**bad)[0] == 400, f"refused {bad}")
     old = ssl.create_default_context(cafile=root / "c.pem"); old.maximum_version = ssl.TLSVersion.TLSv1_2
     try: old.wrap_socket(socket.create_connection(("127.0.0.1", cport)), server_hostname="127.0.0.1"); ok(False, "old TLS refused")
     except (ssl.SSLError, OSError): ok(True, "")
@@ -89,7 +96,7 @@ try:
         ok(line in ("POST /v1/message HTTP/1.1", "GET /v1/key HTTP/1.1") and {k.lower() for k in h} <= {"host", "accept", "connection", "content-type", "content-length"}, f"nothing extra is sent: {line} {h}")
     ok(sum(l.startswith("GET") for l, _, _ in relayed) == 1, "the key is fetched once"); seen = json.dumps([[a, h, b.decode()] for a, h, b in relayed])
     ok(not any(x in seen for x in ("Matrix", "Firefly", "film", "season", "metadata", "hacker", "Mystery", "tt7654321", "Private Party", "Quiet Film", ".mp4", str(root), "tt0133093")), "a proxy in between sees no titles, IDs or kind of request")
-    for q in asked: ok(set(q) <= {"apikey", "plot", "r", "t", "i", "y", "type", "Season"}, "only the agreed fields reach OMDb")
+    for q in asked: ok(set(q) <= {"apikey", "plot", "r", "t", "s", "i", "y", "type", "Season"}, "only the agreed fields reach OMDb")
     ok(not any("Private" in str(q) or "Quiet" in str(q) or "secret-file" in str(q) and q.get("i") for q in asked), "home videos and opted-out libraries never leave")
     # behind a proxy: plain HTTP on this machine only, taking the visitor's address from the proxy
     pp = random.randrange(49200, 49900); procs.append(subprocess.Popen([cachebin, "--data", root / "p.db", "--port", str(pp)], stdout=subprocess.DEVNULL, env={k: v for k, v in os.environ.items() if k != "OMDB_API_KEY"})); wait(pp)

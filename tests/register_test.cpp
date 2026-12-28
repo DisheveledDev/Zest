@@ -2,6 +2,7 @@
 #include <ctime>
 #include <iostream>
 #include "http.hpp"
+#include "server.hpp"
 #include "zest/registration.hpp"
 using namespace zest;
 static int failures = 0, checks = 0;
@@ -10,6 +11,12 @@ int main(int argc, char** argv) try {
   if (argc < 2) return 2;
   Fetch f{argc > 2 ? argv[2] : "", ""};
   CentralClient central(argv[1], f);
+  if (argc == 6) {  // URL CA DATABASE KIND TITLE: a search as the home server does it
+    Catalog c(argv[3]);
+    auto r = searchTitles(c, {argv[1], argv[2], ""}, argv[4], argv[5], 0);
+    std::cout << (r ? r->dump() : "none") << "\n";
+    return 0;
+  }
   if (argc == 5) {  // URL CA WHAT BODY: one call, for the Python test
     auto [status, body] = central.call(argv[3], Json::parse(argv[4]));
     std::cout << status << "\n" << body.dump() << "\n";

@@ -180,7 +180,7 @@ int main() {
   {  // a library made before series had their own year
     { Catalog old(dir / "old.db"); old.addLibrary("TV", "tv", {(dir / "tv2").string()}); old.scan(); }
     sqlite3* db; sqlite3_open((dir / "old.db").c_str(), &db);
-    CHECK(sqlite3_exec(db, "ALTER TABLE item DROP COLUMN found_show; ALTER TABLE item DROP COLUMN found_year; ALTER TABLE item DROP COLUMN imdb; ALTER TABLE item DROP COLUMN last; ALTER TABLE subtitle DROP COLUMN kind; DROP TABLE progress; DROP TABLE profile_library; DROP TABLE profile; DROP TABLE show_match; ALTER TABLE item DROP COLUMN show_year; PRAGMA user_version = 2;", nullptr, nullptr, nullptr) == SQLITE_OK); sqlite3_close(db);
+    CHECK(sqlite3_exec(db, "ALTER TABLE item DROP COLUMN hash; ALTER TABLE item DROP COLUMN kind; ALTER TABLE item DROP COLUMN named; DROP TABLE file; DROP TABLE identity; ALTER TABLE item DROP COLUMN found_show; ALTER TABLE item DROP COLUMN found_year; ALTER TABLE item DROP COLUMN imdb; ALTER TABLE item DROP COLUMN last; ALTER TABLE subtitle DROP COLUMN kind; DROP TABLE progress; DROP TABLE profile_library; DROP TABLE profile; DROP TABLE show_match; ALTER TABLE item DROP COLUMN show_year; PRAGMA user_version = 2;", nullptr, nullptr, nullptr) == SQLITE_OK); sqlite3_close(db);
     Catalog now(dir / "old.db"); CHECK(now.items(std::nullopt, true).size() == 4); now.scan();
     int years = 0; for (auto& i : now.items(std::nullopt, true)) years += i["show_year"] == 2002;
     CHECK(years == 3);
@@ -263,6 +263,54 @@ int main() {
     CHECK(by["Jaws"]["artwork"] == false && by["Jaws"]["subtitles"] == Json({"en", "en"}) && by["Jaws 2"]["subtitles"] == Json({"en", "de"}));
     CHECK(str(*g.subtitle(by["Jaws"]["id"], 0)) == "e" && str(*g.subtitle(by["Jaws"]["id"], 1)) == "f" && g.details(by["Jaws"]["id"])->at("subtitles")[1]["kind"] == "forced");  // the full subtitles come first
     g.setOnline(fl, true); bool id = false; for (auto& w : g.wanted(99)) id |= w.request == Json{{"type", "id"}, {"imdb", "tt0113277"}}; CHECK(id && by["Heat"]["match"]["chosen"] == false);
+  }
+  {  // files are recognised after they move, and people can say what a video is
+    auto a = dir / "id1", b = dir / "id2"; auto big = [](char c) { return std::string(70000, c); };
+    put(a / "Heat.mp4", big('h')); put(a / "Firefly S01E02 The Train Job.mp4", big('f')); put(a / "Robin's party.mp4", big('r')); put(a / "Alien (1979).mp4", big('a')); put(a / "tiny.mp4", "x");
+    fs::create_directories(b);
+    { std::string v(3000000, 'v'); put(dir / "h1", v); auto h = fileHash(dir / "h1"); CHECK(h.size() == 64 && h == fileHash(dir / "h1")); fs::rename(dir / "h1", dir / "h2"); CHECK(fileHash(dir / "h2") == h); v.back() = 'w'; put(dir / "h3", v); CHECK(fileHash(dir / "h3") != h); v.back() = 'v'; v[0] = 'w'; put(dir / "h3", v); CHECK(fileHash(dir / "h3") != h); put(dir / "h3", v + "v"); CHECK(fileHash(dir / "h3") != h);
+      CHECK(fileHash(dir / "tiny-none").empty()); put(dir / "small", "x"); CHECK(fileHash(dir / "small").empty()); fs::create_symlink(dir / "h2", dir / "link"); CHECK(fileHash(dir / "link").empty()); }
+    Catalog c(dir / "identify.db"); auto films = c.addLibrary("Films", "films", {a.string(), b.string()}); c.scan();
+    auto me = *c.profile(1);
+    auto by = [&] { std::map<std::string, Json> m; for (auto& i : c.items(std::nullopt, true)) m[i["file"]] = i; return m; };
+    auto asks = [&] { std::map<std::string, std::string> m; auto u = c.unidentified(me); for (auto& v : u["videos"]) m[v["file"]] = v["reason"]; return m; };
+    CHECK((asks() == std::map<std::string, std::string>{{"Firefly S01E02 The Train Job.mp4", "wrong_kind"}, {"Heat.mp4", "no_year"}, {"Robin's party.mp4", "no_year"}, {"tiny.mp4", "no_year"}}));
+    CHECK(c.unidentified(me)["videos"][0]["reason"] == "wrong_kind" && c.page(0, &me)["unidentified"] == 4 && c.page(0, &me)["items"][0].count("file") == 0);
+    Profile kid; kid.name = "Kid"; kid.age = 12; kid.id = c.saveProfile(kid, std::nullopt); CHECK(c.unidentified(kid)["total"] == 0 && !c.page(0, &kid).contains("unidentified"));
+    auto g = c.guess(by()["Firefly S01E02 The Train Job.mp4"]["id"], "", ""); CHECK(g["guess"]["kind"] == "tv" && g["guess"]["title"] == "Firefly" && g["guess"]["season"] == 1 && g["guess"]["episode"] == 2 && g["online"] == false);
+    c.setOnline(films, true); g = c.guess(by()["Heat.mp4"]["id"], "", "Heat 1995"); CHECK(g["title"] == "Heat" && g["year"] == 1995 && g["online"] == true && c.guess(by()["Heat.mp4"]["id"], "home", "")["online"] == false);
+    // a series and a personal video in a film library
+    c.identify(by()["Firefly S01E02 The Train Job.mp4"]["id"], {"tv", "Firefly", "tt0303461", 2002, 1, 2}); auto f = by()["Firefly S01E02 The Train Job.mp4"];
+    CHECK(f["kind"] == "tv" && f["show"] == "Firefly" && f["show_year"] == 2002 && f["episode"] == 2 && f["unsure"] == "" && f["library"] == films);
+    c.identify(by()["Robin's party.mp4"]["id"], {"home", "Robin's party", ""}); auto w = c.wanted(99); std::string sent; for (auto& x : w) sent += x.request.dump();
+    CHECK(sent.find("Robin") == std::string::npos && sent.find("tt0303461") != std::string::npos);  // personal videos are never looked up
+    CHECK(!c.allowed(by()["Robin's party.mp4"]["id"], kid));  // calling something personal does not get it past an age limit
+    c.identify(by()["Heat.mp4"]["id"], {"films", "Heat", "tt0113277", 1995}); CHECK(by()["Heat.mp4"]["year"] == 1995 && by()["Heat.mp4"]["match"]["chosen"] == true && asks().size() == 1);
+    put(a / "Heat.en.srt", "s"); c.scan(); CHECK(by()["Heat.mp4"]["year"] == 1995 && by()["Heat.mp4"]["subtitles"].size() == 1);  // kept when the file is read again
+    // renamed and moved to another folder: everything follows
+    c.setProgress(me, by()["Heat.mp4"]["id"], 40, 100); c.setProgress(me, by()["Alien (1979).mp4"]["id"], 50, 100); auto old = by()["Heat.mp4"]["id"];
+    fs::rename(a / "Heat.mp4", b / "xx-1080p.mp4"); fs::rename(a / "Robin's party.mp4", a / "clip 7.mp4"); fs::rename(a / "Firefly S01E02 The Train Job.mp4", b / "ff.mp4"); fs::copy_file(a / "Alien (1979).mp4", b / "Copy (1979).mp4"); c.scan();
+    auto n = by(); CHECK(n["xx-1080p.mp4"]["title"] == "Heat" && n["xx-1080p.mp4"]["id"] != old && n["xx-1080p.mp4"]["match"]["imdb"] == "tt0113277" && n["clip 7.mp4"]["kind"] == "home" && n["ff.mp4"]["show"] == "Firefly" && n["ff.mp4"]["episode"] == 2);
+    auto going = c.page(0, &me)["continue"]; CHECK(going == Json::array({n["Alien (1979).mp4"]["id"], n["xx-1080p.mp4"]["id"]}));  // a copy does not take the original's place
+    fs::rename(b, dir / "id2-away"); fs::create_directories(b); c.scan(); CHECK(by().count("ff.mp4")); fs::remove(b); fs::rename(dir / "id2-away", b); c.scan(); CHECK(by()["ff.mp4"]["kind"] == "tv");  // an unplugged drive is not a move
+    CHECK(c.forgetIdentity(n["clip 7.mp4"]["id"]) && !c.forgetIdentity("nope")); c.scan(); CHECK(by()["clip 7.mp4"]["kind"] == "films" && asks().count("clip 7.mp4"));
+    c.keepNames(); CHECK(asks().empty()); c.scan(); CHECK(asks().empty());
+    auto id = by()["clip 7.mp4"]["id"].get<std::string>();
+    for (Catalog::Identification bad : {Catalog::Identification{"x", "A"}, {"films", ""}, {"films", std::string(201, 'a')}, {"films", "a\nb"}, {"films", "A", "nm1"}, {"films", "A", "", 5}, {"tv", "A", "", 0, 1, -1}, {"tv", "A", "", 0, 1, 5, 4}}) CHECK(throws([&] { c.identify(id, bad); }));
+    CHECK(throws([&] { c.identify("nope", {"films", "A"}); }));
+
+    // a TV library: one question for a series, and a folder of clips answered together
+    auto t = dir / "id3"; for (int e = 1; e <= 3; ++e) { put(t / ("Fyrefly/S01E0" + std::to_string(e) + ".mp4"), "x"); put(t / ("Holiday/clip " + std::string(1, char('a' + e)) + ".mp4"), "x"); }
+    put(t / "Loose.mp4", "x"); put(t / "Good Show/S01E01.mp4", "x");
+    Catalog v(dir / "identify2.db"); auto tl = v.addLibrary("TV", "tv", {t.string()}); v.scan(); v.setOnline(tl, true); v.store("series|fyrefly|0", {{"found", false}});
+    auto list = v.unidentified(*v.profile(1)); CHECK(list["total"] == 5);
+    Json show, clip; for (auto& x : list["videos"]) { if (x["reason"] == "no_match") show = x; if (x["reason"] == "no_episode") clip = x; if (x["file"] == "Loose.mp4") CHECK(x["reason"] == "no_series"); }
+    CHECK(show["together"] == 3 && show["show"] == "Fyrefly" && clip["nearby"] == 3);
+    Catalog::Identification fix{"tv", "Firefly", "tt0303461", 2002}; fix.whole = true; v.identify(show["item"], fix);
+    int fixed = 0; for (auto& i : v.items(tl, true)) fixed += i["show"] == "Firefly" && i["season"] == 1 && i["match"]["imdb"] == "tt0303461"; CHECK(fixed == 3);
+    Catalog::Identification home{"home", "clip"}; home.folder = true; v.identify(clip["item"], home);
+    int homes = 0; for (auto& i : v.items(tl, true)) homes += i["kind"] == "home"; CHECK(homes == 3 && v.unidentified(*v.profile(1))["total"] == 1);
+    auto s = v.guess(v.unidentified(*v.profile(1))["videos"][0]["item"], "tv", "good show")["suggestions"]; CHECK(s.size() == 1 && s[0]["title"] == "Good Show" && s[0]["source"] == "library");
   }
   {  // profiles
     auto root = dir / "household";
@@ -353,7 +401,8 @@ int main() {
     auto l = api("profile.list", Json::object())["result"];
     CHECK(l["profiles"].size() == 2 && l["current"].is_null() && l["profiles"][0]["pin"] == true && l["profiles"][1]["pin"] == false && l.dump().find(lib.profile(1)->pin) == std::string::npos);
     CHECK(error("profile.use", {{"profile", 1}}) == "wrong_pin" && error("profile.use", {{"profile", 1}, {"pin", "1111"}}) == "wrong_pin" && error("profile.use", {{"profile", 99}}) == "not_found" && error("library.list", {{"offset", 0}}) == "choose_profile");
-    CHECK(error("profile.use", {{"profile", kidId}}) == "none");
+    CHECK(error("identify.list", Json::object()) == "choose_profile" && error("profile.use", {{"profile", kidId}}) == "none");
+    for (auto m : {"identify.list", "identify.suggest", "identify.set", "identify.keep_all", "identify.forget"}) CHECK(error(m, {{"item", item}, {"kind", "home"}, {"title", "x"}}) == "not_allowed");
     auto seen = api("library.list", {{"offset", 0}})["result"];
     CHECK(seen["items"].size() == 1 && seen["items"][0]["title"] == "Cartoon" && seen["continue"].empty());
     CHECK(error("item.get", {{"item", item}}) == "not_found" && error("media.read", {{"item", item}, {"offset", 0}, {"length", 4}}) == "not_found" && error("artwork.read", {{"item", item}, {"offset", 0}}) == "not_found" && error("artwork.read", {{"item", item}, {"offset", 0}, {"show", true}}) == "not_found"
@@ -364,6 +413,8 @@ int main() {
     auto tight = *lib.profile(kidId); tight.restricted = true; lib.saveProfile(tight, std::nullopt);
     CHECK(error("media.read", {{"item", cartoon}, {"offset", 0}, {"length", 3}}) == "not_found");  // new limits apply in the middle of a video
     CHECK(error("profile.use", {{"profile", 1}, {"pin", "2468"}}) == "none" && api("library.list", {{"offset", 0}})["result"]["items"].size() == 2 && api("library.list", {{"offset", 0}})["result"]["continue"].empty());  // each profile has its own place
+    CHECK(error("identify.set", {{"item", item}, {"kind", "home"}, {"title", "Ours"}}) == "none" && error("identify.set", {{"item", item}, {"kind", "bad"}, {"title", "x"}}) == "bad_request" && error("identify.set", {{"item", "nope"}, {"kind", ""}}) == "not_found" && error("identify.set", Json::object()) == "bad_request");
+    CHECK(api("identify.suggest", {{"item", item}})["result"]["guess"]["title"] == "Ours" && api("identify.list", Json::object())["result"].contains("total") && error("identify.nope", Json::object()) == "unknown_method" && logged("identified") && error("identify.forget", {{"item", item}}) == "none");
     lib.saveProfile(*lib.profile(1), "1357"); CHECK(error("library.list", {{"offset", 0}}) == "choose_profile");  // a new PIN has to be entered
     for (int i = 0; i < 5; ++i) CHECK(error("profile.use", {{"profile", 1}, {"pin", "0000"}}) == "wrong_pin");
     CHECK(error("profile.use", {{"profile", 1}, {"pin", "1357"}}) == "too_many" && error("profile.use", {{"profile", kidId}}) == "none" && logged("pin_wrong"));

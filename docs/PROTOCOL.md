@@ -67,9 +67,14 @@ Requests are `{id, method, params}`; replies are `{id, result}` or `{id, error: 
 
 | Method | Parameters | Result |
 |---|---|---|
-| `profile.list` | | `profiles: [{id, name, pin, history}]` and `current`, or null. `pin` says whether one is needed |
+| `profile.list` | | `profiles: [{id, name, pin, history, unlimited}]` and `current`, or null. `pin` says whether one is needed |
 | `profile.use` | `profile, pin` | Empty. Lasts until the connection closes |
-| `library.list` | `offset` | `libraries`, `items`, and `next`: the offset of the next page, or null. The first page has `continue`: item IDs to carry on with. Items that were started have `position`, `duration` and `watched`. `last` is the last episode in a file with several, or 0 |
+| `library.list` | `offset` | `libraries`, `items`, and `next`: the offset of the next page, or null. The first page has `continue`: item IDs to carry on with. Items that were started have `position`, `duration` and `watched`. `last` is the last episode in a file with several, or 0. `kind` is `films`, `tv` or `home`. `unidentified` counts what `identify.list` holds |
+| `identify.list` | | `videos`: up to 200 that Zest is unsure about, `[{item, file, folder, library, kind, title, show, year, season, episode, reason, together, nearby}]`, and `total` |
+| `identify.suggest` | `item`, and optionally `kind` and `query` | `guess: {kind, title, year, season, episode, last}`, `file`, the search as understood (`title, year`), `online`, `trouble` if a search failed, and `suggestions: [{title, year, imdb, source}]` |
+| `identify.set` | `item, kind, title, year, imdb, season, episode, last`. An empty `kind` keeps the name. `whole: true` for every episode, `folder: true` for every unsure video in the folder | Empty |
+| `identify.keep_all` | | Empty. Accepts films that only lack a year |
+| `identify.forget` | `item` | Empty. Back to the file name after the next scan |
 | `progress.set` | `item, position, duration` in seconds, or `item, watched` | Empty |
 | `item.get` | `item` | `summary, show_summary, certificate, rating, genres, cast, subtitles: [{language, format, kind}], credit`. `credit` is true when OMDb details are included |
 | `media.read` | `item, offset, length` (up to 1 MiB) | A media frame |
@@ -78,6 +83,8 @@ Requests are `{id, method, params}`; replies are `{id, result}` or `{id, error: 
 
 Every method except the first two answers `choose_profile` until a profile is chosen, unless there is only one and it has no PIN.
 What a profile may not see is `not_found`, as if it did not exist. `profile.use` can answer `wrong_pin`, or `too_many` after 5 wrong tries in 5 minutes.
+
+The `identify` methods answer `not_allowed` to a profile with an age limit or restricted libraries.
 
 ## Known limits
 
@@ -101,7 +108,7 @@ Ordinary HTTPS, with every message also encrypted to the service. Binary values 
 | `register` | `lookup_id, time, record, ed, mldsa, sig_ed, sig_mldsa` | `{}`, or 409 if the ID belongs to another key or `time` is not newer |
 | `locate` | `lookup_id` | `record`. An unknown ID gets a consistent fake that looks the same |
 | `address` | nothing | `address`: the caller's public IP |
-| `metadata` | `type` (`film`, `series`, `season`, `id`) with `title`, `year`, `season` or `imdb`. A `season` takes either `title` or the series' `imdb` | `found`, `data` |
+| `metadata` | `type` (`film`, `series`, `season`, `id`, `search`) with `title`, `year`, `season` or `imdb`. A `search` also has `kind` (`film` or `series`) and returns up to 10 `results`. A `season` takes either `title` or the series' `imdb` | `found`, `data` |
 
 - Signing keys: `prk = HKDF-Extract("zest/1 registration", server Ed25519 seed)`, then HKDF-Expand with `zest/1 ed25519` and `zest/1 mldsa65`.
 - Both keys sign `LP("zest/1 register") || LP(lookup_id) || LP(u64 time) || LP(record)`.

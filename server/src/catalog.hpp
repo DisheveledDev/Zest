@@ -18,6 +18,10 @@ struct Parsed {
 Parsed parseName(const fs::path& relative, const std::string& type, bool alone = false);  // alone: the only video in its folder
 bool isExtra(const fs::path& relative, const std::string& type);                          // trailers, samples and bonus features
 std::string titleKey(const std::string& name);                                            // equal for different spellings of one title
+bool namesEpisode(const std::string& stem);                                                // says which season and episode it is
+// Two series with the same name are told apart as "Doctor Who (1963)" and "Doctor Who (2005)". Lookups send the name alone.
+std::string withoutYear(const std::string& show, int64_t year);
+std::string fileHash(const fs::path& file);                                               // the same for a renamed or moved file. Empty if it cannot be read
 struct SubtitleName { std::string language, kind; bool clear = true; };                   // kind: "", "forced" or "sdh". clear: every word was understood
 SubtitleName parseSubtitle(const std::string& text);
 struct Nfo { std::string title, plot, certificate, imdb; int year = 0; double rating = 0; std::vector<std::string> genres; std::vector<std::pair<std::string, std::string>> cast; };
@@ -31,6 +35,7 @@ struct Profile {
   bool restricted = false;         // only `libraries`; new libraries stay hidden
   std::vector<int64_t> libraries;
   bool history = true;             // keep watched marks and resume points
+  bool unlimited() const { return age < 0 && !restricted; }
   bool sees(int64_t library) const;
   bool allows(const Json& item) const;
   bool checkPin(const std::string& given) const;
@@ -64,6 +69,15 @@ class Catalog {
   bool allowed(const std::string& item, const Profile& who) { return !visible(&who, item).empty(); }
   void setProgress(const Profile& who, const std::string& item, double position, double duration);  // seconds
   void setWatched(const Profile& who, const std::string& item, bool watched);                       // false forgets the item entirely
+
+  // Saying what a video is. `kind` is films, tv or home, or empty to keep the name as it is.
+  struct Identification { std::string kind, title{}, imdb{}; int year = 0, season = 0, episode = 0, last = 0; bool whole = false, folder = false; };  // whole: the series it belongs to. folder: every unsure video beside it.
+  Json unidentified(const Profile& who);                                                    // {videos, total}. Empty for a profile with limits.
+  Json guess(const std::string& item, const std::string& kind, const std::string& query);   // {guess, title, year, online, suggestions}
+  std::optional<Json> searched(const std::string& key);
+  void identify(const std::string& item, const Identification& d);
+  void keepNames();
+  bool forgetIdentity(const std::string& item);  // takes effect at the next scan
   bool setOnline(int64_t library, bool on);  // home videos are always refused
   // One thing to look up. Holds everything that leaves this machine, and nothing else.
   struct Lookup { std::string key; Json request; };
@@ -88,6 +102,11 @@ class Catalog {
   static Json continueWatching(const Json& items, const std::map<std::string, Progress>& seen);
   void insertFolder(int64_t library, const std::string& folder);
   void settleShows(int64_t library);
+  void setShowMatch(int64_t library, const std::string& show, const std::string& imdb);
+  void hashFiles();
+  void applyIdentity(const std::string& item);
+  static Json unidentified(const Json& items);
+  static std::string unsure(const Json& item, bool dated, bool named, bool settled);
   void scanFolder(int64_t library, const std::string& type, const std::string& folder);
   std::optional<fs::path> safePath(const std::string& column, const std::string& item, size_t index = 0);
 };

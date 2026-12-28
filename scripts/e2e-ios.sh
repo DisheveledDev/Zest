@@ -22,7 +22,7 @@ echo '<movie><title>Test Card</title><year>2024</year><plot>A short summary from
 art "$T/poster.jpg" 0x1d5c63 0xedb458; art "$W/tv/Paper Lanterns/poster.jpg" 0x7a1f3d 0xf2a65a
 wait $B; wait $S; wait $F
 cp "$W/card.mp4" "$T/Test Card (2024).mp4"
-for n in "Copper Hill (1987)" "Low Tide (2003)" "Nine Doors (2015)" "The Long and Winding Title of a Very Patient Film (1999)"; do ln "$W/card.mp4" "$W/media/Films/$n.mp4"; done
+for n in "Harbour Lights S01E03 The Lighthouse" "VID_2041" "Copper Hill (1987)" "Low Tide (2003)" "Nine Doors (2015)" "The Long and Winding Title of a Very Patient Film (1999)"; do ln "$W/card.mp4" "$W/media/Films/$n.mp4"; done
 for n in "Season 1/S01E01 First Light" "Season 1/S01E02 The Crossing" "Season 2/S02E01 Home Again"; do ln "$W/card.mp4" "$W/tv/Paper Lanterns/$n.mp4"; done
 ln "$W/card.mp4" "$W/home/Summer/Beach day.mp4"; ln "$W/card.mp4" "$W/home/Birthday.mp4"
 Z() { ./build/zestd --data-dir "$W/data" "$@"; }

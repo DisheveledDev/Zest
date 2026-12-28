@@ -108,7 +108,7 @@ class PinLimiter {  // 5 wrong PINs for a profile, then wait 5 minutes. One chec
   std::map<int64_t, std::deque<Clock::time_point>> wrong_;
 };
 
-struct Shared { State& state; Config cfg; Identity id; Catalog& lib; PairLimiter limiter; PinLimiter pins; std::atomic<int> count{0}; };
+struct Shared { State& state; Config cfg; Identity id; Catalog& lib; PairLimiter limiter; PinLimiter pins; std::optional<LookupOptions> lookups; std::function<void()> rescan; std::atomic<int> count{0}; };
 
 void session(Shared& s, Conn& c) {
   auto by = Clock::now() + std::chrono::seconds(kHandshakeSeconds);
@@ -183,7 +183,7 @@ void session(Shared& s, Conn& c) {
       auto who = current();
       if (method == "profile.list") {
         Json list = Json::array();
-        for (auto& p : s.lib.profiles()) list.push_back({{"id", p.id}, {"name", p.name}, {"pin", !p.pin.empty()}, {"history", p.history}});
+        for (auto& p : s.lib.profiles()) list.push_back({{"id", p.id}, {"name", p.name}, {"pin", !p.pin.empty()}, {"history", p.history}, {"unlimited", p.unlimited()}});
         c.send(kApi, ch.sealApi({{"id", rid}, {"result", {{"profiles", list}, {"current", who ? Json(who->id) : Json()}}}}));
         continue;
       }
@@ -206,6 +206,32 @@ void session(Shared& s, Conn& c) {
         try { if (p.contains("watched")) s.lib.setWatched(*who, item, p.at("watched")); else s.lib.setProgress(*who, item, p.at("position"), p.at("duration")); }
         catch (const Error&) { fail("bad_request", "bad request"); continue; }
         c.send(kApi, ch.sealApi({{"id", rid}, {"result", Json::object()}}));
+      }
+      else if (method.starts_with("identify.")) {
+        // It changes the library for everyone, so only for profiles without limits.
+        if (!who->unlimited()) { fail("not_allowed", "this profile cannot change the library"); continue; }
+        auto p = r.value("params", Json::object());
+        Json result = Json::object();
+        if (method == "identify.list") result = s.lib.unidentified(*who);
+        else if (method == "identify.suggest") {
+          auto query = p.value("query", std::string());
+          if (query.size() > 200) { fail("bad_request", "bad request"); continue; }
+          try { result = s.lib.guess(p.at("item"), p.value("kind", std::string()), query); } catch (const Error&) { fail("not_found", "not found"); continue; }
+          if (!s.lookups) result["online"] = false;
+          if (result["online"] == true) {  // only for libraries that have opted in, and never for personal videos
+            auto found = searchTitles(s.lib, *s.lookups, result["guess"]["kind"], result["title"], result["year"]);
+            result["trouble"] = !found;
+            if (found) for (auto x : *found) { x["source"] = "omdb"; result["suggestions"].push_back(std::move(x)); }
+          }
+        } else if (method == "identify.set") {
+          Catalog::Identification d;
+          d.kind = p.at("kind"); d.title = p.value("title", ""); d.imdb = p.value("imdb", ""); d.year = p.value("year", 0); d.season = p.value("season", 0); d.episode = p.value("episode", 0); d.last = p.value("last", 0); d.whole = p.value("whole", false); d.folder = p.value("folder", false);
+          try { s.lib.identify(p.at("item"), d); } catch (const Error& e) { if (std::string(e.what()) == "missing") fail("not_found", "not found"); else fail("bad_request", "bad request"); continue; }
+        } else if (method == "identify.keep_all") s.lib.keepNames();
+        else if (method == "identify.forget") { if (!s.lib.forgetIdentity(p.at("item"))) { fail("not_found", "not found"); continue; } if (s.rescan) s.rescan(); }
+        else { fail("unknown_method", "unknown method"); continue; }
+        if (method != "identify.list" && method != "identify.suggest") { auto d = s.state.device(id); activity().record("identified", {{"name", d ? d->name : ""}}); }
+        c.send(kApi, ch.sealApi({{"id", rid}, {"result", result}}));
       }
       else if (method == "item.get") {
         if (auto d = s.lib.details(r.at("params").at("item"), &*who)) c.send(kApi, ch.sealApi({{"id", rid}, {"result", *d}})); else fail("not_found", "not found");
@@ -265,9 +291,9 @@ int listenOn(uint16_t port, bool loopbackOnly) {
   return fd;
 }
 
-int serve(State& state, Catalog& catalog, uint16_t port, bool loopbackOnly, bool discovery) {
+int serve(State& state, Catalog& catalog, uint16_t port, bool loopbackOnly, bool discovery, std::optional<LookupOptions> lookups, std::function<void()> rescan) {
   auto cfg = state.load();
-  Shared s{state, cfg, Identity::fromSeeds(cfg.edSeed, cfg.mldsaSeed), catalog, {}, {}, {}};
+  Shared s{state, cfg, Identity::fromSeeds(cfg.edSeed, cfg.mldsaSeed), catalog, {}, {}, std::move(lookups), std::move(rescan), {}};
   int fd = listenOn(port, loopbackOnly), on = 1;
 #ifndef ZEST_NO_DISCOVERY
   DNSServiceRef ref = nullptr;

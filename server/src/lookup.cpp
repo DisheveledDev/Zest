@@ -1,10 +1,29 @@
 #include <chrono>
 #include <iostream>
+#include <memory>
+#include <mutex>
 #include <thread>
 #include "http.hpp"
 #include "server.hpp"
 
 namespace zest {
+std::optional<Json> searchTitles(Catalog& catalog, const LookupOptions& o, const std::string& kind, const std::string& title, int64_t year) {
+  std::string name;
+  for (char c : title) { bool space = c == ' ' || c == '\t'; if (!space) name += char(tolower(static_cast<unsigned char>(c))); else if (!name.empty() && name.back() != ' ') name += ' '; }
+  while (!name.empty() && name.back() == ' ') name.pop_back();
+  if (name.empty()) return Json::array();
+  auto key = "search|" + kind + "|" + name + "|" + std::to_string(year);
+  if (auto hit = catalog.searched(key)) return hit;
+  static std::mutex one; static std::unique_ptr<CentralClient> central;
+  std::lock_guard l(one);
+  try {
+    if (!central) central = std::make_unique<CentralClient>(o.url, Fetch{o.ca, o.proxy});
+    auto [status, reply] = central->call("metadata", {{"type", "search"}, {"kind", kind == "films" ? "film" : "series"}, {"title", name}, {"year", year}});
+    if (status != 200) return std::nullopt;
+    catalog.store(key, reply);
+    return reply.value("found", false) ? reply.at("data").value("results", Json::array()) : Json::array();
+  } catch (const std::exception&) { return std::nullopt; }
+}
 void lookupLoop(Catalog& catalog, LookupOptions o) {
   CentralClient central(o.url, {o.ca, o.proxy});
   auto rest = [](int64_t ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); };

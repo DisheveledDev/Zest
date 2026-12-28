@@ -29,7 +29,7 @@ std::optional<int> certificateAge(const std::string& text) {
 bool Profile::sees(int64_t library) const { return !restricted || std::find(libraries.begin(), libraries.end(), library) != libraries.end(); }
 bool Profile::allows(const Json& item) const {
   if (!sees(item.at("library").get<int64_t>())) return false;
-  if (age < 0 || item.at("kind") == "home") return true;  // home videos have no ratings: choose the libraries instead
+  if (age < 0 || (item.at("kind") == "home" && item.at("library_kind") == "home")) return true;  // home videos have no ratings: choose the libraries instead. One in a film library stays hidden, so a wrong answer shows nothing it should not.
   auto a = certificateAge(item.at("certificate").get<std::string>());
   return a && *a <= age;
 }

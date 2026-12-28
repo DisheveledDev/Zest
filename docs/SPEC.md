@@ -151,6 +151,13 @@ One central service, `zest-registration`, holds server addresses and the film an
 
 The two jobs share a program and database but no data: they use separate tables with nothing linking them, a metadata request that carries an ID is refused, and home servers use a separate connection for each request.
 
+### Storage
+
+- The production service keeps its data in PostgreSQL **[decided]**. Connection details, including the password, are in an owner-only settings file on its machine, never in the code or logs.
+- A database on another machine must be reached over TLS with its certificate checked. The service refuses to start otherwise. The link is post-quantum if the database server supports it, which needs OpenSSL 3.5 or later there.
+- If the database goes away, the service answers with an error and reconnects by itself.
+- SQLite remains for tests and for people who run a small service of their own.
+
 ### Addresses
 
 - Self-hostable **[decided]**. The address is configurable on both server and client.
@@ -167,7 +174,7 @@ A central service looks up film and TV details in OMDb with the project's own ke
 
 How it works:
 
-- A request holds only type, title, year, season or IMDb ID. The cache refuses anything else, so a later mistake cannot send it private data.
+- A request holds only type, title, year, season or IMDb ID, or for a search, whether it is for a film or a series. The cache refuses anything else, so a later mistake cannot send it private data.
 - Titles travel in the encrypted body, never the address. The cache logs nothing about requests, and holds IP addresses only in memory for rate limiting.
 - Every request and reply is encrypted to the service itself with X25519 + ML-KEM-768, inside ordinary HTTPS. The web server in front sees only that an IP address sent a message, not its contents or kind. The service's keys are held in memory and replaced daily.
 - Each server uses a new connection per title, in random order with pauses, so a library is not one recognisable list.
@@ -248,6 +255,29 @@ Names are compared without capitals, punctuation, accents, "The" at the start, o
 Videos with none of these are listed under the series without a number. IDs in names, such as `{imdb-tt0083658}`, are used for looking up details.
 
 Trailers, samples and folders such as `Extras` and `Featurettes` inside a film's or series' folder are left out.
+
+### Identifying videos by hand [decided]
+
+- Each video gets a hash of its size and 16 samples from across the file, about 1 MiB of reading. Corrections and watch progress follow it when the file is renamed or moved, within a server. A copy gets the corrections but not the progress. Files under 64 KiB are not hashed.
+- Zest is unsure when a title has no match online, a film has no year, a video in a TV library has no series or episode number, or a film's name looks like an episode. A title from an NFO file is trusted.
+- A series without a match is asked about once, and the answer covers every episode. A folder of clips can be marked as personal videos in one go.
+- Films that only lack a year come last in the list, and can all be accepted together.
+- Videos Zest is unsure about go in a "Needs identifying" list. The app shows it as a row in the library, only to profiles with no age limit and access to every library.
+- The app shows the file name, asks for film, series or personal video, and offers suggestions from connected services, plus a search.
+- A video marked as another kind stays in its library and is shown as the chosen kind. Files are never moved.
+- A personal video in a film or TV library stays hidden from profiles with an age limit, so a wrong answer cannot show them something unsuitable. It is not looked up online from then on.
+- Searches happen only when someone opens a video to identify it or presses search, and only in libraries with online lookups on. They go through the central cache, and the home server keeps the answers for 30 days.
+- Any video can be corrected later from its own page, or set back to its file name.
+
+### Sharing identifications [decided, not built]
+
+- Two settings per library, both off by default: get suggestions, and contribute corrections.
+- Only choices people make by hand are contributed: the hash, film or series, IMDb ID, season and episode. File names, accounts and server IDs are never sent.
+- Nothing about personal videos is ever sent, including that a file is one.
+- Lookups send only the first part of a hash, and the server picks the match from the results.
+- One server's answer is enough to be suggested. The number of servers that agree is shown, and nothing is applied automatically.
+- The privacy page must describe this before it goes live.
+- Sharing subtitles and cover images is an open item (section 16).
 
 ### Files beside the videos
 
@@ -382,7 +412,7 @@ Still to do: subtitles from OpenSubtitles and online posters.
 ### 3. Full client
 Layouts, profiles, search, continue watching, iPadOS and tvOS.
 
-Status, 2026-12-28: profiles, continue watching, and libraries spread over several folders are built. Still to do: search, layouts, preferred languages and tvOS.
+Status, 2026-12-28: profiles, continue watching, libraries spread over several folders, and identifying videos in the app are built. Still to do: search, layouts, preferred languages and tvOS.
 
 ### 4. Conversion
 Repackaging, transcoding, hardware acceleration.
@@ -399,3 +429,4 @@ External security review, fuzz testing, installers, documentation.
 2. A source for posters with clear rights.
 3. OpenSubtitles' terms, and whether subtitles go through the central server or directly.
 4. A vector or 1024 x 1024 original of the logo is needed for the App Store icon.
+5. Whether subtitles and cover images can be shared between users. Needs legal advice and a takedown process first.

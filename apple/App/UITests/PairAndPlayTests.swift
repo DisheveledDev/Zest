@@ -75,6 +75,39 @@ import XCTest
         sleep(1)
         shot("9-resume")
         app.navigationBars.buttons.element(boundBy: 0).tap()
+        // Two videos in the film library that are not films
+        let row = app.buttons["identify"].firstMatch
+        XCTAssert(row.waitForExistence(timeout: 10))
+        XCTAssert(row.label.contains("2"), row.label)
+        row.tap()
+        let unsure = app.buttons.matching(identifier: "unidentified")
+        XCTAssert(unsure.firstMatch.waitForExistence(timeout: 10))
+        sleep(1)
+        shot("11-unsure")
+        unsure.firstMatch.tap()
+        XCTAssert(app.buttons["choice"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssert(app.staticTexts["file"].label.contains("The Lighthouse"))
+        XCTAssert(app.buttons["Series"].isSelected)
+        XCTAssertFalse(app.buttons["save"].isEnabled)
+        app.buttons["choice"].firstMatch.tap()
+        sleep(1)
+        shot("12-identify")
+        app.buttons["save"].tap()
+        XCTAssert(unsure.firstMatch.waitForExistence(timeout: 10))
+        let one = expectation(for: NSPredicate(format: "count == 1"), evaluatedWith: unsure)
+        wait(for: [one], timeout: 10)
+        unsure.firstMatch.tap()
+        XCTAssert(app.buttons["Personal video"].waitForExistence(timeout: 10))
+        app.buttons["Personal video"].tap()
+        let save = app.buttons["save"]
+        wait(for: [expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: save)], timeout: 10)
+        sleep(1)
+        shot("13-personal")
+        save.tap()
+        XCTAssert(app.staticTexts["Nothing left to identify"].waitForExistence(timeout: 10))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssert(app.buttons["item"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["identify"].exists)
         app.buttons["Server options"].firstMatch.tap()
         app.buttons["Switch profile"].firstMatch.tap()
         choose(app, "Kids", pin: nil)
@@ -82,6 +115,8 @@ import XCTest
         sleep(1)
         shot("10-kids")
         XCTAssertFalse(app.buttons["continue"].exists)
+        XCTAssertFalse(app.buttons["identify"].exists)
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "identifier == 'item' AND label CONTAINS 'VID_2041'")).firstMatch.exists)  // calling it personal does not get it past the age limit
         XCTAssert(app.buttons.matching(NSPredicate(format: "identifier == 'item' AND label CONTAINS 'Test Card'")).firstMatch.exists)   // rated PG
         XCTAssertFalse(app.buttons.matching(NSPredicate(format: "identifier == 'item' AND label CONTAINS 'Copper Hill'")).firstMatch.exists)  // not rated
     }

@@ -27,6 +27,8 @@ Everything also works from the command line: run `./build/zestd` for the list. `
 
     OMDB_API_KEY=yourkey ./build/zest-registration --data central.db --cert cert.pem --key key.pem
 
+That keeps its data in one SQLite file. For PostgreSQL, set `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER` and `PGPASSWORD` instead of `--data`. `deploy/zest-registration.env.example` lists every setting. It needs libpq when you build it, and a database of its own.
+
 Leave out the certificate to run it behind a web server on the same machine, as in `deploy/zest-registration.nginx`.
 
 Point a server at it with `zestd run --metadata-url https://registration.zestdeck.com`, or your own service's address, then switch on online details for a library in the web admin.
@@ -40,6 +42,7 @@ Needs Xcode 27 and XcodeGen. Run `xcodegen -s apple/App/project.yml`, then open 
 
     ctest --test-dir build                                         # core, server, web admin and registration service
     cd apple/ZestKit && ZESTD=$PWD/../../build/zestd swift test    # Swift against the real server
+    cmake -S . -B build -DPQ_ROOT=/path/to/postgresql              # adds a test on a throwaway PostgreSQL server
     scripts/e2e-ios.sh                                             # the app in the simulator (needs ffmpeg)
     python3 tests/malformed.py PORT                                # bad input, against a running test server
 

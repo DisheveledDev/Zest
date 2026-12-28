@@ -22,7 +22,7 @@ struct Shelf: Identifiable, Hashable {
             guard let mine = byLibrary[l.id] else { return nil }
             var order: [String] = [], groups: [String: [MediaItem]] = [:]
             for i in mine {  // already sorted by the server
-                let key = l.type == .tv && !i.show.isEmpty ? "s" + i.show.lowercased() : "i" + i.id
+                let key = !i.show.isEmpty ? "s" + i.show.lowercased() : "i" + i.id
                 if groups[key] == nil { order.append(key) }
                 groups[key, default: []].append(i)
             }
@@ -133,6 +133,7 @@ struct LibraryView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 24) {
                     if let p = model.problem { ProblemLabel(text: p).padding(.horizontal, 16) }
+                    if model.unidentified > 0 { NeedsIdentifyingRow().padding(.horizontal, 16) }
                     if !model.going.isEmpty { going }
                     if model.shelves.count == 1 { ShelfGrid(shelf: model.shelves[0]).padding(.horizontal, 16) }
                     else { ForEach(model.shelves) { section($0) } }
@@ -148,6 +149,8 @@ struct LibraryView: View {
             .navigationTitle(model.shelves.count == 1 ? Text(verbatim: model.shelves[0].library.name) : Text("Library"))
             .navigationDestination(for: Title.self) { t in if t.series { SeriesView(title: t) } else { DetailsView(item: t.first) } }
             .navigationDestination(for: MediaItem.self) { DetailsView(item: $0) }
+            .navigationDestination(for: NeedsIdentifying.self) { _ in NeedsIdentifyingView() }
+            .navigationDestination(for: Unidentified.self) { IdentifyView(video: $0) }
             .navigationDestination(for: Shelf.self) { s in
                 ScrollView { ShelfGrid(shelf: s).padding(16) }.background(Color.zestNavy).navigationTitle(Text(verbatim: s.library.name))
             }

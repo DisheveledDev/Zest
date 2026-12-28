@@ -163,6 +163,15 @@ private final class Tap: Sendable {
     let done = try await client.list()
     #expect(done.items.first?.watched == true && done.continue.isEmpty)
     await #expect(throws: ZestError.notFound) { try await client.setWatched("nothing", true) }
+    let asked = try await client.suggestions(item.id, query: "Heat 1995")
+    #expect(asked.title == "Heat" && asked.year == 1995 && !asked.online && asked.file.hasSuffix(".mp4"))
+    var id = Identification(kind: .tv); id.title = "Firefly"; id.season = 1; id.episode = 2
+    try await client.identify(item.id, as: id)
+    let changed = try #require(try await client.list().items.first)
+    #expect(changed.kind == .tv && changed.show == "Firefly" && changed.episode == 2)
+    #expect(try await client.unidentified().isEmpty)
+    try await client.keepNames()
+    try await client.forgetIdentity(item.id)
     let play = try PlaybackServer(client: client, item: item)
     let url = try await play.start()
     #expect(try await URLSession.shared.data(from: url).0 == film)

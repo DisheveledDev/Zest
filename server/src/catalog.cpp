@@ -77,7 +77,7 @@ Catalog::Catalog(const fs::path& file) {
   sqlite3_busy_timeout(db_, 5000);
   exec(db_, "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;");
   int64_t v; { Stmt q(db_, "PRAGMA user_version"); q.step(); v = q.num(0); }
-  if (v > 4) throw Error("this library was made by a newer version of Zest");
+  if (v > 5) throw Error("this library was made by a newer version of Zest");
   if (v == 0) {
     Transaction t(db_);
     exec(db_, R"(
@@ -129,6 +129,22 @@ Catalog::Catalog(const fs::path& file) {
       ALTER TABLE subtitle ADD COLUMN kind TEXT NOT NULL DEFAULT '';
       UPDATE item SET stamp = '', found_show = show, found_year = show_year;
       PRAGMA user_version = 4;)");
+    t.commit();
+  }
+  if (v < 5) {
+    Transaction t(db_);
+    // kind: what a person said it is, or '' for the library's own kind. named: an NFO file gives the title.
+    // file: every video seen, so one that moves is recognised. identity: what people said. A row with no kind means the name is right as it is.
+    exec(db_, R"(
+      ALTER TABLE item ADD COLUMN hash TEXT NOT NULL DEFAULT '';
+      ALTER TABLE item ADD COLUMN kind TEXT NOT NULL DEFAULT '';
+      ALTER TABLE item ADD COLUMN named INTEGER NOT NULL DEFAULT 0;
+      CREATE TABLE file(item TEXT PRIMARY KEY, hash TEXT NOT NULL);
+      CREATE INDEX file_hash ON file(hash);
+      CREATE TABLE identity(item TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('','films','tv','home')), title TEXT NOT NULL DEFAULT '', year INTEGER NOT NULL DEFAULT 0, imdb TEXT NOT NULL DEFAULT '',
+        season INTEGER NOT NULL DEFAULT 0, episode INTEGER NOT NULL DEFAULT 0, last INTEGER NOT NULL DEFAULT 0);
+      UPDATE item SET stamp = '';
+      PRAGMA user_version = 5;)");
     t.commit();
   }
 }
@@ -203,14 +219,12 @@ namespace {
 std::string filmKey(const std::string& title, int64_t year) { return "film|" + lower(title) + "|" + std::to_string(year); }
 std::string seriesKey(const std::string& show, int64_t year) { return "series|" + lower(show) + "|" + std::to_string(year); }
 std::string seasonKey(const std::string& show, int64_t year, int64_t season) { return "season|" + lower(show) + "|" + std::to_string(year) + "|" + std::to_string(season); }
-// Two series with the same name are told apart as "Doctor Who (1963)" and "Doctor Who (2005)". Lookups send the name alone.
-std::string withoutYear(const std::string& show, int64_t year) { auto y = " (" + std::to_string(year) + ")"; return year && show.ends_with(y) ? show.substr(0, show.size() - y.size()) : show; }
 std::string seasonIdKey(const std::string& imdb, int64_t season) { return "idseason|" + imdb + "|" + std::to_string(season); }
 }  // namespace
 Json Catalog::items(std::optional<int64_t> library, bool playableOnly, const std::string& item) {
   std::lock_guard l(m_);
   Json out = Json::array();
-  Stmt q(db_, "SELECT id, library, rel, size, playable, title, show, year, season, episode, summary, certificate, rating, art <> '', show_year, last, imdb FROM item "
+  Stmt q(db_, "SELECT id, library, rel, size, playable, title, show, year, season, episode, summary, certificate, rating, art <> '', show_year, last, imdb, kind, named, id IN (SELECT item FROM identity) FROM item "
               "WHERE (?1 = 0 OR library = ?1) AND (?2 = 0 OR playable) AND (?3 = '' OR id = ?3) ORDER BY library, show COLLATE NOCASE, season, episode, title COLLATE NOCASE, rel");
   q << library.value_or(0) << int64_t(playableOnly) << item;
   auto names = [&](const char* sql, const std::string& id) { Json a = Json::array(); Stmt s(db_, sql); s << id; while (s.step()) a.push_back(s.text(0)); return a; };
@@ -226,7 +240,7 @@ Json Catalog::items(std::optional<int64_t> library, bool playableOnly, const std
   auto look = [&](const std::string& k) -> const Json* { auto i = online.find(k); return i == online.end() || !i->second.is_object() ? nullptr : &i->second; };
   // Details saved beside the file win; online ones only fill the gaps.
   auto merge = [&](Json& o) {
-    auto id = o["id"].get<std::string>(), type = types[o["library"].get<int64_t>()];
+    auto id = o["id"].get<std::string>(), type = o["kind"].get<std::string>();
     auto year = o["year"].get<int64_t>();
     auto fill = [&](const Json& d, const char* k) { if (o[k].empty() || o[k] == "" || o[k] == 0 || o[k] == 0.0) if (auto v = d.find(k); v != d.end() && v->type_name() == std::string(o[k].type_name())) o[k] = *v; };
     // Finds the details for a title, and says how that went so the web admin can show it.
@@ -269,9 +283,10 @@ Json Catalog::items(std::optional<int64_t> library, bool playableOnly, const std
     auto ext = lower(rel.extension().string());
     out.push_back({{"id", id}, {"library", q.num(1)}, {"folder", rel.parent_path().string()}, {"type", ext.substr(1)}, {"size", q.num(3)}, {"playable", q.num(4) != 0},
       {"title", q.text(5)}, {"show", q.text(6)}, {"year", q.num(7)}, {"season", q.num(8)}, {"episode", q.num(9)}, {"summary", q.text(10)}, {"certificate", q.text(11)}, {"rating", q.real(12)},
-      {"artwork", q.num(13) != 0}, {"kind", types[q.num(1)]}, {"show_year", q.num(14)}, {"last", q.num(15)}, {"tag", q.text(16)}, {"genres", names("SELECT name FROM genre WHERE item = ? ORDER BY name", id)}, {"cast", names("SELECT name FROM person WHERE item = ? ORDER BY position", id)},
+      {"artwork", q.num(13) != 0}, {"kind", q.text(17).empty() ? types[q.num(1)] : q.text(17)}, {"library_kind", types[q.num(1)]}, {"file", rel.filename().string()}, {"show_year", q.num(14)}, {"last", q.num(15)}, {"tag", q.text(16)}, {"genres", names("SELECT name FROM genre WHERE item = ? ORDER BY name", id)}, {"cast", names("SELECT name FROM person WHERE item = ? ORDER BY position", id)},
       {"subtitles", names("SELECT language FROM subtitle WHERE item = ? ORDER BY kind = 'forced', kind = 'sdh', rel", id)}});
     merge(out.back());
+    out.back()["unsure"] = unsure(out.back(), q.num(7) != 0, q.num(18) != 0, q.num(19) != 0);
   }
   return out;
 }
@@ -285,14 +300,17 @@ Json Catalog::page(size_t offset, const Profile* who) {
   size_t size = 0;
   for (size_t i = offset; i < all.size(); ++i) {
     Json o = Json::object();
-    for (auto k : {"id", "library", "folder", "type", "size", "title", "show", "year", "season", "episode", "last", "artwork"}) o[k] = all[i][k];
+    for (auto k : {"id", "library", "folder", "type", "size", "title", "show", "year", "season", "episode", "last", "kind", "artwork"}) o[k] = all[i][k];
     if (auto p = seen.find(all[i]["id"]); p != seen.end()) { o["position"] = p->second.position; o["duration"] = p->second.duration; o["watched"] = p->second.watched; }
     size += o.dump(-1, ' ', false, Json::error_handler_t::replace).size();
     if (size > kPageSize && !out.empty()) { next = i; break; }
     out.push_back(std::move(o));
   }
   Json page{{"libraries", libs}, {"items", out}, {"next", next}};
-  if (who && !offset) page["continue"] = continueWatching(all, seen);
+  if (who && !offset) {
+    page["continue"] = continueWatching(all, seen);
+    if (who->unlimited()) page["unidentified"] = unidentified(all)["total"];
+  }
   return page;
 }
 std::optional<Json> Catalog::details(const std::string& item, const Profile* who) {
@@ -319,8 +337,8 @@ std::vector<Catalog::Lookup> Catalog::wanted(size_t limit) {
   std::lock_guard l(m_);
   std::map<std::string, Json> all;
   std::set<std::string> chosen;  // corrected by hand: someone may be waiting, so these go first
-  Stmt q(db_, "SELECT library.type, item.title, item.show, CASE library.type WHEN 'tv' THEN item.show_year ELSE item.year END, item.season, coalesce(match.imdb, show_match.imdb, item.imdb) FROM item JOIN library ON library.id = item.library "
-              "LEFT JOIN match ON match.item = item.id AND library.type = 'films' LEFT JOIN show_match ON show_match.library = item.library AND show_match.show = lower(item.show) AND library.type = 'tv' WHERE library.online AND library.type <> 'home'");
+  Stmt q(db_, "SELECT CASE item.kind WHEN '' THEN library.type ELSE item.kind END, item.title, item.show, CASE CASE item.kind WHEN '' THEN library.type ELSE item.kind END WHEN 'tv' THEN item.show_year ELSE item.year END, item.season, coalesce(match.imdb, show_match.imdb, item.imdb) FROM item JOIN library ON library.id = item.library "
+              "LEFT JOIN match ON match.item = item.id AND CASE item.kind WHEN '' THEN library.type ELSE item.kind END = 'films' LEFT JOIN show_match ON show_match.library = item.library AND show_match.show = lower(item.show) AND CASE item.kind WHEN '' THEN library.type ELSE item.kind END = 'tv' WHERE library.online AND library.type <> 'home' AND CASE item.kind WHEN '' THEN library.type ELSE item.kind END <> 'home'");
   while (q.step()) {
     if (auto imdb = q.text(5); !imdb.empty()) {
       auto want = [&](const std::string& k, Json j) { chosen.insert(k); all[k] = std::move(j); };
@@ -356,16 +374,14 @@ bool Catalog::setMatch(const std::string& item, const std::string& imdb) {
   Transaction t(db_);
   std::string type, show;
   int64_t library;
-  { Stmt q(db_, "SELECT library.type, item.library, lower(item.show) FROM item JOIN library ON library.id = item.library WHERE item.id = ?"); q << item; if (!q.step()) return false; type = q.text(0); library = q.num(1); show = q.text(2); }
+  { Stmt q(db_, "SELECT CASE item.kind WHEN '' THEN library.type ELSE item.kind END, item.library, lower(item.show) FROM item JOIN library ON library.id = item.library WHERE item.id = ?"); q << item; if (!q.step()) return false; type = q.text(0); library = q.num(1); show = q.text(2); }
   if (type != "films" && (type != "tv" || show.empty())) return false;
   if (type == "films") {
     Stmt q(db_, imdb.empty() ? "DELETE FROM match WHERE item = ?1" : "INSERT INTO match VALUES(?1, ?2) ON CONFLICT(item) DO UPDATE SET imdb = excluded.imdb");
     q << item; if (!imdb.empty()) q << imdb;
     q.step();
   } else {
-    Stmt q(db_, imdb.empty() ? "DELETE FROM show_match WHERE library = ?1 AND show = ?2" : "INSERT INTO show_match VALUES(?1, ?2, ?3) ON CONFLICT(library, show) DO UPDATE SET imdb = excluded.imdb");
-    q << library << show; if (!imdb.empty()) q << imdb;
-    q.step();
+    setShowMatch(library, show, imdb);
   }
   // Asking again is a reason to retry something that was not found before.
   if (!imdb.empty()) { Stmt q(db_, "DELETE FROM online WHERE data = '' AND (key = 'id|' || ?1 OR key LIKE 'idseason|' || ?1 || '|%')"); q << imdb; q.step(); }
@@ -373,6 +389,11 @@ bool Catalog::setMatch(const std::string& item, const std::string& imdb) {
   return true;
 }
 
+void Catalog::setShowMatch(int64_t library, const std::string& show, const std::string& imdb) {
+  Stmt q(db_, imdb.empty() ? "DELETE FROM show_match WHERE library = ?1 AND show = ?2" : "INSERT INTO show_match VALUES(?1, ?2, ?3) ON CONFLICT(library, show) DO UPDATE SET imdb = excluded.imdb");
+  q << library << show; if (!imdb.empty()) q << imdb;
+  q.step();
+}
 void Catalog::scan() {
   std::lock_guard one(scanLock_);
   scanning_ = true;
@@ -381,6 +402,7 @@ void Catalog::scan() {
   std::vector<F> todo;
   { std::lock_guard l(m_); Stmt q(db_, "SELECT folder.library, library.type, folder.path FROM folder JOIN library ON library.id = folder.library"); while (q.step()) todo.push_back({q.num(0), q.text(1), q.text(2)}); }
   for (auto& f : todo) scanFolder(f.library, f.type, f.path);
+  hashFiles();
 }
 void Catalog::scanFolder(int64_t library, const std::string& type, const std::string& folder) {
   struct Found { fs::path rel; bool alone; uint64_t size; std::string stamp, art, nfo, showNfo; std::vector<std::pair<std::string, SubtitleName>> subs; };
@@ -483,16 +505,17 @@ void Catalog::scanFolder(int64_t library, const std::string& type, const std::st
     std::string oldShow;
     { Stmt q(db_, "SELECT show FROM item WHERE id = ?"); q << id; if (q.step()) oldShow = q.text(0); }
     { Stmt q(db_, "DELETE FROM item WHERE id = ?"); q << id; q.step(); }
-    Stmt q(db_, "INSERT INTO item VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+    Stmt q(db_, "INSERT INTO item VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'','',?)");
     q << id << library << folder << f.rel.string() << int64_t(f.size) << f.stamp << int64_t(kPlayable.count(lower(f.rel.extension().string()))) << p.title << oldShow << int64_t(p.year)
-      << int64_t(p.season) << int64_t(p.episode) << n.plot << n.certificate << n.rating << f.art << int64_t(showYear) << p.show << int64_t(showYear) << p.imdb << int64_t(p.last);
+      << int64_t(p.season) << int64_t(p.episode) << n.plot << n.certificate << n.rating << f.art << int64_t(showYear) << p.show << int64_t(showYear) << p.imdb << int64_t(p.last) << int64_t(!n.title.empty());
     q.step();
+    applyIdentity(id);
     for (auto& g : n.genres) { Stmt s(db_, "INSERT OR IGNORE INTO genre VALUES(?,?)"); s << id << g; s.step(); }
     for (size_t i = 0; i < n.cast.size(); ++i) { Stmt s(db_, "INSERT INTO person VALUES(?,?,?,?)"); s << id << int64_t(i) << n.cast[i].first << n.cast[i].second; s.step(); }
     for (auto& [rel, sub] : f.subs) { Stmt s(db_, "INSERT INTO subtitle VALUES(?,?,?,?)"); s << id << rel << sub.language << sub.kind; s.step(); }
   }
   for (auto& [id, _] : known) { Stmt q(db_, "DELETE FROM item WHERE id = ?"); q << id; q.step(); }
-  if (type == "tv") settleShows(library);
+  settleShows(library);
   t.commit();
   if (!before) activity().record("folder_back", {{"folder", folder}, {"library", name}});
   if (added) activity().record("videos_added", {{"n", added}, {"library", name}});
@@ -503,7 +526,7 @@ void Catalog::scanFolder(int64_t library, const std::string& type, const std::st
 void Catalog::settleShows(int64_t library) {
   struct Row { std::string id, found, show, imdb, key; int64_t year, oldYear; };
   std::vector<Row> rows;
-  { Stmt q(db_, "SELECT id, found_show, show, imdb, found_year, show_year FROM item WHERE library = ? ORDER BY root, rel"); q << library; while (q.step()) rows.push_back({q.text(0), q.text(1), q.text(2), q.text(3), titleKey(q.text(1)), q.num(4), q.num(5)}); }
+  { Stmt q(db_, "SELECT id, found_show, show, imdb, found_year, show_year FROM item WHERE library = ? AND coalesce(nullif(kind, ''), (SELECT type FROM library WHERE id = item.library)) = 'tv' ORDER BY root, rel"); q << library; while (q.step()) rows.push_back({q.text(0), q.text(1), q.text(2), q.text(3), titleKey(q.text(1)), q.num(4), q.num(5)}); }
   std::map<std::string, std::set<int64_t>> years;
   for (auto& r : rows) if (r.year) years[r.key].insert(r.year);
   for (auto& r : rows) {

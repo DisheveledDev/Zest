@@ -80,9 +80,11 @@ int main(int argc, char** argv) try {
     auto& scanner = *new Scanner(catalog);  // runs until the program ends
     std::thread([&scanner] { scanner.run(); }).detach();
     if (!opt.count("--no-admin")) serveAdmin(state, catalog, scanner, port("--admin-port", "42421"), local || opt.count("--admin-local-only"), opt.count("--metadata-url"));
+    std::optional<LookupOptions> lookups;
     if (opt.count("--metadata-url")) {
       LookupOptions o{opt["--metadata-url"], opt["--metadata-ca"], opt["--proxy"], std::stoi(get("--metadata-pause", "3000"))};
       if (!o.url.starts_with("https://") || o.pauseMs < 1) throw Error("--metadata-url must start with https://");
+      lookups = o;
       std::thread([&catalog, o] { lookupLoop(catalog, o); }).detach();
     }
     if (!state.exists()) {
@@ -90,7 +92,7 @@ int main(int argc, char** argv) try {
       std::cout << "Open the web admin to finish setting up." << std::endl;
       while (!state.exists()) std::this_thread::sleep_for(std::chrono::milliseconds(300));
     }
-    return serve(state, catalog, port("--port", "42420"), local, !opt.count("--no-discovery"));
+    return serve(state, catalog, port("--port", "42420"), local, !opt.count("--no-discovery"), lookups, [&scanner] { scanner.soon(); });
   } else if (cmd == "set-password") {
     auto p = ask("New web admin password: ", true);
     if (estimate(p).bits < kMinPasswordBits) throw Error("that password is too easy to guess; try a longer one");

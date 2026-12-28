@@ -131,10 +131,13 @@ struct DetailsView: View {
         }
         .background(Color.zestNavy).navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if model.profile?.history == true {
+            if model.profile?.history == true || model.profile?.unlimited == true {
                 Menu("Video options", systemImage: "ellipsis") {
+                    if model.profile?.history == true {
                     if now.watched != true { Button("Mark as watched", systemImage: "checkmark") { Task { await model.setWatched(item, true) } } }
                     if now.watched == true || now.resume != nil { Button("Mark as not started", systemImage: "arrow.counterclockwise") { Task { await model.setWatched(item, false) } } }
+                    }
+                    if model.profile?.unlimited == true { NavigationLink(value: Unidentified(item)) { Label("Fix identification", systemImage: "questionmark.folder") } }
                 }
             }
         }

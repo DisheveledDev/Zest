@@ -6,6 +6,8 @@ public struct MediaItem: Codable, Sendable, Identifiable, Hashable {
     public let library, year, season, episode: Int
     public let size: UInt64
     public let artwork: Bool
+    /// What it is, which can differ from its library’s kind once someone has said so.
+    public let kind: Library.Kind?
     /// The last episode, when one file holds several.
     public let last: Int?
     /// Where this profile stopped, in seconds. Missing if it hasn’t started.
@@ -20,11 +22,55 @@ public struct Profile: Codable, Sendable, Identifiable, Hashable {
     public let pin: Bool
     /// The server keeps watched marks and resume points for this profile.
     public let history: Bool
+    /// Has no age limit and sees every library, so it may change what videos are.
+    public let unlimited: Bool
 }
 public struct Listing: Sendable {
     public let libraries: [Library], items: [MediaItem]
     /// Items to carry on with, latest first.
     public let `continue`: [String]
+    /// How many videos need someone to say what they are. Zero for a profile with limits.
+    public let unidentified: Int
+}
+/// A video Zest is unsure about.
+public struct Unidentified: Codable, Sendable, Identifiable, Hashable {
+    public let item, file, folder, title, show: String
+    public let library, year, season, episode: Int
+    public let kind: Library.Kind
+    /// `no_match`, `no_year`, `no_series`, `no_episode` or `wrong_kind`
+    public let reason: String
+    /// Episodes of the series this question is about, and unsure videos in the same folder.
+    public let together, nearby: Int
+    public var id: String { item }
+    public init(_ i: MediaItem, file: String = "") {
+        item = i.id; self.file = file; folder = i.folder; title = i.title; show = i.show; library = i.library; year = i.year; season = i.season; episode = i.episode
+        kind = i.kind ?? .films; reason = ""; together = 1; nearby = 1
+    }
+}
+public struct Suggestions: Codable, Sendable {
+    public struct Guess: Codable, Sendable { public let kind: Library.Kind; public let title: String; public let year, season, episode, last: Int }
+    /// `source` is `library` or `omdb`.
+    public struct Choice: Codable, Sendable, Hashable {
+        public let title: String
+        public let year: Int
+        public let imdb, source: String
+        public init(title: String, year: Int, imdb: String, source: String) { self.title = title; self.year = year; self.imdb = imdb; self.source = source }
+    }
+    public let guess: Guess
+    /// The search as it was understood, such as “Heat” and 1995.
+    public let title: String
+    public let year: Int
+    public let file: String
+    public let online: Bool
+    public let trouble: Bool?
+    public let suggestions: [Choice]
+}
+/// What someone said a video is. A nil kind keeps the name as it is.
+public struct Identification: Sendable {
+    public var kind: Library.Kind?, title = "", year = 0, imdb = "", season = 0, episode = 0, last = 0
+    /// Every episode of the series, or every unsure video in the folder.
+    public var whole = false, folder = false
+    public init(kind: Library.Kind?) { self.kind = kind }
 }
 public struct Library: Codable, Sendable, Identifiable, Hashable {
     public enum Kind: String, Codable, Sendable { case films, tv, home }
@@ -143,20 +189,21 @@ actor Connection {
     private struct None: Codable {}
     private func check<R: Decodable>(_ d: Data, _: R.Type) throws -> R {
         let a = try JSONDecoder().decode(Answer<R>.self, from: d)
-        if let e = a.error { throw ["not_found": .notFound, "choose_profile": .chooseProfile, "wrong_pin": .wrongPin, "too_many": .tooManyPins][e.code] ?? ZestError.remote(e.message) }
+        if let e = a.error { throw ["not_found": .notFound, "choose_profile": .chooseProfile, "wrong_pin": .wrongPin, "too_many": .tooManyPins, "not_allowed": .notAllowed][e.code] ?? ZestError.remote(e.message) }
         guard let r = a.result else { throw ZestError.badMessage }
         return r
     }
     func list() async throws -> Listing {
         struct P: Encodable { let offset: Int }
-        struct R: Decodable { let libraries: [Library]; let items: [MediaItem]; let next: Int?; let `continue`: [String]? }
-        var items: [MediaItem] = [], going: [String] = [], seen = Set<String>(), offset = 0
+        struct R: Decodable { let libraries: [Library]; let items: [MediaItem]; let next: Int?; let `continue`: [String]?; let unidentified: Int? }
+        var items: [MediaItem] = [], going: [String] = [], unsure = 0, seen = Set<String>(), offset = 0
         while true {
             guard case .api(let d) = try await call("library.list", P(offset: offset)) else { throw ZestError.badMessage }
             let r = try check(d, R.self)
             going += r.continue ?? []
+            unsure += r.unidentified ?? 0
             items += r.items.filter { seen.insert($0.id).inserted }  // a scan between pages can move things along
-            guard let next = r.next else { return Listing(libraries: r.libraries, items: items, continue: going) }
+            guard let next = r.next else { return Listing(libraries: r.libraries, items: items, continue: going, unidentified: unsure) }
             guard next > offset else { throw ZestError.badMessage }
             offset = next
         }
@@ -180,6 +227,23 @@ actor Connection {
     func watched(_ item: String, _ watched: Bool) async throws {
         struct P: Encodable { let item: String; let watched: Bool }
         _ = try await ask("progress.set", P(item: item, watched: watched), None.self)
+    }
+    func unidentified() async throws -> [Unidentified] {
+        struct R: Decodable { let videos: [Unidentified] }
+        return try await ask("identify.list", None(), R.self).videos
+    }
+    func suggestions(_ item: String, kind: Library.Kind?, query: String) async throws -> Suggestions {
+        struct P: Encodable { let item, kind, query: String }
+        return try await ask("identify.suggest", P(item: item, kind: kind?.rawValue ?? "", query: query), Suggestions.self)
+    }
+    func identify(_ item: String, _ d: Identification) async throws {
+        struct P: Encodable { let item, kind, title, imdb: String; let year, season, episode, last: Int; let whole, folder: Bool }
+        _ = try await ask("identify.set", P(item: item, kind: d.kind?.rawValue ?? "", title: d.title, imdb: d.imdb, year: d.year, season: d.season, episode: d.episode, last: d.last, whole: d.whole, folder: d.folder), None.self)
+    }
+    func keepNames() async throws { _ = try await ask("identify.keep_all", None(), None.self) }
+    func forgetIdentity(_ item: String) async throws {
+        struct P: Encodable { let item: String }
+        _ = try await ask("identify.forget", P(item: item), None.self)
     }
     func details(_ item: String) async throws -> MediaDetails {
         struct P: Encodable { let item: String }

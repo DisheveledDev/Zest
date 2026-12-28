@@ -142,6 +142,8 @@ bool takeFilm(const std::string& s, std::string& title, int& year) {
 }
 }  // namespace
 
+bool namesEpisode(const std::string& stem) { return fullEpisode(stem).has_value(); }
+std::string withoutYear(const std::string& show, int64_t year) { auto y = " (" + std::to_string(year) + ")"; return year && show.ends_with(y) ? show.substr(0, show.size() - y.size()) : show; }
 std::string titleKey(const std::string& name) {
   static const std::string plain[]{"a","a","a","a","a","a","ae","c","e","e","e","e","i","i","i","i","d","n","o","o","o","o","o","","o","u","u","u","u","y","th","ss"};  // À to ß, then à to ÿ
   auto s = lower(name);
