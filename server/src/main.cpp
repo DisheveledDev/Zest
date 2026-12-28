@@ -77,8 +77,9 @@ int main(int argc, char** argv) try {
     bool local = opt.count("--local-only");
     // Servers set up before libraries existed had one folder. Home videos are never looked up online.
     if (state.exists()) if (auto old = state.load().media; !old.empty() && catalog.libraries().empty() && fs::is_directory(old)) catalog.addLibrary("My videos", "home", {old});
-    if (!opt.count("--no-admin")) serveAdmin(state, catalog, port("--admin-port", "42421"), local || opt.count("--admin-local-only"), opt.count("--metadata-url"));
-    else catalog.scan();
+    auto& scanner = *new Scanner(catalog);  // runs until the program ends
+    std::thread([&scanner] { scanner.run(); }).detach();
+    if (!opt.count("--no-admin")) serveAdmin(state, catalog, scanner, port("--admin-port", "42421"), local || opt.count("--admin-local-only"), opt.count("--metadata-url"));
     if (opt.count("--metadata-url")) {
       LookupOptions o{opt["--metadata-url"], opt["--metadata-ca"], opt["--proxy"], std::stoi(get("--metadata-pause", "3000"))};
       if (!o.url.starts_with("https://") || o.pauseMs < 1) throw Error("--metadata-url must start with https://");

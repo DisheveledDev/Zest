@@ -11,8 +11,9 @@ void lookupLoop(Catalog& catalog, LookupOptions o) {
   for (;;) {
     bool trouble = false;
     try {
-      for (auto& w : catalog.wanted(50)) {
-        if (!catalog.stillWanted(w.key)) continue;  // switched off or removed since
+      // One at a time, so a library switched off or a match just corrected takes effect at once.
+      for (auto next = catalog.wanted(1); !next.empty(); next = catalog.wanted(1)) {
+        auto& w = next[0];
         auto [status, reply] = central.call("metadata", w.request);
         if (status == 400) catalog.store(w.key, {{"found", false}});
         else if (status != 200) { trouble = true; break; }

@@ -184,6 +184,7 @@ class Central {
     if (!store_.registerAddress(b64(lookup), b64(fingerprint(ed, mldsa)), time, b64(record))) throw Refuse{409, "refused"};
     return Json::object();
   }
+  static bool validId(const std::string& id) { return id.starts_with("tt") && id.size() >= 9 && id.size() <= 12 && id.find_first_not_of("0123456789", 2) == id.npos; }
   static Query parse(const Json& in) {
     Query q;
     q.type = in.at("type").get<std::string>();
@@ -191,11 +192,19 @@ class Central {
     for (auto& [k, v] : in.items()) if (k != "type" && k != "title" && k != "year" && k != "season" && k != "imdb") throw Refuse{400, "bad_request"};
     if (q.type == "id") {
       auto id = in.at("imdb").get<std::string>();
-      if (!id.starts_with("tt") || id.size() < 9 || id.size() > 12 || id.find_first_not_of("0123456789", 2) != id.npos) throw Refuse{400, "bad_request"};
+      if (!validId(id)) throw Refuse{400, "bad_request"};
       q.key = "id|" + id; q.params = "i=" + id;
       return q;
     }
     if (q.type != "film" && q.type != "series" && q.type != "season") throw Refuse{400, "bad_request"};
+    if (q.type == "season" && in.contains("imdb")) {  // a series corrected by hand
+      auto id = in.at("imdb").get<std::string>();
+      if (!validId(id) || in.contains("title")) throw Refuse{400, "bad_request"};
+      q.season = in.at("season").get<int64_t>();
+      if (q.season < 1 || q.season > 200) throw Refuse{400, "bad_request"};
+      q.key = "idseason|" + id + "|" + std::to_string(q.season); q.params = "i=" + id + "&Season=" + std::to_string(q.season);
+      return q;
+    }
     auto title = in.at("title").get<std::string>();
     if (title.empty() || title.size() > 200) throw Refuse{400, "bad_request"};
     for (unsigned char c : title) if (c < 32 || c == 127) throw Refuse{400, "bad_request"};
@@ -237,7 +246,7 @@ class Central {
         for (auto& x : *e) if (x.is_object() && eps.size() < 1000) eps.push_back({{"episode", number(text(x, "Episode"))}, {"title", text(x, "Title")}, {"rating", atof(text(x, "imdbRating").c_str())}, {"imdb", text(x, "imdbID")}});
       return {{"episodes", eps}};
     }
-    return {{"imdb", text(j, "imdbID")}, {"title", text(j, "Title")}, {"year", number(text(j, "Year"))}, {"certificate", text(j, "Rated")}, {"rating", atof(text(j, "imdbRating").c_str())},
+    return {{"kind", text(j, "Type")}, {"imdb", text(j, "imdbID")}, {"title", text(j, "Title")}, {"year", number(text(j, "Year"))}, {"certificate", text(j, "Rated")}, {"rating", atof(text(j, "imdbRating").c_str())},
             {"runtime", number(text(j, "Runtime"))}, {"summary", text(j, "Plot")}, {"genres", list(text(j, "Genre"))}, {"cast", list(text(j, "Actors"))}, {"director", text(j, "Director")}, {"source", "OMDb, CC BY-NC 4.0"}};
   }
 };

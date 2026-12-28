@@ -130,16 +130,52 @@ async function libraries() {
   }
   await draw();
 }
+// How an online lookup went, or nothing when there is nothing worth saying.
+function matchText(i, type) {
+  const m = i.match;
+  if (!m) return '';
+  if (m.state === 'found') return type === 'tv' || m.chosen ? t('matched', { title: m.year ? `${m.title} (${m.year})` : m.title }) : '';
+  if (m.state === 'waiting') return t('matchWaiting');
+  if (m.state === 'wrong_type') return '⚠ ' + t(type === 'tv' ? 'matchNotSeries' : 'matchNotFilm', { id: m.imdb });
+  return '⚠ ' + (m.chosen ? t('matchBadId', { id: m.imdb }) : t('matchMissing'));
+}
 async function items(l) {
-  const mine = view;
-  const r = await api('items?' + l.id);
-  if (mine !== view) return;
-  show(false, el('a', { className: 'back', href: '#libraries' }, t('back')), el('div', { className: 'row title' }, el('h1', { className: 'grow' }, l.name), el('span', { className: 'dim' }, count(r.items.length))), !r.items.length && el('p', { className: 'dim' }, t('emptyLibrary')), el('div', { className: 'grid' }, r.items.map(i => el('article', {},
-    i.artwork ? el('img', { className: 'poster', src: '/api/art?' + i.id, alt: '', loading: 'lazy' }) : el('div', { className: 'poster blank', ariaHidden: 'true' }, [...(i.show || i.title)][0]),
-    el('strong', {}, i.title), el('div', {}, el('small', {}, [i.show, i.episode ? t('episode', { s: i.season, e: i.episode }) : '', i.year || '', i.certificate, i.rating ? '★ ' + i.rating.toFixed(1) : ''].filter(Boolean).join(', '))),
-    i.genres.length > 0 && el('div', {}, el('small', {}, i.genres.join(', '))), i.subtitles.length > 0 && el('div', {}, el('small', {}, t('subtitles', { list: i.subtitles.join(', ') }))),
-    l.type === 'films' && l.online && el('button', { className: 'quiet', ariaLabel: `${t('fixMatch')}: ${i.title}`, onclick: async () => { const v = prompt(t('fixPrompt'), i.imdb || ''); if (v === null) return; try { await api('items/match', { id: i.id, imdb: v.trim() }); setTimeout(() => { if (mine === view) items(l); }, 4000); } catch (e) { alert(e.message); } } }, t('fixMatch'))))),
-    l.online && el('p', {}, el('small', {}, t('credit'))));
+  const mine = view, opened = new Set();
+  let last = '', polls = 0;
+  const about = (...parts) => parts.filter(Boolean).join(', '), rating = i => i.rating ? '★ ' + i.rating.toFixed(1) : '';
+  const fix = (i, name) => l.online && el('button', { className: 'quiet', ariaLabel: `${t('fixMatch')}: ${name}`, onclick: async () => {
+    const v = prompt(t(l.type === 'tv' ? 'fixPromptSeries' : 'fixPrompt', { name }), i.match?.imdb || i.imdb || '');
+    if (v === null) return;
+    try { await api('items/match', { id: i.id, imdb: v.trim() }); polls = 20; await draw(); } catch (e) { alert(e.message); }
+  } }, t('fixMatch'));
+  const poster = (src, name) => {
+    const blank = () => el('div', { className: 'poster blank', ariaHidden: 'true' }, [...name][0]);
+    return src ? el('img', { className: 'poster', src: '/api/art?' + src, alt: '', loading: 'lazy', onerror: e => e.target.replaceWith(blank()) }) : blank();
+  };
+  const film = i => el('article', {}, poster(i.artwork && i.id, i.title), el('strong', {}, i.title),
+    el('small', {}, about(i.year, i.certificate, rating(i))), i.genres.length > 0 && el('small', {}, i.genres.join(', ')), i.subtitles.length > 0 && el('small', {}, t('subtitles', { list: i.subtitles.join(', ') })),
+    l.online && matchText(i, l.type) && el('small', {}, matchText(i, l.type)), l.type === 'films' && fix(i, i.title));
+  const series = list => {
+    const i = list[0], key = i.show.toLowerCase();
+    return el('section', { className: 'series' }, poster('show-' + i.id, i.show), el('div', {}, el('h2', {}, i.show), l.online && el('p', { className: 'dim' }, matchText(i, 'tv')), fix(i, i.show),
+      el('details', { open: opened.has(key), ontoggle: e => opened[e.target.open ? 'add' : 'delete'](key) }, el('summary', {}, list.length === 1 ? t('oneEpisode') : t('episodes', { n: list.length })),
+        el('ul', {}, list.map(e => el('li', {}, el('span', { className: 'dim' }, e.episode ? t('episode', { s: e.season, e: e.episode }) : ''), el('span', {}, e.title), el('small', {}, rating(e))))))));
+  };
+  async function draw() {
+    clearTimeout(refresh);
+    const r = await api('items?' + l.id);
+    if (mine !== view) return;
+    if (JSON.stringify(r) !== last) {
+      last = JSON.stringify(r);
+      const shows = new Map(), rest = [];
+      for (const i of r.items) if (l.type === 'tv' && i.show) { const k = i.show.toLowerCase(); shows.set(k, [...(shows.get(k) || []), i]); } else rest.push(i);
+      show(false, el('a', { className: 'back', href: '#libraries' }, t('back')), el('div', { className: 'row title' }, el('h1', { className: 'grow' }, l.name), el('span', { className: 'dim' }, count(r.items.length))),
+        !r.items.length && el('p', { className: 'dim' }, t('emptyLibrary')), [...shows.values()].map(series), rest.length > 0 && el('div', { className: 'grid' }, rest.map(film)), l.online && el('p', {}, el('small', {}, t('credit'))));
+    }
+    // After a correction, look again for a while so the result appears by itself.
+    if (polls-- > 0 && r.items.some(i => i.match?.chosen && i.match.state === 'waiting')) refresh = setTimeout(() => draw().catch(() => {}), 2000);
+  }
+  await draw();
 }
 async function devices() {
   const list = el('div'), n = notice(), mine = view;

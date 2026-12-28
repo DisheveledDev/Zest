@@ -14,6 +14,7 @@ class Omdb(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         q = {k: v[0] for k, v in urllib.parse.parse_qs(self.path.split("?")[1]).items()}; asked.append(q)
         if mode["fail"]: j = {"Response": "False", "Error": "Request limit reached!"}
+        elif q.get("i") == "tt7654321": j = {"Title": "Right Show", "Season": q["Season"], "Episodes": [{"Title": "Right Episode", "Episode": "1", "imdbRating": "7.7", "imdbID": "tt0000011"}], "Response": "True"} if "Season" in q else {"Title": "Right Show", "Type": "series", "Year": "2010–", "Plot": "The right one.", "Genre": "Drama", "imdbID": "tt7654321", "Response": "True"}
         elif "Season" in q and q["t"] == "Firefly": j = {"Title": "Firefly", "Season": "1", "Episodes": [{"Title": "Bushwhacked", "Episode": "3", "imdbRating": "8.8", "imdbID": "tt0579528"}], "Response": "True"}
         elif q.get("t") == "Firefly": j = {"Title": "Firefly", "Year": "2002–2003", "Rated": "TV-14", "Genre": "Adventure", "Actors": "N/A", "Plot": "Space.", "imdbRating": "9.0", "imdbID": "tt0303461", "Response": "True"}
         else: j = FILMS.get(q.get("i") or q["t"].lower(), {"Response": "False", "Error": "Movie not found!"})
@@ -51,7 +52,7 @@ try:
     ok(L(type="film", title="Nope")[1] == {"found": False} and L(type="film", title="Nope")[1] == {"found": False} and len(asked) == 2, "misses are remembered")
     ts = [threading.Thread(target=L, kwargs=dict(type="series", title="Firefly")) for _ in range(8)]; [t.start() for t in ts]; [t.join() for t in ts]; ok(len(asked) == 3, "simultaneous requests share one lookup")
     ok(L(type="film", title="A&apikey=evil#", year=2000)[0] == 200 and asked[-1]["t"] == "A&apikey=evil#" and asked[-1]["apikey"] == KEY, "titles cannot alter the upstream request")
-    for bad in (dict(type="film"), dict(type="x", title="a"), dict(type="film", title="a" * 201), dict(type="film", title="a\nb"), dict(type="film", title="a", year=5), dict(type="film", title="a", lookup_id="x"), dict(type="film", title="a", file="/x"), dict(type="season", title="a", season=0), dict(type="id", imdb="tt1&x=1"), dict(type=1, title="a")): ok(L(**bad)[0] == 400, f"refused {bad}")
+    for bad in (dict(type="film"), dict(type="x", title="a"), dict(type="film", title="a" * 201), dict(type="film", title="a\nb"), dict(type="film", title="a", year=5), dict(type="film", title="a", lookup_id="x"), dict(type="film", title="a", file="/x"), dict(type="season", title="a", season=0), dict(type="id", imdb="tt1&x=1"), dict(type="season", imdb="tt1&x=1", season=1), dict(type="season", imdb="tt7654321", title="a", season=1), dict(type="season", imdb="tt7654321"), dict(type=1, title="a")): ok(L(**bad)[0] == 400, f"refused {bad}")
     for raw in ("", "[]", "null", "{"): ok(call(cport, "POST", "/v1/message", raw=raw)[0] == 400, "malformed")
     ok(call(cport, "GET", "/v1/message?title=x")[0] == 404 and call(cport, "POST", "/v1/metadata", {"type": "film", "title": "Nope"})[0] == 404 and len(asked) == 4, "titles are never accepted in the address")
     mode["fail"] = True; ok(L(type="film", title="Later")[0] == 503, "upstream trouble is not a miss"); mode["fail"] = False
@@ -62,7 +63,7 @@ try:
     except (ssl.SSLError, OSError): ok(True, "")
     r = subprocess.run([regtest, f"https://127.0.0.1:{cport}", root / "c.pem"], capture_output=True, text=True); ok(r.returncode == 0, r.stdout + r.stderr); print(r.stdout.strip())
     # the home server
-    for d_, f in (("films", "The Matrix (1999)/secret-file-name The Matrix (1999).mp4"), ("films", "The Matrix (1999).mp4"), ("tv", "Firefly/S01E03.mp4"), ("home", "Private Party.mp4"), ("off", "Quiet Film (2001).mp4")): (root / d_ / f).parent.mkdir(parents=True, exist_ok=True); (root / d_ / f).write_bytes(b"x")
+    for d_, f in (("films", "The Matrix (1999)/secret-file-name The Matrix (1999).mp4"), ("films", "The Matrix (1999).mp4"), ("tv", "Firefly/S01E03.mp4"), ("tv", "Mystery/S01E01.mp4"), ("tv", "Mystery/S02E01.mp4"), ("home", "Private Party.mp4"), ("off", "Quiet Film (2001).mp4")): (root / d_ / f).parent.mkdir(parents=True, exist_ok=True); (root / d_ / f).write_bytes(b"x")
     log = open(root / "z.log", "w"); procs.append(subprocess.Popen([zestd, "--data-dir", root / "data", "run", "--port", str(port), "--admin-port", str(admin), "--local-only", "--no-discovery", "--metadata-url", f"https://127.0.0.1:{rport}", "--metadata-ca", root / "c.pem", "--metadata-pause", "20"], stdout=log, stderr=subprocess.STDOUT)); wait(admin); time.sleep(.3)
     code = re.search(r"setup code: (.*)", (root / "z.log").read_text()).group(1); gen = call(admin, "POST", "/api/generate", {"setup_code": code, "style": "words"})[1]["code"]
     ok(call(admin, "POST", "/api/setup", {"setup_code": code, "password": "velvet harpoon cinnamon", "email": "me@example.com", "code": gen})[0] == 200, "setup"); C = {"Cookie": call.last.getheader("Set-Cookie").split(";")[0]}
@@ -79,12 +80,15 @@ try:
     film = until(lambda: next((i for i in get("films") if i["title"] == "The Matrix" and i["genres"]), None)); ok(film["summary"] == "A hacker." and film["certificate"] == "R", "film details")
     ep = until(lambda: next((i for i in get("tv") if i["title"] == "Bushwhacked" and i.get("show_summary")), None)); ok(ep["show_summary"] == "Space." and ep["rating"] == 8.8 and ep["genres"] == ["Adventure"], "episode details")
     other = next(i for i in get("films") if i["title"] != "The Matrix"); ok(A("items/match", {"id": other["id"], "imdb": "nope"})[0] == 400, "bad id"); ok(A("items/match", {"id": other["id"], "imdb": "tt0133093"})[0] == 200, "fix match")
-    until(lambda: next(i for i in get("films") if i["id"] == other["id"])["title"] == "The Matrix"); n = len(relayed); time.sleep(.8); ok(len(relayed) == n, "nothing is asked twice")
+    until(lambda: next(i for i in get("films") if i["id"] == other["id"])["title"] == "The Matrix")
+    lost = until(lambda: next((i for i in get("tv") if i["show"] == "Mystery" and i["match"]["state"] == "missing"), None)); ok(A("items/match", {"id": lost["id"], "imdb": "tt7654321"})[0] == 200, "fix series")
+    until(lambda: [i["title"] for i in get("tv") if i["show"] == "Mystery"] == ["Right Episode"] * 2); ok(all(i["match"]["title"] == "Right Show" and i["genres"] == ["Drama"] for i in get("tv") if i["show"] == "Mystery"), "a series is fixed in every season")
+    (root / "films" / "Dropped In (2020).mp4").write_bytes(b"x"); until(lambda: any(i["title"] == "Dropped In" and i["match"]["state"] != "waiting" for i in get("films"))); n = len(relayed); time.sleep(.8); ok(len(relayed) == n, "nothing is asked twice")
     for line, h, b in relayed:
         if line == "reply": continue
         ok(line in ("POST /v1/message HTTP/1.1", "GET /v1/key HTTP/1.1") and {k.lower() for k in h} <= {"host", "accept", "connection", "content-type", "content-length"}, f"nothing extra is sent: {line} {h}")
     ok(sum(l.startswith("GET") for l, _, _ in relayed) == 1, "the key is fetched once"); seen = json.dumps([[a, h, b.decode()] for a, h, b in relayed])
-    ok(not any(x in seen for x in ("Matrix", "Firefly", "film", "season", "metadata", "hacker", "Private Party", "Quiet Film", ".mp4", str(root), "tt0133093")), "a proxy in between sees no titles, IDs or kind of request")
+    ok(not any(x in seen for x in ("Matrix", "Firefly", "film", "season", "metadata", "hacker", "Mystery", "tt7654321", "Private Party", "Quiet Film", ".mp4", str(root), "tt0133093")), "a proxy in between sees no titles, IDs or kind of request")
     for q in asked: ok(set(q) <= {"apikey", "plot", "r", "t", "i", "y", "type", "Season"}, "only the agreed fields reach OMDb")
     ok(not any("Private" in str(q) or "Quiet" in str(q) or "secret-file" in str(q) and q.get("i") for q in asked), "home videos and opted-out libraries never leave")
     # behind a proxy: plain HTTP on this machine only, taking the visitor's address from the proxy

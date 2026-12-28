@@ -95,7 +95,7 @@ Ordinary HTTPS, with every message also encrypted to the service. Binary values 
 | `register` | `lookup_id, time, record, ed, mldsa, sig_ed, sig_mldsa` | `{}`, or 409 if the ID belongs to another key or `time` is not newer |
 | `locate` | `lookup_id` | `record`. An unknown ID gets a consistent fake that looks the same |
 | `address` | nothing | `address`: the caller's public IP |
-| `metadata` | `type` (`film`, `series`, `season`, `id`) with `title`, `year`, `season` or `imdb` | `found`, `data` |
+| `metadata` | `type` (`film`, `series`, `season`, `id`) with `title`, `year`, `season` or `imdb`. A `season` takes either `title` or the series' `imdb` | `found`, `data` |
 
 - Signing keys: `prk = HKDF-Extract("zest/1 registration", server Ed25519 seed)`, then HKDF-Expand with `zest/1 ed25519` and `zest/1 mldsa65`.
 - Both keys sign `LP("zest/1 register") || LP(lookup_id) || LP(u64 time) || LP(record)`.

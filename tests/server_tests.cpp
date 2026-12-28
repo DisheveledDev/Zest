@@ -1,4 +1,7 @@
 #include <set>
+#include "watch.hpp"
+#include <thread>
+#include <sqlite3.h>
 #include <unistd.h>
 #include <fstream>
 #include <functional>
@@ -100,6 +103,65 @@ int main() {
     std::set<std::string> seen; size_t at = 0; int pages = 0;
     for (;; ++pages) { auto g = big.page(at); CHECK(g.dump().size() < 300000); for (auto& i : g["items"]) seen.insert(i["id"]); if (g["next"].is_null()) break; at = g["next"]; }
     CHECK(pages >= 1 && seen.size() == 1500);
+  }
+  {  // series: matched as a whole, and looked up by the year of the series
+    auto tvs = dir / "tv2";
+    put(tvs / "Firefly (2002)/Season 1/S01E01.mp4", "x"); put(tvs / "Firefly (2002)/Season 1/S01E01.nfo", "<episodedetails><title>Serenity</title><year>2005</year></episodedetails>");
+    put(tvs / "Firefly (2002)/Season 2/S02E01.mp4", "x"); put(tvs / "Loose.mp4", "x");
+    Catalog t(dir / "tv.db");
+    auto lib = t.addLibrary("TV", "tv", {tvs.string()}); t.scan(); t.setOnline(lib, true);
+    for (auto& w : t.wanted(99)) CHECK(w.request["year"] == 2002 && w.request["title"] == "Firefly");
+    CHECK(t.wanted(99).size() == 3);
+    std::string ep, loose;
+    for (auto& i : t.items(lib, true)) if (i["show"] == "Firefly") ep = i["id"]; else loose = i["id"];
+    t.store("series|firefly|2002", {{"found", true}, {"data", {{"title", "Wrong Show"}, {"year", 2002}, {"summary", "Wrong."}}}});
+    CHECK(t.items(lib, true, ep)[0]["match"]["title"] == "Wrong Show" && t.items(lib, true, ep)[0]["show_summary"] == "Wrong.");
+    CHECK(!t.setMatch(loose, "tt0303461") && !t.setMatch("nope", "tt0303461") && t.setMatch(ep, "tt0303461"));
+    auto w = t.wanted(99);
+    CHECK(w.size() == 3 && w[0].request["imdb"] == "tt0303461");
+    for (auto& i : t.items(lib, true)) if (i["show"] == "Firefly") CHECK(i["match"]["state"] == "waiting" && i["match"]["chosen"] == true && i.value("show_summary", "") == "");  // every episode; the wrong details are gone at once
+    t.store("id|tt0303461", {{"found", true}, {"data", {{"kind", "series"}, {"title", "Firefly"}, {"year", 2002}, {"summary", "Space."}}}});
+    t.store("idseason|tt0303461|2", {{"found", true}, {"data", {{"episodes", {{{"episode", 1}, {"title", "Right"}, {"rating", 8.0}}}}}}});
+    int right = 0; for (auto& i : t.items(lib, true)) right += i["title"] == "Right" && i["show_summary"] == "Space." && i["match"]["state"] == "found";
+    CHECK(right == 1);
+    put(tvs / "Firefly (2002)/Season 2/S02E02.mp4", "x"); t.scan();
+    int all = 0; for (auto& i : t.items(lib, true)) all += i["show"] == "Firefly" && i["match"]["chosen"] == true;
+    CHECK(all == 3);  // new episodes follow the correction
+    t.setMatch(ep, "tt0133093"); t.store("id|tt0133093", {{"found", true}, {"data", {{"kind", "movie"}, {"title", "The Matrix"}}}});
+    CHECK(t.items(lib, true, ep)[0]["match"]["state"] == "wrong_type" && t.items(lib, true, ep)[0].value("show_summary", "") == "");
+    t.setMatch(ep, "tt9999999"); t.store("id|tt9999999", {{"found", false}});
+    CHECK(t.items(lib, true, ep)[0]["match"]["state"] == "missing");
+    t.setMatch(ep, "tt9999999"); CHECK(t.items(lib, true, ep)[0]["match"]["state"] == "waiting");  // asking again retries
+    t.setMatch(ep, ""); CHECK(t.items(lib, true, ep)[0]["match"]["title"] == "Wrong Show" && t.items(lib, true, ep)[0]["match"]["chosen"] == false);
+  }
+  {  // a library made before series had their own year
+    { Catalog old(dir / "old.db"); old.addLibrary("TV", "tv", {(dir / "tv2").string()}); old.scan(); }
+    sqlite3* db; sqlite3_open((dir / "old.db").c_str(), &db);
+    CHECK(sqlite3_exec(db, "DROP TABLE show_match; ALTER TABLE item DROP COLUMN show_year; PRAGMA user_version = 2;", nullptr, nullptr, nullptr) == SQLITE_OK); sqlite3_close(db);
+    Catalog now(dir / "old.db"); CHECK(now.items(std::nullopt, true).size() == 4); now.scan();
+    int years = 0; for (auto& i : now.items(std::nullopt, true)) years += i["show_year"] == 2002;
+    CHECK(years == 3);
+  }
+  {  // watching: nothing here waits for the 15-minute rescan
+    auto w = dir / "watched"; put(w / "First.mp4", "x");
+    Catalog k(dir / "watch.db"); k.addLibrary("W", "films", {w.string()});
+    Scanner s(k, std::chrono::milliseconds(300), std::chrono::milliseconds(500));
+    std::thread run([&] { s.run(); });
+    auto soon = [&](auto f) { for (int i = 0; i < 100; ++i) { if (f()) return true; std::this_thread::sleep_for(std::chrono::milliseconds(100)); } return false; };
+    auto count = [&](size_t n) { return soon([&] { return k.items(std::nullopt, false).size() == n; }); };
+    CHECK(count(1));
+    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    put(w / "Second.mp4", "x"); CHECK(count(2));
+    put(w / "New folder/Deeper/Third.mp4", "x"); CHECK(count(3));
+    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    put(w / "New folder/Deeper/Fourth.mp4", "x"); CHECK(count(4));                               // folders made later are watched too
+    fs::rename(w / "Second.mp4", w / "Renamed.mp4");
+    CHECK(soon([&] { for (auto& i : k.items(std::nullopt, false)) if (i["title"] == "Renamed") return true; return false; }));
+    fs::remove(w / "Renamed.mp4"); CHECK(count(3));
+    fs::rename(w, dir / "away"); CHECK(soon([&] { return k.libraries()[0]["folders"][0]["available"] == false; }) && count(3));  // drive unplugged
+    put(dir / "away/While away.mp4", "x"); fs::rename(dir / "away", w); CHECK(count(4));                                      // and back
+    put(w / "After.mp4", "x"); CHECK(count(5));
+    s.stop(); run.join();
   }
   CHECK(c.wanted(10).empty() && c.setOnline(id, true));                                          // off until chosen
   for (auto& w : c.wanted(10)) for (auto& [k, v] : w.request.items()) CHECK(k == "type" || k == "title" || k == "year");

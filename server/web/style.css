@@ -52,11 +52,14 @@ meter.weak::-webkit-meter-optimum-value { background: var(--orange); } meter.wea
 article { display: flex; flex-direction: column; align-items: flex-start; } article strong { margin-top: .6rem; line-height: 1.35; overflow-wrap: anywhere; } article .quiet { margin: auto 0 0 -.6rem; }
 .poster { display: block; aspect-ratio: 2/3; width: 100%; object-fit: cover; border-radius: 12px; background: var(--slate); } .blank { display: grid; place-items: center; font: 500 3.5rem 'Space Grotesk', system-ui; color: var(--dim); }
 
+.series { display: grid; grid-template-columns: 7rem 1fr; gap: 1.5rem; padding: 1.5rem 0; border-top: 1px solid var(--line); } .series h2 { font-size: 1.6rem; margin-bottom: .25rem; } .series .quiet { margin-left: -.6rem; }
+summary { padding: .6rem 0; cursor: pointer; } ul { list-style: none; margin: 0; padding: 0; } li { display: grid; grid-template-columns: 4.5rem 1fr auto; gap: .75rem; padding: .45rem 0; overflow-wrap: anywhere; }
+
 .pending { display: grid; gap: 1rem; padding: 2rem; } .number { font: 600 clamp(3.25rem, 14vw, 5.5rem)/1 'Space Grotesk', system-ui; font-variant-numeric: tabular-nums; color: var(--bright); } .pending .dim { max-width: 34rem; }
 .device { padding: 1rem 0; border-top: 1px solid var(--line); }
 @media (max-width: 600px) {
   header, main { padding-inline: 1.25rem; } h1 { font-size: 1.9rem; }
   .brand { margin-right: auto; } header .quiet { order: 1; } nav { order: 2; width: 100%; }
   .library { grid-template-columns: 1fr; } .title .grow { flex-basis: 100%; } .pending { padding: 1.5rem; }
-  .grid { grid-template-columns: repeat(2, 1fr); }
+  .grid { grid-template-columns: repeat(2, 1fr); } .series { grid-template-columns: 4.5rem 1fr; gap: 1rem; }
 }

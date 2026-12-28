@@ -22,6 +22,7 @@ class Catalog {
   int64_t addLibrary(const std::string& name, const std::string& type, const std::vector<std::string>& folders);
   bool removeLibrary(int64_t id);  // forgets the library; the files are untouched
   Json libraries();
+  std::vector<std::string> folders();
   Json items(std::optional<int64_t> library, bool playableOnly, const std::string& item = "");
   // What paired devices see. Folder locations on this machine are never included.
   Json page(size_t offset);                       // {libraries, items, next}: brief, in pages that fit in one message
@@ -29,10 +30,10 @@ class Catalog {
   bool setOnline(int64_t library, bool on);  // home videos are always refused
   // One thing to look up. Holds everything that leaves this machine, and nothing else.
   struct Lookup { std::string key; Json request; };
-  std::vector<Lookup> wanted(size_t limit);  // in random order
-  bool stillWanted(const std::string& key);
+  std::vector<Lookup> wanted(size_t limit);  // corrections first, then in random order
   void store(const std::string& key, const Json& reply);
-  bool setMatch(const std::string& item, const std::string& imdb);  // empty goes back to automatic
+  // Corrects a film, or the whole series an episode belongs to. Empty goes back to automatic.
+  bool setMatch(const std::string& item, const std::string& imdb);
   void scan();
   bool scanning() const { return scanning_; }
   Bytes read(const std::string& item, uint64_t offset, size_t length);

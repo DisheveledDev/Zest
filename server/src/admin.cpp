@@ -39,7 +39,7 @@ class Attempts {  // failed logins and setup codes
 
 class Admin {
  public:
-  Admin(State& s, Catalog& c, bool lookups) : state_(s), catalog_(c), lookups_(lookups) {
+  Admin(State& s, Catalog& c, Scanner& scanner, bool lookups) : state_(s), catalog_(c), scanner_(scanner), lookups_(lookups) {
     if (!state_.exists() || !state_.hasPassword()) {
       for (int i = 0; i < 8; ++i) setupCode_ += char('0' + randomBelow(10));
       std::cout << "One-time setup code: " << setupCode_.substr(0, 4) << " " << setupCode_.substr(4) << std::endl;
@@ -84,7 +84,8 @@ class Admin {
     if (p == "POST /api/scan") { scanSoon(); return json(Json::object()); }
     if (p == "GET /api/items") return json({{"items", catalog_.items(id(r.query), false)}});
     if (p == "GET /api/art") {
-      auto a = catalog_.artwork(r.query);
+      bool show = r.query.starts_with("show-");
+      auto a = catalog_.artwork(show ? r.query.substr(5) : r.query, show);
       if (!a) throw Refuse{404, "not_found"};
       return {200, a->first, str(a->second), ""};
     }
@@ -102,23 +103,14 @@ class Admin {
     }
     throw Refuse{404, "not_found"};
   }
-  void scanSoon() { { std::lock_guard l(scanM_); scanWanted_ = true; } scanCv_.notify_one(); }
-  [[noreturn]] void scanLoop() {
-    for (;;) {
-      try { catalog_.scan(); } catch (const std::exception& e) { std::cerr << "Scan failed: " << e.what() << "\n"; }
-      std::unique_lock l(scanM_);
-      scanCv_.wait_for(l, std::chrono::minutes(15), [&] { return scanWanted_; });
-      scanWanted_ = false;
-    }
-  }
+  void scanSoon() { scanner_.soon(); }
 
  private:
   State& state_;
   Catalog& catalog_;
+  Scanner& scanner_;
   const bool lookups_;
-  std::mutex m_, slow_, scanM_;
-  std::condition_variable scanCv_;
-  bool scanWanted_ = false;
+  std::mutex m_, slow_;
   std::string setupCode_, offered_;
   struct Session { Clock::time_point until; std::string password; };
   std::map<std::string, Session> sessions_;  // keyed by hash of the cookie
@@ -274,14 +266,13 @@ SSL_CTX* tls(const fs::path& file) {
 
 }  // namespace
 
-void serveAdmin(State& state, Catalog& catalog, uint16_t port, bool loopbackOnly, bool lookups) {
+void serveAdmin(State& state, Catalog& catalog, Scanner& scanner, uint16_t port, bool loopbackOnly, bool lookups) {
   auto ctx = tls(state.dir() / "admin.pem");
   int fd = listenOn(port, loopbackOnly);
-  auto admin = std::make_shared<Admin>(state, catalog, lookups);
+  auto admin = std::make_shared<Admin>(state, catalog, scanner, lookups);
   char name[256] = "";
   ::gethostname(name, sizeof name - 1);
   std::cout << "Web admin: https://" << (loopbackOnly ? "localhost" : name) << ":" << port << std::endl;
-  std::thread([admin] { admin->scanLoop(); }).detach();
   std::thread([=] { serveHttps(fd, ctx, true, [admin](const Request& r) { return admin->handle(r); }); }).detach();
 }
 }  // namespace zest

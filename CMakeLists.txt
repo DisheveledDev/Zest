@@ -31,7 +31,10 @@ set(embedded third_party/eff/words.txt third_party/passwords/common.txt assets/b
 list(TRANSFORM embedded PREPEND ${CMAKE_SOURCE_DIR}/)
 add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/assets.cpp DEPENDS ${embedded} cmake/embed.cmake VERBATIM
   COMMAND ${CMAKE_COMMAND} -DOUT=${CMAKE_BINARY_DIR}/assets.cpp "-DFILES=${embedded}" -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake)
-add_library(zestserver ${CMAKE_BINARY_DIR}/assets.cpp server/src/admin.cpp server/src/catalog.cpp server/src/http.cpp server/src/lookup.cpp server/src/server.cpp server/src/state.cpp server/src/strength.cpp)
+add_library(zestserver ${CMAKE_BINARY_DIR}/assets.cpp server/src/admin.cpp server/src/catalog.cpp server/src/http.cpp server/src/lookup.cpp server/src/server.cpp server/src/state.cpp server/src/strength.cpp server/src/watch.cpp)
+if(APPLE)
+  target_link_libraries(zestserver PUBLIC "-framework CoreServices")
+endif()
 target_include_directories(zestserver PUBLIC server/src)
 target_link_libraries(zestserver PUBLIC zestcore OpenSSL::SSL SQLite3::SQLite3 Threads::Threads)
 add_executable(zestd server/src/main.cpp)

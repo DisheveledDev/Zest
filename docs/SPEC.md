@@ -172,7 +172,7 @@ How it works:
 - Every request and reply is encrypted to the service itself with X25519 + ML-KEM-768, inside ordinary HTTPS. The web server in front sees only that an IP address sent a message, not its contents or kind. The service's keys are held in memory and replaced daily.
 - Each server uses a new connection per title, in random order with pauses, so a library is not one recognisable list.
 - TV uses one request per series and one per season, not one per episode. Season results have episode titles and ratings but no summaries.
-- Details saved beside the media file win over online ones. A wrong film can be fixed by entering its IMDb ID.
+- Details saved beside the media file win over online ones. A wrong film or series can be fixed by entering its IMDb ID. A series is fixed as a whole, including episodes added later.
 - The OMDb key is given to the cache when it starts, and is never in the code. Anyone hosting their own cache supplies their own.
 - Details are refreshed after 180 days when asked for again; missing titles are retried after 7 days. If the key runs out or OMDb is down, stored details are still served.
 - A daily limit protects the key, with a smaller limit per address.
@@ -324,9 +324,10 @@ Status, 2026-12-28, first part built:
 - Choosing your own private code, with the strength checker
 - Resetting the password (`zestd set-password`) or private code (`zestd new-code`) on the server machine
 - Posters, details, series pages and subtitles in the iPhone and iPad app. Subtitle files (SRT, WebVTT, ASS) are drawn by the app and chosen before playing, so they do not appear over AirPlay or in picture in picture. Posters are kept in memory only
-- Online film and TV details through the central cache, off by default, and fixing a wrong film match. Tested against a stand-in for OMDb, not the real service.
+- Online film and TV details through the central cache, off by default, and fixing a wrong film or series match. Film, series, season and ID lookups were checked against the real OMDb on 2026-12-28
+- Watching folders for changes on macOS and Linux. Scans start after 3 quiet seconds, or within 2 minutes if changes keep coming. Drives are checked every 30 seconds, and everything is rescanned every 15 minutes, because network drives do not always report changes
 
-Still to do: subtitles from OpenSubtitles, online posters, correcting TV matches, watching folders for changes (they are rescanned every 15 minutes), and the remaining admin pages.
+Still to do: subtitles from OpenSubtitles, online posters, and the remaining admin pages.
 
 ### 3. Full client
 Layouts, profiles, search, continue watching, iPadOS and tvOS.
