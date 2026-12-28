@@ -19,6 +19,9 @@ Then open the web admin at https://localhost:42421 and enter the one-time setup 
 warn about the certificate, because the server makes its own; compare its fingerprint with the one printed.
 The admin page is available to your home network; add `--admin-local-only` to limit it to the server itself.
 
+To install it on an Ubuntu 24.04 machine as a service that starts by itself, run `deploy/install-home.sh root@HOST`. Run it again to update; your library and paired devices are kept.
+There, commands need Zest's own account: `sudo -u zest /opt/zest/zestd --data-dir /var/lib/zest devices`.
+
 Everything also works from the command line: run `./build/zestd` for the list. `set-password` and `new-code` replace a lost password or private code.
 
 ## Registration service
