@@ -21,14 +21,14 @@ The admin page is available to your home network; add `--admin-local-only` to li
 
 Everything also works from the command line: run `./build/zestd` for the list. `set-password` and `new-code` replace a lost password or private code.
 
-## Metadata cache
+## Registration service
 
-`zest-cache` is the central service that looks films and TV up in [OMDb](https://www.omdbapi.com) and remembers the answers. To run your own:
+`zest-registration` is the central service. It stores encrypted server addresses, and looks films and TV up in [OMDb](https://www.omdbapi.com) and remembers the answers. To run your own:
 
-    OMDB_API_KEY=yourkey ./build/zest-cache --data cache.db --cert cert.pem --key key.pem
+    OMDB_API_KEY=yourkey ./build/zest-registration --data central.db --cert cert.pem --key key.pem
 
 Point a server at it with `zestd run --metadata-url https://your-host:42430`, then switch on online details for a library in the web admin.
-OMDb data is licensed CC BY-NC 4.0: credit OMDb, and do not use it commercially.
+OMDb data is licensed CC BY-NC 4.0: credit OMDb, and do not use it commercially. `deploy/` holds the setup used for registration.zestdeck.com.
 
 ## iOS app
 
@@ -36,7 +36,7 @@ Needs Xcode 27 and XcodeGen. Run `xcodegen -s apple/App/project.yml`, then open 
 
 ## Tests
 
-    ctest --test-dir build                                         # core, server, web admin and metadata cache
+    ctest --test-dir build                                         # core, server, web admin and registration service
     cd apple/ZestKit && ZESTD=$PWD/../../build/zestd swift test    # Swift against the real server
     scripts/e2e-ios.sh                                             # the app in the simulator (needs ffmpeg)
     python3 tests/malformed.py PORT                                # bad input, against a running test server

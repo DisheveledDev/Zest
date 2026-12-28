@@ -71,3 +71,20 @@ Methods: `library.list`; `media.read {item, offset, length}` (up to 1 MiB, answe
 - An observer sees `mode`, so can tell pairing from normal use. Media sizes and timing are visible.
 - Someone who actively starts a pairing can test code guesses offline against the reply. This is why weak codes are blocked.
   Passive recordings do not allow it.
+
+# Registration service
+
+HTTPS POST with JSON bodies. TLS 1.3 with X25519MLKEM768 is required; other key exchanges are refused. Binary values are base64.
+
+| Path | Request | Reply |
+|---|---|---|
+| `/v1/register` | `lookup_id, time, record, ed, mldsa, sig_ed, sig_mldsa` | `{}`, or 409 if the ID belongs to another key or `time` is not newer |
+| `/v1/locate` | `lookup_id` | `record`. An unknown ID gets a consistent fake that looks the same |
+| `/v1/address` | nothing | `address`: the caller's public IP |
+| `/v1/metadata` | `type` (`film`, `series`, `season`, `id`) with `title`, `year`, `season` or `imdb` | `found`, `data` |
+
+- Signing keys: `prk = HKDF-Extract("zest/1 registration", server Ed25519 seed)`, then HKDF-Expand with `zest/1 ed25519` and `zest/1 mldsa65`.
+- Both keys sign `LP("zest/1 register") || LP(lookup_id) || LP(u64 time) || LP(record)`.
+- Record, always 1,072 bytes: `salt (32) || AES-256-GCM(HKDF-Expand(record_key, "zest/1 address" || salt), zero nonce, AAD "zest/1 address", JSON padded to 1,024 bytes)`.
+- Record JSON: a list of `{host, port}`.
+- Records expire 30 days after their last update.

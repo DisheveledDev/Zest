@@ -1,0 +1,38 @@
+// Registers and finds addresses against a running service. Usage: zest_register_test URL [CA]
+#include <ctime>
+#include <iostream>
+#include "http.hpp"
+#include "zest/registration.hpp"
+using namespace zest;
+static int failures = 0, checks = 0;
+#define CHECK(x) do { ++checks; if (!(x)) { ++failures; std::cerr << "FAIL line " << __LINE__ << ": " #x "\n"; } } while (0)
+int main(int argc, char** argv) try {
+  if (argc < 2) return 2;
+  Fetch f{argc > 2 ? argv[2] : "", "", true};
+  auto post = [&](const char* path, const Json& j) { auto r = fetch("POST", argv[1] + std::string(path), j.dump(), f); return std::pair{r.status, Json::parse(r.body)}; };
+  auto lookup = randomBytes(32), key = randomBytes(32), seed = randomBytes(32);  // random, so safe against the live service
+  auto id = registrationIdentity(seed), other = registrationIdentity(randomBytes(32));
+  auto now = uint64_t(time(nullptr));
+  Json where = {{{"host", "203.0.113.7"}, {"port", 42420}}};
+  auto find = [&](const Bytes& l) { return unb64(post("/v1/locate", {{"lookup_id", b64(l)}}).second.at("record").get<std::string>()); };
+  auto fake = find(lookup);
+  CHECK(fake.size() == kRecordSize && find(lookup) == fake && find(randomBytes(32)) != fake);  // unknown IDs look real and stay the same
+  auto first = makeRegistration(id, lookup, now - 10, sealRecord(key, where));
+  auto bad = first; bad["time"] = now - 9;
+  CHECK(post("/v1/register", bad).first == 403);
+  bad = first; bad["sig_mldsa"] = first["sig_mldsa"].get<std::string>().replace(3, 1, first["sig_mldsa"].get<std::string>()[3] == 'A' ? "B" : "A");
+  CHECK(post("/v1/register", bad).first == 403);  // both signatures are needed
+  CHECK(post("/v1/register", first).first == 200);
+  CHECK(openRecord(key, find(lookup)) == where);
+  CHECK(post("/v1/register", first).first == 409);                                                             // replay
+  CHECK(post("/v1/register", makeRegistration(other, lookup, now, sealRecord(key, where))).first == 409);     // someone else
+  CHECK(post("/v1/register", makeRegistration(id, lookup, now + 100000, sealRecord(key, where))).first == 400);
+  where[0]["host"] = "198.51.100.9";
+  CHECK(post("/v1/register", makeRegistration(id, lookup, now, sealRecord(key, where))).first == 200 && openRecord(key, find(lookup)) == where);
+  try { openRecord(randomBytes(32), find(lookup)); CHECK(false); } catch (const Error&) { ++checks; }
+  CHECK(post("/v1/register", Json::object()).first == 400 && post("/v1/locate", {{"lookup_id", "short"}}).first == 400);
+  CHECK(post("/v1/metadata", {{"type", "film"}, {"title", "a"}, {"lookup_id", b64(lookup)}}).first == 400);      // the two jobs never mix
+  CHECK(!post("/v1/address", Json::object()).second.at("address").get<std::string>().empty());
+  std::cout << "registration: " << checks - failures << "/" << checks << " checks passed\n";
+  return failures != 0;
+} catch (const std::exception& e) { std::cerr << e.what() << "\n"; return 1; }

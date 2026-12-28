@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Tests the metadata cache and the server's lookups against a stand-in OMDb. Usage: cache_test.py ZEST-CACHE ZESTD"""
+"""Tests the registration service and the server's lookups against a stand-in OMDb. Usage: central_test.py ZEST-REGISTRATION ZESTD ZEST_REGISTER_TEST"""
 import http.client, http.server, json, os, pathlib, random, re, socket, ssl, subprocess, sys, tempfile, threading, time, urllib.parse
-cachebin, zestd = sys.argv[1:3]; tmp = tempfile.TemporaryDirectory(); root = pathlib.Path(tmp.name).resolve(); checks = 0
+cachebin, zestd, regtest = sys.argv[1:4]; tmp = tempfile.TemporaryDirectory(); root = pathlib.Path(tmp.name).resolve(); checks = 0
 up, cport, rport, port, admin = random.sample(range(48000, 49100), 5); KEY = "abcd1234"
 def ok(x, why):
     global checks; checks += 1
@@ -24,7 +24,7 @@ class Relay(http.server.BaseHTTPRequestHandler):  # sits between the server and 
     def log_message(self, *a): pass
     def do_POST(self):
         b = self.rfile.read(int(self.headers["Content-Length"])); relayed.append((self.requestline, dict(self.headers), json.loads(b)))
-        s, d = call(cport, "POST", "/v1/lookup", raw=b); d = json.dumps(d).encode(); self.send_response(s); self.send_header("Content-Length", str(len(d))); self.end_headers(); self.wfile.write(d)
+        s, d = call(cport, "POST", "/v1/metadata", raw=b); d = json.dumps(d).encode(); self.send_response(s); self.send_header("Content-Length", str(len(d))); self.end_headers(); self.wfile.write(d)
 def serve(p, h):
     s = http.server.ThreadingHTTPServer(("127.0.0.1", p), h); c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); c.load_cert_chain(root / "c.pem", root / "k.pem"); s.socket = c.wrap_socket(s.socket, server_side=True); threading.Thread(target=s.serve_forever, daemon=True).start()
 tls = ssl._create_unverified_context()
@@ -38,7 +38,7 @@ def wait(p):
 def cache(limit=6):
     p = subprocess.Popen([cachebin, "--data", root / "cache.db", "--cert", root / "c.pem", "--key", root / "k.pem", "--port", str(cport), "--daily-limit", str(limit), "--upstream", f"https://127.0.0.1:{up}/", "--upstream-ca", root / "c.pem"],
         env={**os.environ, "OMDB_API_KEY": KEY}, stdout=open(root / "cache.log", "a"), stderr=subprocess.STDOUT); wait(cport); return p
-L = lambda **b: call(cport, "POST", "/v1/lookup", b)
+L = lambda **b: call(cport, "POST", "/v1/metadata", b)
 serve(up, Omdb); serve(rport, Relay); procs = [cache()]
 try:
     s, d = L(type="film", title="The Matrix", year=1999); ok(s == 200 and d["found"], "found"); m = d["data"]
@@ -48,14 +48,15 @@ try:
     ts = [threading.Thread(target=L, kwargs=dict(type="series", title="Firefly")) for _ in range(8)]; [t.start() for t in ts]; [t.join() for t in ts]; ok(len(asked) == 3, "simultaneous requests share one lookup")
     ok(L(type="film", title="A&apikey=evil#", year=2000)[0] == 200 and asked[-1]["t"] == "A&apikey=evil#" and asked[-1]["apikey"] == KEY, "titles cannot alter the upstream request")
     for bad in (dict(type="film"), dict(type="x", title="a"), dict(type="film", title="a" * 201), dict(type="film", title="a\nb"), dict(type="film", title="a", year=5), dict(type="film", title="a", lookup_id="x"), dict(type="film", title="a", file="/x"), dict(type="season", title="a", season=0), dict(type="id", imdb="tt1&x=1"), dict(type=1, title="a")): ok(L(**bad)[0] == 400, f"refused {bad}")
-    for raw in ("", "[]", "null", "{"): ok(call(cport, "POST", "/v1/lookup", raw=raw)[0] == 400, "malformed")
-    ok(call(cport, "GET", "/v1/lookup?title=x")[0] == 404 and len(asked) == 4, "titles are never accepted in the address")
+    for raw in ("", "[]", "null", "{"): ok(call(cport, "POST", "/v1/metadata", raw=raw)[0] == 400, "malformed")
+    ok(call(cport, "GET", "/v1/metadata?title=x")[0] == 404 and len(asked) == 4, "titles are never accepted in the address")
     mode["fail"] = True; ok(L(type="film", title="Later")[0] == 503, "upstream trouble is not a miss"); mode["fail"] = False
     ok(L(type="film", title="Later")[1] == {"found": False}, "tried again afterwards"); n = len(asked); ok(n == 6 and L(type="film", title="Over limit")[0] == 503 and len(asked) == n, "daily limit"); ok(L(type="film", title="The Matrix", year=1999)[1]["found"], "cached titles still work at the limit")
     procs[0].terminate(); procs[0].wait(); procs[0] = cache(); ok(L(type="film", title="Over limit")[0] == 503, "limit survives a restart"); procs[0].terminate(); procs[0].wait(); procs[0] = cache(1000)
     old = ssl.create_default_context(cafile=root / "c.pem"); old.maximum_version = ssl.TLSVersion.TLSv1_2
     try: old.wrap_socket(socket.create_connection(("127.0.0.1", cport)), server_hostname="127.0.0.1"); ok(False, "old TLS refused")
     except (ssl.SSLError, OSError): ok(True, "")
+    r = subprocess.run([regtest, f"https://127.0.0.1:{cport}", root / "c.pem"], capture_output=True, text=True); ok(r.returncode == 0, r.stdout + r.stderr); print(r.stdout.strip())
     # the home server
     for d_, f in (("films", "The Matrix (1999)/secret-file-name The Matrix (1999).mp4"), ("films", "The Matrix (1999).mp4"), ("tv", "Firefly/S01E03.mp4"), ("home", "Private Party.mp4"), ("off", "Quiet Film (2001).mp4")): (root / d_ / f).parent.mkdir(parents=True, exist_ok=True); (root / d_ / f).write_bytes(b"x")
     log = open(root / "z.log", "w"); procs.append(subprocess.Popen([zestd, "--data-dir", root / "data", "run", "--port", str(port), "--admin-port", str(admin), "--local-only", "--no-discovery", "--metadata-url", f"https://127.0.0.1:{rport}", "--metadata-ca", root / "c.pem", "--metadata-pause", "20"], stdout=log, stderr=subprocess.STDOUT)); wait(admin); time.sleep(.3)
@@ -76,7 +77,7 @@ try:
     other = next(i for i in get("films") if i["title"] != "The Matrix"); ok(A("items/match", {"id": other["id"], "imdb": "nope"})[0] == 400, "bad id"); ok(A("items/match", {"id": other["id"], "imdb": "tt0133093"})[0] == 200, "fix match")
     until(lambda: next(i for i in get("films") if i["id"] == other["id"])["title"] == "The Matrix"); n = len(relayed); time.sleep(.8); ok(len(relayed) == n, "nothing is asked twice")
     for line, h, b in relayed:
-        ok(line == "POST /v1/lookup HTTP/1.1" and set(b) <= {"type", "title", "year", "season", "imdb"} and {k.lower() for k in h} == {"host", "accept", "connection", "content-type", "content-length"}, f"only the agreed fields are sent: {b} {h}")
+        ok(line == "POST /v1/metadata HTTP/1.1" and set(b) <= {"type", "title", "year", "season", "imdb"} and {k.lower() for k in h} == {"host", "accept", "connection", "content-type", "content-length"}, f"only the agreed fields are sent: {b} {h}")
     sent = json.dumps([r[2] for r in relayed]); ok(not any(x in sent for x in ("Private Party", "Quiet Film", ".mp4", str(root))), "nothing private is sent")
     stored = b"".join(f.read_bytes() for f in root.glob("cache.db*")) + (root / "cache.log").read_bytes(); ok(b"127.0.0.1" not in stored and KEY.encode() not in stored, "the cache keeps no addresses or keys")
     ok(all(p.poll() is None for p in procs), "still running"); print(f"{checks} checks passed")

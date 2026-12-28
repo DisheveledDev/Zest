@@ -1,5 +1,7 @@
-// The central metadata cache: looks films and TV up in OMDb once, then answers from its own copy.
-// Separate from the address directory. Stores titles and details, never who asked, and logs nothing.
+// The central Zest service. Two jobs that share a program but never share data:
+//  - registration: finds a server's current address from an ID that only its owner can work out
+//  - metadata: looks films and TV up in OMDb once, then answers from its own copy
+// It never logs requests and never stores who made them. A metadata request that carries an ID is refused.
 #include <openssl/ssl.h>
 #include <sqlite3.h>
 #include <unistd.h>
@@ -10,20 +12,26 @@
 #include <mutex>
 #include <sstream>
 #include "http.hpp"
+#include "zest/registration.hpp"
 #include "server.hpp"
 using namespace zest;
 
 namespace {
 using Clock = std::chrono::steady_clock;
+constexpr int64_t kExpire = 30 * 86400;
 constexpr int64_t kRefresh = 180 * 86400, kRetryMissing = 7 * 86400;
 
 class Store {
  public:
   explicit Store(const fs::path& file) {
-    if (sqlite3_open(file.c_str(), &db_) != SQLITE_OK) throw Error("cannot open the cache database");
+    if (sqlite3_open(file.c_str(), &db_) != SQLITE_OK) throw Error("cannot open the database");
     run("PRAGMA journal_mode=WAL");
     run("CREATE TABLE IF NOT EXISTS entry(key TEXT PRIMARY KEY, fetched INTEGER NOT NULL, data TEXT NOT NULL)");
     run("CREATE TABLE IF NOT EXISTS usage(day INTEGER PRIMARY KEY, count INTEGER NOT NULL)");
+    run("CREATE TABLE IF NOT EXISTS address(lookup TEXT PRIMARY KEY, owner TEXT NOT NULL, time INTEGER NOT NULL, updated INTEGER NOT NULL, record TEXT NOT NULL) WITHOUT ROWID");
+    run("CREATE TABLE IF NOT EXISTS secret(id INTEGER PRIMARY KEY CHECK(id = 1), value TEXT NOT NULL)");
+    run("INSERT OR IGNORE INTO secret VALUES(1, ?1)", b64(randomBytes(32)));
+    run("SELECT value FROM secret", "", "", [&](sqlite3_stmt* s) { secret_ = unb64(reinterpret_cast<const char*>(sqlite3_column_text(s, 0))); });
   }
   struct Entry { int64_t age; std::string data; };
   std::optional<Entry> get(const std::string& key) {
@@ -35,6 +43,25 @@ class Store {
   void put(const std::string& key, const std::string& data) {
     run("INSERT INTO entry VALUES(?1, unixepoch(), ?2) ON CONFLICT(key) DO UPDATE SET fetched = excluded.fetched, data = CASE WHEN excluded.data = '' THEN data ELSE excluded.data END", key, data);
   }
+  // The first registration for an ID fixes its owner; afterwards only that key can change it, and
+  // only with a newer time, so an old registration cannot be replayed.
+  bool registerAddress(const std::string& lookup, const std::string& owner, int64_t time, const std::string& record) {
+    std::lock_guard l(registering_);
+    run("DELETE FROM address WHERE updated < unixepoch() - " + std::to_string(kExpire));
+    bool good = true;
+    run("SELECT owner, time FROM address WHERE lookup = ?1", lookup, "", [&](sqlite3_stmt* s) { good = owner == reinterpret_cast<const char*>(sqlite3_column_text(s, 0)) && time > sqlite3_column_int64(s, 1); });
+    if (good) run("INSERT INTO address VALUES(?1, ?2, " + std::to_string(time) + ", unixepoch(), ?3) ON CONFLICT(lookup) DO UPDATE SET time = excluded.time, updated = excluded.updated, record = excluded.record", lookup, owner, {}, record);
+    return good;
+  }
+  // An unknown ID gets a convincing, consistent fake, so nobody can test whether an ID exists.
+  std::string locate(const std::string& lookup) {
+    std::string record;
+    run("SELECT record FROM address WHERE lookup = ?1 AND updated >= unixepoch() - " + std::to_string(kExpire), lookup, "", [&](sqlite3_stmt* s) { record = reinterpret_cast<const char*>(sqlite3_column_text(s, 0)); });
+    Bytes fake;
+    for (uint32_t i = 0; fake.size() < kRecordSize; ++i) fake = concat({fake, hkdfExpand(secret_, concat({bytes(lookup), be32(i)}))});
+    fake.resize(kRecordSize);
+    return record.empty() ? b64(fake) : record;
+  }
   bool spend(int limit) {  // counts a use of the key; survives restarts
     int64_t used = 0;
     run("SELECT count FROM usage WHERE day = unixepoch() / 86400", "", "", [&](sqlite3_stmt* s) { used = sqlite3_column_int64(s, 0); });
@@ -45,14 +72,16 @@ class Store {
   }
  private:
   sqlite3* db_ = nullptr;
-  std::mutex m_;
-  void run(const char* sql, const std::string& a = "", const std::string& b = "", const std::function<void(sqlite3_stmt*)>& row = {}) {
+  std::mutex m_, registering_;
+  Bytes secret_;
+  void run(const std::string& sql, const std::string& a = "", const std::string& b = "", const std::function<void(sqlite3_stmt*)>& row = {}, const std::string& c = "") {
     std::lock_guard l(m_);
     sqlite3_stmt* s = nullptr;
-    if (sqlite3_prepare_v2(db_, sql, -1, &s, nullptr) != SQLITE_OK) throw Error("database");
+    if (sqlite3_prepare_v2(db_, sql.c_str(), -1, &s, nullptr) != SQLITE_OK) throw Error("database");
     std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> keep(s, sqlite3_finalize);
     sqlite3_bind_text(s, 1, a.data(), int(a.size()), SQLITE_TRANSIENT);
     sqlite3_bind_text(s, 2, b.data(), int(b.size()), SQLITE_TRANSIENT);
+    sqlite3_bind_text(s, 3, c.data(), int(c.size()), SQLITE_TRANSIENT);
     int r;
     while ((r = sqlite3_step(s)) == SQLITE_ROW) if (row) row(s);
     if (r != SQLITE_DONE) throw Error("database");
@@ -75,14 +104,18 @@ class Limiter {  // addresses are held in memory only, and forgotten
 
 struct Settings { std::string key, upstream = "https://www.omdbapi.com/", ca; int daily = 1000; size_t perMinute = 120, newPerDay = 300; };
 
-class Cache {
+class Central {
  public:
-  Cache(Store& s, Settings o) : store_(s), o_(std::move(o)) {}
+  Central(Store& s, Settings o) : store_(s), o_(std::move(o)) {}
   Response handle(const Request& r) {
-    if (r.method != "POST" || r.path != "/v1/lookup" || !r.query.empty()) throw Refuse{404, "not_found"};
+    if (r.method != "POST" || !r.query.empty() || (r.path != "/v1/metadata" && r.path != "/v1/register" && r.path != "/v1/locate" && r.path != "/v1/address")) throw Refuse{404, "not_found"};
     if (!minute_.allow(r.peer, o_.perMinute, std::chrono::seconds(60))) throw Refuse{429, "too_many"};
     auto in = Json::parse(r.body, nullptr, false);
     if (!in.is_object()) throw Refuse{400, "bad_request"};
+    if (r.path == "/v1/register") return registerAddress(in);
+    if (r.path == "/v1/locate") return jsonResponse({{"record", store_.locate(b64(blob(in, "lookup_id", 32)))}});
+    // A server behind a router cannot see its own public address.
+    if (r.path == "/v1/address") return jsonResponse({{"address", r.peer.starts_with("::ffff:") ? r.peer.substr(7) : r.peer}});
     auto q = parse(in);
     auto hit = store_.get(q.key);
     auto fresh = [](const Store::Entry& e) { return e.age < (e.data.empty() ? kRetryMissing : kRefresh); };
@@ -106,6 +139,23 @@ class Cache {
   Limiter minute_, day_;
   struct Query { std::string key, type, params; int64_t year = 0, season = 0; };
 
+  static Bytes blob(const Json& in, const char* k, size_t size) {
+    Bytes b;
+    try { b = unb64(in.at(k).get<std::string>()); } catch (const Error&) {}
+    if (b.size() != size) throw Refuse{400, "bad_request"};
+    return b;
+  }
+  Response registerAddress(const Json& in) {
+    auto lookup = blob(in, "lookup_id", 32), record = blob(in, "record", kRecordSize), ed = blob(in, "ed", 32), mldsa = blob(in, "mldsa", 1952);
+    auto time = in.at("time").get<int64_t>();
+    if (time < 0 || time > ::time(nullptr) + 3600) throw Refuse{400, "clock"};  // a far-future time would lock the owner out
+    auto m = registrationMessage(lookup, uint64_t(time), record);
+    bool good = false;
+    try { good = Key::fromPublic("ED25519", ed).verify(m, blob(in, "sig_ed", 64)) && Key::fromPublic("ML-DSA-65", mldsa).verify(m, blob(in, "sig_mldsa", 3309)); } catch (const Error&) {}
+    if (!good) throw Refuse{403, "signature"};
+    if (!store_.registerAddress(b64(lookup), b64(fingerprint(ed, mldsa)), time, b64(record))) throw Refuse{409, "refused"};
+    return jsonResponse(Json::object());
+  }
   static Query parse(const Json& in) {
     Query q;
     q.type = in.at("type").get<std::string>();
@@ -133,6 +183,7 @@ class Cache {
     return q;
   }
   std::string ask(const Query& q, const std::string& peer) {
+    if (o_.key.empty()) throw Refuse{503, "no_key"};
     if (!day_.allow(peer, o_.newPerDay, std::chrono::hours(24)) || !store_.spend(o_.daily)) throw Refuse{503, "busy"};
     auto r = fetch("GET", o_.upstream + "?apikey=" + o_.key + "&plot=short&r=json&" + q.params, "", {o_.ca, "", false});
     auto j = Json::parse(r.body, nullptr, false);
@@ -168,15 +219,15 @@ int main(int argc, char** argv) try {
   std::map<std::string, std::string> opt;
   for (int i = 1; i + 1 < argc; i += 2) opt[argv[i]] = argv[i + 1];
   for (auto k : {"--data", "--cert", "--key"}) if (!opt.count(k) || argc % 2 == 0) {
-    std::cerr << "Usage: zest-cache --data FILE --cert PEM --key PEM [--port 42430] [--daily-limit 1000] [--new-per-day 300] [--upstream URL] [--upstream-ca PEM]\n"
-                 "Set the OMDb key in the OMDB_API_KEY environment variable.\n";
+    std::cerr << "Usage: zest-registration --data FILE --cert PEM --key PEM [--port 42430] [--daily-limit 1000] [--new-per-day 300] [--upstream URL] [--upstream-ca PEM]\n"
+                 "Set the OMDb key in the OMDB_API_KEY environment variable. Without one, metadata lookups are off.\n";
     return 2;
   }
   std::signal(SIGPIPE, SIG_IGN);
   Settings s;
   auto key = std::getenv("OMDB_API_KEY");
-  if (!key || !*key || std::string(key).find_first_not_of("0123456789abcdefABCDEF") != std::string::npos) throw Error("OMDB_API_KEY is missing or not an OMDb key");
-  s.key = key;
+  if (key && std::string(key).find_first_not_of("0123456789abcdefABCDEF") != std::string::npos) throw Error("OMDB_API_KEY is not an OMDb key");
+  if (key) s.key = key;
   ::unsetenv("OMDB_API_KEY");
   if (opt.count("--upstream")) s.upstream = opt["--upstream"];
   s.ca = opt["--upstream-ca"];
@@ -189,8 +240,8 @@ int main(int argc, char** argv) try {
   if (SSL_CTX_set1_groups_list(ctx, "X25519MLKEM768") != 1) throw Error("post-quantum key exchange unavailable");
   if (SSL_CTX_use_certificate_chain_file(ctx, opt["--cert"].c_str()) != 1 || SSL_CTX_use_PrivateKey_file(ctx, opt["--key"].c_str(), SSL_FILETYPE_PEM) != 1) throw Error("cannot load the certificate");
   Store store(opt["--data"]);
-  Cache cache(store, s);
+  Central central(store, s);
   int fd = listenOn(uint16_t(port), false);
-  std::cout << "Metadata cache is listening on port " << port << std::endl;
-  serveHttps(fd, ctx, false, [&](const Request& r) { return cache.handle(r); });
-} catch (const std::exception& e) { std::cerr << "zest-cache: " << e.what() << "\n"; return 1; }
+  std::cout << "Zest registration service is listening on port " << port << (s.key.empty() ? ", without an OMDb key: metadata lookups are off" : "") << std::endl;
+  serveHttps(fd, ctx, false, [&](const Request& r) { return central.handle(r); });
+} catch (const std::exception& e) { std::cerr << "zest-registration: " << e.what() << "\n"; return 1; }

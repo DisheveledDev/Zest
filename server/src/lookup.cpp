@@ -13,7 +13,7 @@ void lookupLoop(Catalog& catalog, LookupOptions o) {
     try {
       for (auto& w : catalog.wanted(50)) {
         if (!catalog.stillWanted(w.key)) continue;  // switched off or removed since
-        auto r = fetch("POST", o.url + "/v1/lookup", w.request.dump(-1, ' ', false, Json::error_handler_t::replace), f);
+        auto r = fetch("POST", o.url + "/v1/metadata", w.request.dump(-1, ' ', false, Json::error_handler_t::replace), f);
         if (r.status == 400) catalog.store(w.key, {{"found", false}});
         else if (r.status != 200) { trouble = true; break; }
         else catalog.store(w.key, Json::parse(r.body));

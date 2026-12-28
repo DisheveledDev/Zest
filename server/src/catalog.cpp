@@ -3,6 +3,7 @@
 #include <sqlite3.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <concepts>
 #include <cstring>
 #include <functional>
 #include <map>
@@ -17,7 +18,7 @@ class Stmt {
   ~Stmt() { sqlite3_finalize(s_); }
   Stmt(const Stmt&) = delete;
   Stmt& operator<<(const std::string& v) { sqlite3_bind_text(s_, ++n_, v.data(), int(v.size()), SQLITE_TRANSIENT); return *this; }
-  Stmt& operator<<(int64_t v) { sqlite3_bind_int64(s_, ++n_, v); return *this; }
+  Stmt& operator<<(std::integral auto v) { sqlite3_bind_int64(s_, ++n_, sqlite3_int64(v)); return *this; }
   Stmt& operator<<(double v) { sqlite3_bind_double(s_, ++n_, v); return *this; }
   bool step() {
     int r = sqlite3_step(s_);

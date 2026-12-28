@@ -145,12 +145,18 @@ Media is sent as encrypted binary chunks under the same session, avoiding the ro
 
 `pairing`, `session`, `profile`, `library`, `item`, `search`, `layout`, `playback`, `progress`, `artwork`, `subtitle`
 
-## 7. Directory
+## 7. Registration service
 
-- Hosted by the project and self-hostable **[decided]**. The address is configurable on both server and client.
-- Stores only: `lookup_id`, encrypted address record, server's public signing key, last update time.
+One central service, `zest-registration`, holds server addresses and the film and TV cache **[decided]**. It runs at `registration.zestdeck.com`, port 42430, on a machine shared with other ZestDeck projects **[decided]**. Zest stays free **[decided]**.
+
+The two jobs share a program and database but no data: they use separate tables with nothing linking them, a metadata request that carries an ID is refused, and home servers use a separate connection for each request.
+
+### Addresses
+
+- Self-hostable **[decided]**. The address is configurable on both server and client.
+- Stores only: `lookup_id`, encrypted address record, a fingerprint of the server's signing key, last update time. The signing key is made only for this, so the service never sees a server's real identity.
 - The address record holds public and local addresses and the port, padded to a fixed size.
-- The first registration for a `lookup_id` records a signing key; later updates must be signed by it.
+- The first registration for a `lookup_id` records a signing key; later updates must be signed by it. A server reinstalled with the same email and code must wait for the old record to expire, or make a new code.
 - Servers update on address change and periodically. Stale records expire after 30 days **[proposed]**.
 - Lookups are rate-limited. A missing record returns a random-looking response, so probing reveals little.
 - The service keeps no IP address logs.
@@ -159,9 +165,8 @@ Media is sent as encrypted binary chunks under the same session, avoiding the ro
 
 A central service looks up film and TV details in OMDb with the project's own key, and keeps them so the key is not used twice for the same title **[decided]**. This replaces direct lookups from each server. Lookups are opt-in per library, and home videos are never looked up **[decided]**.
 
-How it is built, to keep titles separate from accounts **[proposed]**:
+How it works:
 
-- It is a separate program (`zest-cache`) and database from the address directory, with no shared identifiers. It should also have its own hostname.
 - A request holds only type, title, year, season or IMDb ID. The cache refuses anything else, so a later mistake cannot send it private data.
 - Titles travel in the encrypted body, never the address. The cache logs nothing about requests, and holds IP addresses only in memory for rate limiting.
 - Connections require TLS 1.3 with the hybrid X25519 + ML-KEM-768 key exchange.
@@ -174,7 +179,7 @@ How it is built, to keep titles separate from accounts **[proposed]**:
 
 Licence, read 2026-12-28: OMDb's home page licenses its content under CC BY-NC 4.0, which permits keeping and sharing it with credit, for non-commercial use only. So:
 
-- Zest must stay non-commercial while it uses this data. Charging for the app or service needs OMDb's agreement.
+- Zest is free, which fits. Charging for the app or service later would need OMDb's agreement.
 - OMDb is credited wherever its details are shown.
 - OMDb's separate terms page (2015) is stricter: it limits copying to personal use and bars redistribution, building an index or a business without written permission. The two pages conflict, so **get written confirmation from OMDb before public launch**.
 - Posters are not fetched. OMDb limits its poster service to patrons and does not state who owns the images. Posters saved beside media files still work.
@@ -194,7 +199,7 @@ Licence, read 2026-12-28: OMDb's home page licenses its content under CC BY-NC 4
 | Metadata cache operator (the project) | Server IP and each title looked up, while handling the request, if enabled | Email, code, account, file names, who is watching, profiles |
 | OMDb | Titles the cache has not already stored, and the cache's own IP | Which server or household asked |
 
-The same project runs the directory and the cache. Keeping them separate and unlogged is a promise, not a technical guarantee: an operator who recorded IP addresses on both could link a household to its titles. Hosting your own, or using an outbound proxy, avoids relying on it.
+The same service handles addresses and metadata. Not linking or logging them is a promise, not a technical guarantee: an operator who recorded IP addresses could link a household's registration to the titles it looks up. Hosting your own, or using an outbound proxy, avoids relying on it.
 
 The directory cannot *read* the encrypted record, but it necessarily sees the IP of whatever connects to it. The no-logs rule is a promise, not a technical guarantee. Self-hosting or an outbound proxy avoids relying on it.
 
@@ -329,7 +334,7 @@ Layouts, profiles, search, continue watching, iPadOS and tvOS.
 Repackaging, transcoding, hardware acceleration.
 
 ### 5. Remote access
-Directory service, registration, port mapping, reachability test.
+Registering servers automatically, finding them from the app, port mapping, reachability test. The registration service itself is already built.
 
 ### 6. Release
 External security review, fuzz testing, installers, documentation.
