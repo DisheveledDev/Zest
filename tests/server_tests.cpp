@@ -2,7 +2,10 @@
 #include "watch.hpp"
 #include <thread>
 #include <sqlite3.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 #include <unistd.h>
+#include <csignal>
 #include <fstream>
 #include <functional>
 #include <iostream>
@@ -188,6 +191,56 @@ int main() {
   CHECK(st.checkPassword("one") && !st.checkPassword("two"));
   st.setPassword("two");
   CHECK(st.checkPassword("two") && !st.checkPassword("one") && st.passwordId() != a);
+  {  // the log counts repeats and stays small
+    Activity a;
+    a.record("one"); a.record("two", {{"n", 1}}, true); a.record("one"); a.record("two", {{"n", 2}});
+    auto l = a.log();
+    CHECK(l.size() == 3 && l[0]["values"]["n"] == 2 && l[1]["kind"] == "one" && l[1]["count"] == 2 && l[2]["problem"] == true);
+    for (int i = 0; i < 700; ++i) a.record("many", {{"n", i}});
+    CHECK(a.log().size() == 500 && a.log()[0]["values"]["n"] == 699);
+    {
+      Activity::Connection x(a, "phone"), y(a, "phone"), z(a, "tablet");
+      CHECK(a.devices().size() == 2 && a.devices()["phone"].items.empty() && a.devices()["phone"].last > 0);
+      x.active("film"); y.active("film"); y.active();
+      CHECK(a.devices()["phone"].items == std::vector<std::string>{"film"} && a.devices()["tablet"].items.empty());
+      CHECK(a.devices(std::chrono::seconds(0))["phone"].items.empty());  // paused for a while
+    }
+    CHECK(a.devices().empty());
+  }
+  {  // real connections show up while they last, and pairing is logged
+    signal(SIGPIPE, SIG_IGN);
+    auto& sv = *new State(dir / "live"); auto& lib = *new Catalog(dir / "live.db");  // the server runs until the test ends
+    auto me = Identity::generate(), phone = Identity::generate(); auto access = randomBytes(32), pairing = randomBytes(32);
+    sv.create({me.ed.seedBytes(), me.mldsa.seedBytes(), access, randomBytes(32), randomBytes(32), pairing, ""});
+    put(dir / "live films/Private Title.mp4", "0123456789"); lib.addLibrary("L", "films", {(dir / "live films").string()}); lib.scan();
+    std::string item = lib.items(std::nullopt, true)[0]["id"];
+    uint16_t port = uint16_t(43000 + randomBelow(1000));
+    std::thread([&sv, &lib, port] { try { serve(sv, lib, port, true, false); } catch (const std::exception& e) { std::cerr << e.what() << "\n"; } }).detach();
+    auto open = [&] {
+      sockaddr_in a{}; a.sin_family = AF_INET; a.sin_port = htons(port); a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+      for (int i = 0; i < 50; ++i) { int fd = ::socket(AF_INET, SOCK_STREAM, 0); if (!::connect(fd, reinterpret_cast<sockaddr*>(&a), sizeof a)) return fd; ::close(fd); std::this_thread::sleep_for(std::chrono::milliseconds(50)); }
+      throw Error("no server");
+    };
+    auto send = [](int fd, uint8_t type, const Bytes& b) { auto f = concat({be32(uint32_t(b.size() + 1)), {type}, b}); if (::send(fd, f.data(), f.size(), 0) != ssize_t(f.size())) throw Error("send"); };
+    auto recv = [](int fd) { auto get = [&](size_t n) { Bytes b(n); if (::recv(fd, b.data(), n, MSG_WAITALL) != ssize_t(n)) throw Error("recv"); return b; }; auto b = get(readBe32(get(4).data())); b.erase(b.begin()); return b; };
+    auto connect = [&](int fd, const char* mode, const Bytes& psk) { ClientHandshake c(phone, mode, psk, "Test phone"); send(fd, kHandshake, c.hello()); auto [m, ch] = c.finish(recv(fd)); send(fd, kHandshake, m); return ch; };
+    auto logged = [&](const char* kind) { for (int i = 0; i < 100; ++i) { for (auto& e : activity().log()) if (e["kind"] == kind) return true; std::this_thread::sleep_for(std::chrono::milliseconds(30)); } return false; };
+    int fd = open(); CHECK(throws([&] { connect(fd, "pair", randomBytes(32)); })); ::close(fd); CHECK(logged("pair_failed"));
+    fd = open(); { auto ch = connect(fd, "device", access); CHECK(ch.openApi(recv(fd))["status"] == "denied"); } ::close(fd); CHECK(logged("device_refused"));
+    fd = open();
+    auto ch = connect(fd, "pair", pairing);
+    CHECK(ch.openApi(recv(fd))["status"] == "pending" && logged("device_waiting") && activity().devices().empty());
+    auto id = sv.devices()[0].id; std::string msg; sv.approve(id, msg);
+    CHECK(ch.openApi(recv(fd))["status"] == "approved" && logged("device_paired"));
+    send(fd, kApi, ch.sealApi({{"id", 1}, {"method", "library.list"}})); ch.openApi(recv(fd));
+    CHECK(activity().devices().count(id) && activity().devices()[id].items.empty());
+    send(fd, kApi, ch.sealApi({{"id", 2}, {"method", "media.read"}, {"params", {{"item", item}, {"offset", 0}, {"length", 4}}}}));
+    CHECK(str(ch.openMedia(recv(fd)).data) == "0123" && activity().devices()[id].items == std::vector<std::string>{item});
+    ::close(fd);
+    for (int i = 0; i < 100 && !activity().devices().empty(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    CHECK(activity().devices().empty());
+    CHECK(activity().log().dump().find("Private Title") == std::string::npos && activity().log().dump().find(item) == std::string::npos);
+  }
   std::cout << checks - failures << "/" << checks << " checks passed\n";
   return failures != 0;
 }

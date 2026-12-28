@@ -41,6 +41,10 @@ int main(int argc, char** argv) {
   { ServerHandshake s(S, pair, access); ClientHandshake c(C, "pair", pair, "x"); auto m = c.finish(s.reply(c.hello())).first; CHECK(throws([&] { s.finish(tamper(m, "payload")); })); }
   { ServerHandshake s(S, pair, access); ClientHandshake c(C, "pair", pair, "x"); auto j = Json::parse(c.hello()); j["alg"] = "none"; CHECK(throws([&] { s.reply(bytes(j.dump())); })); }
   for (auto junk : {"", "{}", "[]", "null", "{\"v\":1}", "{\"v\":1,\"mode\":5}"}) { ServerHandshake s(S, pair, access); CHECK(throws([&] { s.reply(bytes(junk)); })); }
+  for (auto [name, want] : {std::pair<std::string, size_t>{std::string(63, 'a') + "é", 63}, {std::string(62, 'a') + "é", 64}, {std::string(61, 'a') + "📱", 61}, {std::string(80, 'a'), 64}}) {  // long names are cut between characters
+    ServerHandshake s(S, pair, access); ClientHandshake c(C, "pair", pair, name); s.finish(c.finish(s.reply(c.hello())).first);
+    CHECK(s.name.size() == want && !throws([&] { try { Json(s.name).dump(); } catch (const Json::exception&) { throw Error("utf8"); } }));
+  }
   CHECK(normaliseCode(" 1234-5678 90 ") == "1234567890");
   CHECK(normaliseCode("  sheep   grass ") == "sheep grass");
   CHECK(normaliseEmail(" A@B.Com\n") == "a@b.com");

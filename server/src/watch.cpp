@@ -1,6 +1,7 @@
 #include "watch.hpp"
 #include <sys/stat.h>
 #include <iostream>
+#include "activity.hpp"
 #include <set>
 #ifdef __APPLE__
 #include <CoreServices/CoreServices.h>
@@ -80,7 +81,7 @@ class Watcher : public FolderWatcher {
     }
     for (int w : watches_) if (!now.count(w)) ::inotify_rm_watch(fd_, w);
     watches_ = std::move(now);
-    if (full && !warned_) { warned_ = true; std::cerr << "There are too many folders to watch them all. Changes will be found within 15 minutes, or raise fs.inotify.max_user_watches.\n"; }
+    if (full && !warned_) { warned_ = true; activity().record("watch_limit", Json::object(), true); std::cerr << "There are too many folders to watch them all. Changes will be found within 15 minutes, or raise fs.inotify.max_user_watches.\n"; }
   }
  private:
   std::function<void()> changed_;
@@ -134,7 +135,7 @@ void Scanner::run() {
       watcher->set(folders, now != seen);  // before scanning, so nothing slips in between
       seen = now;
       catalog_.scan();
-    } catch (const std::exception& e) { std::cerr << "Scan failed: " << e.what() << "\n"; }
+    } catch (const std::exception& e) { activity().record("scan_failed", Json::object(), true); std::cerr << "Scan failed: " << e.what() << "\n"; }
     auto due = Clock::now() + std::chrono::minutes(15), check = Clock::now() + driveCheck_;
     std::unique_lock l(m_);
     for (;;) {

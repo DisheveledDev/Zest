@@ -146,7 +146,12 @@ Channel ServerHandshake::finish(const Bytes& msg) {
   clientFp = fingerprint(bin(p, "ed", 32), bin(p, "mldsa", 1952));
   if (!equal(commitment(nC, clientFp), h_.commit)) throw Error("bad commitment");
   checkSigs(p, clientMsg(th_, fpS, nonceS_, clientFp, nC));
-  name = text(p, "name").substr(0, 64);
+  name = text(p, "name");
+  if (name.size() > 64) {  // shorten, but never through the middle of a character
+    size_t n = 64;
+    while (n && (uint8_t(name[n]) & 0xc0) == 0x80) --n;
+    name.resize(n);
+  }
   auto th2 = sessionHash(th_, fpS, nonceS_, clientFp, nC);
   number = verificationNumber(th2);
   return {hkdfExpand(keys_.prk, concat({L("app server"), th2})), hkdfExpand(keys_.prk, concat({L("app client"), th2})), h_.sid};

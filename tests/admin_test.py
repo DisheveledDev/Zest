@@ -31,7 +31,7 @@ try:
     for f in ("/app.js", "/strings.js", "/style.css", "/logo.png", "/font.ttf"): ok(call("GET", f)[0] == 200, f)
     for f in ("/../server.json", "/server.json", "/admin.pem", "/common.txt"): ok(call("GET", f)[0] == 404, f)
     ok(call("GET", "/api/state")[1]["phase"] == "setup", "phase")
-    for path in ("/api/libraries", "/api/devices", "/api/items?1", "/api/art?x"): ok(call("GET", path)[0] == 401, path)
+    for path in ("/api/libraries", "/api/devices", "/api/activity", "/api/log", "/api/items?1", "/api/art?x"): ok(call("GET", path)[0] == 401, path)
     for path in ("/api/libraries", "/api/scan", "/api/devices/approve", "/api/logout"): ok(call("POST", path, {})[0] == 401, path)
     # other websites
     ok(call("GET", "/", headers={"Host": "evil.example"})[0] == 421, "dns rebinding")
@@ -59,6 +59,26 @@ try:
         if l["libraries"][0]["count"] == 2: break
         time.sleep(.1)
     lib = l["libraries"][0]; ok(lib["count"] == 2, "scanned"); ok({i["title"] for i in call("GET", f"/api/items?{lib['id']}", cookie=C)[1]["items"]} == {"A Film", "<img src=x onerror=alert(1)>"}, "items")
+    # activity and log
+    a = call("GET", "/api/activity", cookie=C)[1]; ok(a == {"devices": [], "scanning": False, "lookups": 0}, f"activity {a}")
+    def events(): return call("GET", "/api/log", cookie=C)[1]["events"]
+    for _ in range(50):
+        if any(x["kind"] == "started" for x in events()): break
+        time.sleep(.1)
+    e = events(); ok({"setup_done", "library_added", "videos_added", "started"} <= {x["kind"] for x in e}, f"log {e}"); ok(next(x for x in e if x["kind"] == "videos_added")["values"] == {"library": "F", "n": 2}, "count")
+    ok(call("POST", "/api/login", {"password": "wrong password"})[0] == 403, "wrong password"); e = events(); ok(e[0]["kind"] == "signin_failed" and e[0]["problem"] and e[0]["values"] == {"address": "127.0.0.1"}, "newest first")
+    media.rename(root / "gone"); call("POST", "/api/scan", {}, C)
+    for _ in range(80):
+        if any(x["kind"] == "folder_missing" for x in events()): break
+        time.sleep(.1)
+    (root / "gone").rename(media); call("POST", "/api/scan", {}, C)
+    for _ in range(80):
+        if any(x["kind"] == "folder_back" for x in events()): break
+        time.sleep(.1)
+    e = events(); ok({"folder_missing", "folder_back"} <= {x["kind"] for x in e}, "drives"); ok(sum(x["kind"] == "videos_added" for x in e) == 1, "a returning drive is not new videos")
+    ok(not any(x in json.dumps(e) for x in ("A Film", "onerror", "me@example.com", "purple", "wrong password", gen)), "no titles or secrets in the log")
+    texts = (pathlib.Path(__file__).parent.parent / "server/web/strings.js").read_text(); src = "".join(f.read_text() for f in (pathlib.Path(__file__).parent.parent / "server/src").glob("*.cpp"))
+    kinds = set(re.findall(r'record\("(\w+)"', src)) | {"online_on", "online_off", "device_rejected", "device_removed"}; ok(len(kinds) > 20 and all(f"log_{k}:" in texts for k in kinds), "every event has a sentence")
     # malformed requests
     for body in ("", "[]", "{", "null", '{"id":"x"}', "[" * 60000): ok(call("POST", "/api/libraries/remove", cookie=C, raw=body)[0] == 400, "malformed body")
     ok(call("POST", "/api/scan", cookie=C, raw="x" * 70000)[0] == 413, "too large"); ok(call("GET", "/api/items?1%20OR%201", cookie=C)[0] == 400, "bad id"); ok(call("DELETE", "/api/libraries", cookie=C)[0] == 405, "method")

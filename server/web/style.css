@@ -56,10 +56,11 @@ article { display: flex; flex-direction: column; align-items: flex-start; } arti
 summary { padding: .6rem 0; cursor: pointer; } ul { list-style: none; margin: 0; padding: 0; } li { display: grid; grid-template-columns: 4.5rem 1fr auto; gap: .75rem; padding: .45rem 0; overflow-wrap: anywhere; }
 
 .pending { display: grid; gap: 1rem; padding: 2rem; } .number { font: 600 clamp(3.25rem, 14vw, 5.5rem)/1 'Space Grotesk', system-ui; font-variant-numeric: tabular-nums; color: var(--bright); } .pending .dim { max-width: 34rem; }
-.device { padding: 1rem 0; border-top: 1px solid var(--line); }
+.device { padding: 1rem 0; border-top: 1px solid var(--line); } .device p { overflow-wrap: anywhere; } .after { margin-top: 1.5rem; }
+.title > .dim { margin-top: .5rem; } .log li { grid-template-columns: 12rem 1fr; gap: 1rem; padding: .75rem 0; border-top: 1px solid var(--line); } .log li > small { line-height: 1.7; }
 @media (max-width: 600px) {
   header, main { padding-inline: 1.25rem; } h1 { font-size: 1.9rem; }
   .brand { margin-right: auto; } header .quiet { order: 1; } nav { order: 2; width: 100%; }
   .library { grid-template-columns: 1fr; } .title .grow { flex-basis: 100%; } .pending { padding: 1.5rem; }
-  .grid { grid-template-columns: repeat(2, 1fr); } .series { grid-template-columns: 4.5rem 1fr; gap: 1rem; }
+  .grid { grid-template-columns: repeat(2, 1fr); } .series { grid-template-columns: 4.5rem 1fr; gap: 1rem; } .log li { grid-template-columns: 1fr; gap: 0; }
 }

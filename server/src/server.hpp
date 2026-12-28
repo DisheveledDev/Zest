@@ -1,5 +1,6 @@
 #pragma once
 #include <netinet/in.h>
+#include "activity.hpp"
 #include "catalog.hpp"
 #include "state.hpp"
 #include "watch.hpp"

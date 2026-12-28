@@ -65,14 +65,21 @@ class Admin {
     if (p == "POST /api/libraries") {
       try { catalog_.addLibrary(in.at("name"), in.at("type"), in.at("folders").get<std::vector<std::string>>()); }
       catch (const Error& e) { throw Refuse{400, std::string("library_") + e.what()}; }
+      activity().record("library_added", {{"library", in.at("name")}});
       scanSoon();
       return json(Json::object());
     }
-    if (p == "POST /api/libraries/remove") { if (!catalog_.removeLibrary(in.at("id").get<int64_t>())) throw Refuse{404, "not_found"}; return json(Json::object()); }
+    if (p == "POST /api/libraries/remove") {
+      auto n = in.at("id").get<int64_t>();
+      auto name = libraryName(n);
+      if (!catalog_.removeLibrary(n)) throw Refuse{404, "not_found"};
+      activity().record("library_removed", {{"library", name}});
+      return json(Json::object()); }
     if (p == "POST /api/libraries/online") {
       bool on = in.at("online");
       if (on && !lookups_) throw Refuse{409, "no_lookups"};
       if (!catalog_.setOnline(in.at("id").get<int64_t>(), on)) throw Refuse{400, "bad_request"};
+      activity().record(on ? "online_on" : "online_off", {{"library", libraryName(in.at("id").get<int64_t>())}});
       return json(Json::object());
     }
     if (p == "POST /api/items/match") {
@@ -94,11 +101,26 @@ class Admin {
       if (state_.exists()) for (auto& d : state_.devices()) out.push_back({{"id", d.id}, {"name", d.name}, {"status", d.status}, {"number", d.number}});
       return json({{"devices", out}});
     }
+    if (p == "GET /api/activity") {
+      Json out = Json::array();
+      auto now = activity().devices();
+      if (state_.exists()) for (auto& d : state_.devices()) {
+        auto a = now.find(d.id);
+        if (d.status != "approved" || a == now.end()) continue;
+        Json videos = Json::array();
+        for (auto& v : a->second.items) for (auto& i : catalog_.items(std::nullopt, true, v)) videos.push_back({{"title", i["title"]}, {"show", i["show"]}, {"season", i["season"]}, {"episode", i["episode"]}});
+        out.push_back({{"name", d.name}, {"last", a->second.last}, {"videos", videos}});
+      }
+      return json({{"devices", out}, {"scanning", catalog_.scanning()}, {"lookups", lookups_ ? catalog_.wanted(SIZE_MAX).size() : 0}});
+    }
+    if (p == "GET /api/log") return json({{"events", activity().log()}});
     if (p == "POST /api/devices/approve" || p == "POST /api/devices/revoke") {
       std::string m, d = in.at("id");
       // The number is checked too, so a device that re-requested cannot be approved by mistake.
       if (p.ends_with("approve")) { auto x = state_.device(d); if (!x || x->number != in.at("number").get<std::string>()) throw Refuse{409, "device_changed"}; }
+      auto was = state_.device(d);
       if (d.size() != 64 || !(p.ends_with("approve") ? state_.approve(d, m) : state_.remove(d, m))) throw Refuse{404, "not_found"};
+      if (p.ends_with("revoke") && was) activity().record(was->status == "pending" ? "device_rejected" : "device_removed", {{"name", was->name}});  // approvals are recorded when pairing finishes
       return json(Json::object());
     }
     throw Refuse{404, "not_found"};
@@ -117,6 +139,8 @@ class Admin {
   Attempts attempts_;
 
   static Response json(const Json& j) { return jsonResponse(j); }
+  std::string libraryName(int64_t id) { for (auto& l : catalog_.libraries()) if (l["id"] == id) return l["name"]; return ""; }
+  static Json from(const Request& r) { return {{"address", r.peer.starts_with("::ffff:") ? r.peer.substr(7) : r.peer}}; }
   static int64_t id(const std::string& s) { if (s.empty() || s.size() > 12 || s.find_first_not_of("0123456789") != s.npos) throw Refuse{400, "bad_request"}; return std::stoll(s); }
   static Response page(const std::string& path) {
     static const std::map<std::string, std::pair<const char*, const char*>> files{
@@ -178,8 +202,9 @@ class Admin {
   Response login(const Request& r, const Json& in) {
     if (!state_.exists() || !state_.hasPassword()) throw Refuse{409, "setup"};
     std::lock_guard one(slow_);  // one slow hash at a time, so logins cannot exhaust memory or race the limit
-    if (!attempts_.allowed(r.peer)) throw Refuse{429, "too_many"};
-    if (!state_.checkPassword(in.at("password"))) { attempts_.failed(r.peer); throw Refuse{403, "wrong_password"}; }
+    if (!attempts_.allowed(r.peer)) { activity().record("signin_limited", from(r), true); throw Refuse{429, "too_many"}; }
+    if (!state_.checkPassword(in.at("password"))) { attempts_.failed(r.peer); activity().record("signin_failed", from(r), true); throw Refuse{403, "wrong_password"}; }
+    activity().record("signin", from(r));
     return signedIn();
   }
   Response setup(const Request& r, const Json& in, const std::string& p) {
@@ -216,6 +241,7 @@ class Admin {
       state_.create({me.ed.seedBytes(), me.mldsa.seedBytes(), randomBytes(32), k.lookup, k.record, k.pairing, ""});
     } else state_.setPassword(password);
     setupCode_.clear(); offered_.clear();
+    activity().record("setup_done");
     return signedIn();
   }
 };

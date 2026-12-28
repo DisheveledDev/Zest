@@ -88,13 +88,14 @@ function login() {
 }
 
 let refresh, view = 0;
-// The page is kept in the address, so Back and reload work: #libraries, #devices or #library-3.
+// The page is kept in the address, so Back and reload work: #libraries, #devices, #activity, #log or #library-3.
+const pages = { devices, activity, log };
 async function route() {
   clearTimeout(refresh); const mine = ++view;
   const page = location.hash.slice(1), id = /^library-(\d+)$/.exec(page)?.[1];
-  for (const a of top_.querySelectorAll('[data-page]')) if (a.dataset.page === (page === 'devices' ? 'devices' : 'libraries')) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+  for (const a of top_.querySelectorAll('[data-page]')) if (a.dataset.page === (pages[page] ? page : 'libraries')) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   try {
-    if (page === 'devices') return await devices();
+    if (pages[page]) return await pages[page]();
     const l = id && (await api('libraries')).libraries.find(l => String(l.id) === id);
     if (mine === view) await (l ? items(l) : libraries());
   } catch (e) { if (mine === view) { const n = notice(); show(false, n); tell(n, e); } }
@@ -200,13 +201,53 @@ async function devices() {
   }
   await draw();
 }
+// Fetches something regularly and redraws only when it changes, to leave the keyboard focus alone.
+async function live(path, every, n, draw) {
+  const mine = view;
+  let last = '';
+  const tick = async () => {
+    clearTimeout(refresh);
+    try {
+      const r = await api(path), now = JSON.stringify(r);
+      if (mine !== view) return;
+      n.hidden = true;
+      if (now !== last) { last = now; draw(r); }
+    } catch (e) { if (mine !== view) return; tell(n, e); }
+    refresh = setTimeout(tick, every);
+  };
+  await tick();
+}
+const when = (s, today) => { const d = new Date(s * 1000); return today && d.toDateString() === new Date().toDateString() ? d.toLocaleTimeString([], { timeStyle: 'short' }) : d.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }); };
+async function activity() {
+  const list = el('div'), n = notice(), server = el('p');
+  show(false, el('div', { className: 'row title' }, el('h1', {}, t('activity'))), n, list, el('section', { className: 'device' }, el('h2', {}, t('serverNow')), server), el('p', { className: 'after' }, el('small', {}, t('activityHelp'))));
+  const title = v => v.show ? [v.show, v.episode && t('episode', { s: v.season, e: v.episode }), v.title].filter(Boolean).join(', ') : v.title;
+  await live('activity', 3000, n, r => {
+    list.replaceChildren(...(r.devices.length ? r.devices.map(d => el('section', { className: 'device' }, el('h2', {}, d.name),
+      d.videos.length ? d.videos.map(v => el('p', {}, t('watching', { title: title(v) }))) : el('p', { className: 'dim' }, t('idle', { time: when(d.last, true) })))) : [el('section', { className: 'device' }, el('p', { className: 'dim' }, t('nobody')))]));
+    server.textContent = [r.scanning && t('scanningNow'), r.lookups > 0 && (r.lookups === 1 ? t('lookingUpOne') : t('lookingUp', { n: r.lookups.toLocaleString() }))].filter(Boolean).join(' ') || t('idleServer');
+    server.className = r.scanning || r.lookups ? '' : 'dim';
+  });
+}
+async function log() {
+  const list = el('ul', { className: 'log' }), none = el('p', { className: 'dim' }), n = notice();
+  let events = [];
+  const only = el('input', { type: 'checkbox', onchange: () => draw() });
+  const draw = () => {
+    const shown = events.filter(e => e.problem || !only.checked);
+    none.hidden = shown.length > 0; none.textContent = t(only.checked ? 'noProblems' : 'emptyLog');
+    list.replaceChildren(...shown.map(e => el('li', {}, el('small', {}, when(e.time)), el('span', {}, (e.problem ? '⚠ ' : '') + t('log_' + e.kind, e.values), e.count > 1 && el('small', {}, ' ' + t('times', { n: e.count.toLocaleString() }))))));
+  };
+  show(false, el('div', { className: 'title' }, el('h1', {}, t('log')), el('p', { className: 'dim' }, t('logHelp')), el('label', { className: 'check' }, only, el('span', {}, t('problems')))), n, none, list);
+  await live('log', 5000, n, r => { events = r.events; draw(); });
+}
 async function start() {
   clearTimeout(refresh); ++view;
   top_.replaceChildren();
   let s; try { s = await api('state'); } catch (e) { const n = notice(); show(true, hero(''), n); tell(n, e); return; }
   if (s.phase === 'setup') return setup(s.has_code);
   if (s.phase === 'login') return login();
-  top_.append(el('div', { className: 'brand' }, el('img', { src: '/logo.png', alt: '' }), 'Zest'), el('nav', {}, ['libraries', 'devices'].map(p => el('a', { 'data-page': p, href: '#' + p }, t(p)))),
+  top_.append(el('div', { className: 'brand' }, el('img', { src: '/logo.png', alt: '' }), 'Zest'), el('nav', {}, ['libraries', 'devices', 'activity', 'log'].map(p => el('a', { 'data-page': p, href: '#' + p }, t(p)))),
     el('button', { className: 'quiet', onclick: async () => { try { await api('logout', {}); } catch {} start(); } }, t('signOut')));
   await route();
 }

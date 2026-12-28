@@ -1,4 +1,5 @@
 #include "catalog.hpp"
+#include "activity.hpp"
 #include <fcntl.h>
 #include <sqlite3.h>
 #include <sys/stat.h>
@@ -450,15 +451,18 @@ void Catalog::scanFolder(int64_t library, const std::string& type, const std::st
   std::lock_guard l(m_);
   { Stmt q(db_, "SELECT id, stamp FROM item WHERE library = ? AND root = ?"); q << library << folder; while (q.step()) known[q.text(0)] = q.text(1); }
   // An unplugged drive looks like an empty or missing folder. Keep what we knew rather than wiping it.
-  bool available = complete && !(found.empty() && !known.empty());
+  bool available = complete && !(found.empty() && !known.empty()), before = true;
+  std::string name;
+  { Stmt q(db_, "SELECT library.name, folder.available FROM folder JOIN library ON library.id = folder.library WHERE library.id = ? AND folder.path = ?"); q << library << folder; if (q.step()) { name = q.text(0); before = q.num(1) != 0; } }
+  int64_t added = 0;
   Transaction t(db_);
   { Stmt q(db_, "UPDATE folder SET available = ? WHERE library = ? AND path = ?"); q << int64_t(available) << library << folder; q.step(); if (!sqlite3_changes(db_)) return; }  // removed while scanning
-  if (!available) { t.commit(); return; }
+  if (!available) { t.commit(); if (before) activity().record("folder_missing", {{"folder", folder}, {"library", name}}, true); return; }
   for (auto& f : found) {
     auto id = hex(sha256(bytes((root / f.rel).string()))).substr(0, 32);
     auto old = known.find(id);
     bool same = old != known.end() && old->second == f.stamp;
-    if (old != known.end()) known.erase(old);
+    if (old != known.end()) known.erase(old); else ++added;
     if (same) continue;
     auto p = parseName(f.rel, type);
     auto showYear = type == "tv" ? p.year : 0;  // from the series folder; an episode's own file may give another
@@ -477,6 +481,9 @@ void Catalog::scanFolder(int64_t library, const std::string& type, const std::st
   }
   for (auto& [id, _] : known) { Stmt q(db_, "DELETE FROM item WHERE id = ?"); q << id; q.step(); }
   t.commit();
+  if (!before) activity().record("folder_back", {{"folder", folder}, {"library", name}});
+  if (added) activity().record("videos_added", {{"n", added}, {"library", name}});
+  if (!known.empty()) activity().record("videos_removed", {{"n", known.size()}, {"library", name}});
 }
 
 // Clients only ever name an item by ID. The real path must still be inside its library folder,

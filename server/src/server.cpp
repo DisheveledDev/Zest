@@ -95,12 +95,17 @@ void session(Shared& s, Conn& c) {
   auto by = Clock::now() + std::chrono::seconds(kHandshakeSeconds);
   auto [t1, hello] = c.recv(kPreAuthLimit, by);
   if (t1 != kHandshake) throw Error("bad frame");
-  if (ServerHandshake::peekMode(hello) == "pair" && !s.limiter.allow()) throw Error("too many pairing attempts");
+  bool pairing = ServerHandshake::peekMode(hello) == "pair";
+  if (pairing && !s.limiter.allow()) { activity().record("pair_limited", Json::object(), true); throw Error("too many pairing attempts"); }
   ServerHandshake hs(s.id, s.state.load().pairing, s.cfg.access);  // reread: the private code can change
-  c.send(kHandshake, hs.reply(hello));
-  auto [t3, msg] = c.recv(kPreAuthLimit, by);
-  if (t3 != kHandshake) throw Error("bad frame");
-  auto ch = hs.finish(msg);
+  auto ch = [&] {
+    try {
+      c.send(kHandshake, hs.reply(hello));
+      auto [t3, msg] = c.recv(kPreAuthLimit, by);
+      if (t3 != kHandshake) throw Error("bad frame");
+      return hs.finish(msg);
+    } catch (const std::exception&) { if (pairing) activity().record("pair_failed", Json::object(), true); throw; }
+  }();
   auto id = hex(hs.clientFp);
   auto status = [&](const char* v, Json extra = Json::object()) {
     extra["event"] = "session"; extra["status"] = v;
@@ -111,6 +116,7 @@ void session(Shared& s, Conn& c) {
     if (!approved()) {
       if (!s.state.request({id, hs.name, "pending", hs.number, int64_t(time(nullptr))})) return status("denied");
       std::cout << "Device waiting for approval. Check it shows " << hs.number << ", then run: zestd approve " << id.substr(0, 8) << std::endl;
+      activity().record("device_waiting", {{"name", hs.name}});
       status("pending");
       while (!approved()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
@@ -119,16 +125,19 @@ void session(Shared& s, Conn& c) {
         if (!d || (d->status == "pending" && d->number != hs.number)) return status("denied");
       }
     }
+    activity().record("device_paired", {{"name", hs.name}});
     status("approved", {{"access_key", b64(s.cfg.access)}});
   } else {
-    if (!approved()) return status("denied");
+    if (!approved()) { activity().record("device_refused", {{"name", hs.name}}, true); return status("denied"); }
     status("approved");
   }
+  Activity::Connection open(activity(), id);
   for (;;) {
     auto [t, body] = c.recv(kLimit, Clock::now() + std::chrono::seconds(kIdleSeconds));
     if (t != kApi) throw Error("bad frame");
     auto r = ch.openApi(body);
     if (!approved()) return status("denied");  // revoked while connected
+    open.active();
     uint32_t rid = 0;
     auto fail = [&](const char* code, const std::string& m) { c.send(kApi, ch.sealApi({{"id", rid}, {"error", {{"code", code}, {"message", m}}}})); };
     try {
@@ -155,6 +164,7 @@ void session(Shared& s, Conn& c) {
         if (!len || len > kMaxRead) { fail("bad_request", "length must be 1 to 1048576"); continue; }
         Bytes data;
         try { data = s.lib.read(p.at("item"), off, size_t(len)); } catch (const Error& e) { fail("not_found", e.what()); continue; }
+        open.active(p.at("item"));
         c.send(kMedia, ch.sealMedia(rid, off, data));
       } else fail("unknown_method", "unknown method");
     } catch (const Json::exception&) { fail("bad_request", "bad request"); }
@@ -163,6 +173,7 @@ void session(Shared& s, Conn& c) {
 
 #ifndef ZEST_NO_DISCOVERY
 void DNSSD_API registered(DNSServiceRef, DNSServiceFlags, DNSServiceErrorType e, const char*, const char*, const char*, void*) {
+  if (e) activity().record("discovery_failed", Json::object(), true);
   if (e) std::cerr << "Devices cannot find this server automatically (Bonjour error " << e << "). They can still connect if you enter its address.\n";
 }
 #endif
@@ -197,13 +208,14 @@ int serve(State& state, Catalog& catalog, uint16_t port, bool loopbackOnly, bool
   DNSServiceRef ref = nullptr;
   if (discovery) {
     auto name = "Zest-" + hex(randomBytes(4));  // new random name on every start
-    if (auto e = DNSServiceRegister(&ref, 0, 0, name.c_str(), "_zest._tcp", nullptr, nullptr, htons(port), 0, nullptr, registered, nullptr)) std::cerr << "Devices cannot find this server automatically (Bonjour error " << e << "). They can still connect if you enter its address.\n";
+    if (auto e = DNSServiceRegister(&ref, 0, 0, name.c_str(), "_zest._tcp", nullptr, nullptr, htons(port), 0, nullptr, registered, nullptr)) registered(ref, 0, e, nullptr, nullptr, nullptr, nullptr);
     else std::thread([ref] { while (DNSServiceProcessResult(ref) == kDNSServiceErr_NoError) {} }).detach();
   }
 #else
   (void)discovery;
 #endif
   std::cout << "Zest is listening on port " << port << (loopbackOnly ? " (this machine only)" : " (home network only)") << std::endl;
+  activity().record("started", {{"port", port}});
   for (;;) {
     sockaddr_in6 peer{}; socklen_t n = sizeof peer;
     int c = ::accept(fd, reinterpret_cast<sockaddr*>(&peer), &n);
