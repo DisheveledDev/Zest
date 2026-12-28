@@ -6,6 +6,25 @@ public struct MediaItem: Codable, Sendable, Identifiable, Hashable {
     public let library, year, season, episode: Int
     public let size: UInt64
     public let artwork: Bool
+    /// The last episode, when one file holds several.
+    public let last: Int?
+    /// Where this profile stopped, in seconds. Missing if it hasn’t started.
+    public let position, duration: Double?
+    public let watched: Bool?
+}
+/// Someone in the household. Limits are set and enforced on the server.
+public struct Profile: Codable, Sendable, Identifiable, Hashable {
+    public let id: Int
+    public let name: String
+    /// A PIN is needed.
+    public let pin: Bool
+    /// The server keeps watched marks and resume points for this profile.
+    public let history: Bool
+}
+public struct Listing: Sendable {
+    public let libraries: [Library], items: [MediaItem]
+    /// Items to carry on with, latest first.
+    public let `continue`: [String]
 }
 public struct Library: Codable, Sendable, Identifiable, Hashable {
     public enum Kind: String, Codable, Sendable { case films, tv, home }
@@ -14,7 +33,9 @@ public struct Library: Codable, Sendable, Identifiable, Hashable {
     public let type: Kind
 }
 public struct MediaDetails: Codable, Sendable, Hashable {
-    public struct Subtitle: Codable, Sendable, Hashable { public let language, format: String }
+    public struct Subtitle: Codable, Sendable, Hashable { public let language, format: String
+        /// “forced” for foreign dialogue only, “sdh” with sounds described, or empty.
+        public let kind: String? }
     public let summary, show_summary, certificate: String
     public let rating: Double
     public let genres, cast: [String]
@@ -122,22 +143,43 @@ actor Connection {
     private struct None: Codable {}
     private func check<R: Decodable>(_ d: Data, _: R.Type) throws -> R {
         let a = try JSONDecoder().decode(Answer<R>.self, from: d)
-        if let e = a.error { throw e.code == "not_found" ? ZestError.notFound : ZestError.remote(e.message) }
+        if let e = a.error { throw ["not_found": .notFound, "choose_profile": .chooseProfile, "wrong_pin": .wrongPin, "too_many": .tooManyPins][e.code] ?? ZestError.remote(e.message) }
         guard let r = a.result else { throw ZestError.badMessage }
         return r
     }
-    func list() async throws -> ([Library], [MediaItem]) {
+    func list() async throws -> Listing {
         struct P: Encodable { let offset: Int }
-        struct R: Decodable { let libraries: [Library]; let items: [MediaItem]; let next: Int? }
-        var items: [MediaItem] = [], seen = Set<String>(), offset = 0
+        struct R: Decodable { let libraries: [Library]; let items: [MediaItem]; let next: Int?; let `continue`: [String]? }
+        var items: [MediaItem] = [], going: [String] = [], seen = Set<String>(), offset = 0
         while true {
             guard case .api(let d) = try await call("library.list", P(offset: offset)) else { throw ZestError.badMessage }
             let r = try check(d, R.self)
+            going += r.continue ?? []
             items += r.items.filter { seen.insert($0.id).inserted }  // a scan between pages can move things along
-            guard let next = r.next else { return (r.libraries, items) }
+            guard let next = r.next else { return Listing(libraries: r.libraries, items: items, continue: going) }
             guard next > offset else { throw ZestError.badMessage }
             offset = next
         }
+    }
+    private func ask<P: Encodable, R: Decodable>(_ method: String, _ params: P, _: R.Type) async throws -> R {
+        guard case .api(let d) = try await call(method, params) else { throw ZestError.badMessage }
+        return try check(d, R.self)
+    }
+    func profiles() async throws -> [Profile] {
+        struct R: Decodable { let profiles: [Profile] }
+        return try await ask("profile.list", None(), R.self).profiles
+    }
+    func use(_ profile: Int, pin: String) async throws {
+        struct P: Encodable { let profile: Int; let pin: String }
+        _ = try await ask("profile.use", P(profile: profile, pin: pin), None.self)
+    }
+    func progress(_ item: String, position: Double, duration: Double) async throws {
+        struct P: Encodable { let item: String; let position, duration: Double }
+        _ = try await ask("progress.set", P(item: item, position: position, duration: duration), None.self)
+    }
+    func watched(_ item: String, _ watched: Bool) async throws {
+        struct P: Encodable { let item: String; let watched: Bool }
+        _ = try await ask("progress.set", P(item: item, watched: watched), None.self)
     }
     func details(_ item: String) async throws -> MediaDetails {
         struct P: Encodable { let item: String }

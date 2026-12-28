@@ -141,16 +141,28 @@ private final class Tap: Sendable {
         _ = try? run(["approve", String(list?.prefix(8) ?? "")])
     }
     let client = ZestClient(paired)
-    let (libraries, items) = try await client.list()
-    #expect(libraries.count == 1)
+    #expect(try await client.profiles().map(\.name) == ["Everyone"])
+    let listing = try await client.list(), items = listing.items
+    #expect(listing.libraries.count == 1 && listing.continue.isEmpty)
     #expect(items.map(\.title) == ["Film"])
     let item = try #require(items.first)
     let details = try await client.details(item.id)
-    #expect(item.artwork && details.summary == "A quiet summary." && details.subtitles == [.init(language: "en", format: "srt")])
+    #expect(item.artwork && details.summary == "A quiet summary." && details.subtitles == [.init(language: "en", format: "srt", kind: "")])
     #expect(try await client.artwork(item.id) == poster)
     #expect(try await client.subtitles(item.id, index: 0, format: "srt").text(at: 1.5) == "A spoken line")
     await #expect(throws: ZestError.notFound) { _ = try await client.artwork("../notes.txt") }
     await #expect(throws: ZestError.notFound) { _ = try await client.subtitles(item.id, index: 1, format: "srt") }
+    try await client.progress(item.id, position: 1234.5, duration: 5000)
+    let later = try await client.list()
+    #expect(later.continue == [item.id] && later.items.first?.position == 1234.5 && later.items.first?.watched == false)
+    let everyone = try #require(try await client.profiles().first)
+    #expect(!everyone.pin)
+    try await client.use(everyone)
+    await client.leaveProfile()  // drops the connection too
+    try await client.setWatched(item.id, true)
+    let done = try await client.list()
+    #expect(done.items.first?.watched == true && done.continue.isEmpty)
+    await #expect(throws: ZestError.notFound) { try await client.setWatched("nothing", true) }
     let play = try PlaybackServer(client: client, item: item)
     let url = try await play.start()
     #expect(try await URLSession.shared.data(from: url).0 == film)
@@ -169,7 +181,7 @@ private final class Tap: Sendable {
     let seen = tap.recorded
     #expect(seen.count > film.count)  // the recording really does include the video
     let plainCode = code.filter(\.isNumber)
-    var secrets: [(String, Data)] = ["me@example.com", "example.com", code, plainCode, "Film", "Test phone", item.id, "library.list", "media.read", "A spoken line", "A quiet summary", "access_key"].map { ($0, Data($0.utf8)) }
+    var secrets: [(String, Data)] = ["me@example.com", "example.com", code, plainCode, "Film", "Test phone", item.id, "library.list", "media.read", "progress.set", "1234.5", "Everyone", "A spoken line", "A quiet summary", "access_key"].map { ($0, Data($0.utf8)) }
     let me = try Identity(edSeed: paired.edSeed, mldsaSeed: paired.mldsaSeed)
     for (n, k) in [("server id", paired.serverFingerprint), ("device id", me.fingerprint), ("device key", me.ed.publicKey.rawRepresentation), ("access key", paired.accessKey),
                    ("lookup", paired.keys.lookup), ("pairing key", paired.keys.pairing), ("email hash", Data(SHA256.hash(data: Data("me@example.com".utf8)))), ("video", film[1_500_000..<1_500_032])] {

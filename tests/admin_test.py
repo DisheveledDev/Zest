@@ -31,7 +31,7 @@ try:
     for f in ("/app.js", "/strings.js", "/style.css", "/logo.png", "/font.ttf"): ok(call("GET", f)[0] == 200, f)
     for f in ("/../server.json", "/server.json", "/admin.pem", "/common.txt"): ok(call("GET", f)[0] == 404, f)
     ok(call("GET", "/api/state")[1]["phase"] == "setup", "phase")
-    for path in ("/api/libraries", "/api/devices", "/api/activity", "/api/log", "/api/items?1", "/api/art?x"): ok(call("GET", path)[0] == 401, path)
+    for path in ("/api/libraries", "/api/devices", "/api/activity", "/api/log", "/api/profiles", "/api/items?1", "/api/art?x"): ok(call("GET", path)[0] == 401, path)
     for path in ("/api/libraries", "/api/scan", "/api/devices/approve", "/api/logout"): ok(call("POST", path, {})[0] == 401, path)
     # other websites
     ok(call("GET", "/", headers={"Host": "evil.example"})[0] == 421, "dns rebinding")
@@ -78,7 +78,19 @@ try:
     e = events(); ok({"folder_missing", "folder_back"} <= {x["kind"] for x in e}, "drives"); ok(sum(x["kind"] == "videos_added" for x in e) == 1, "a returning drive is not new videos")
     ok(not any(x in json.dumps(e) for x in ("A Film", "onerror", "me@example.com", "purple", "wrong password", gen)), "no titles or secrets in the log")
     texts = (pathlib.Path(__file__).parent.parent / "server/web/strings.js").read_text(); src = "".join(f.read_text() for f in (pathlib.Path(__file__).parent.parent / "server/src").glob("*.cpp"))
-    kinds = set(re.findall(r'record\("(\w+)"', src)) | {"online_on", "online_off", "device_rejected", "device_removed"}; ok(len(kinds) > 20 and all(f"log_{k}:" in texts for k in kinds), "every event has a sentence")
+    kinds = set(re.findall(r'record\("(\w+)"', src)) | {"profile_added", "profile_changed", "online_on", "online_off", "device_rejected", "device_removed"}; ok(len(kinds) > 20 and all(f"log_{k}:" in texts for k in kinds), "every event has a sentence")
+    # folders of a library
+    import tempfile; more = pathlib.Path(tempfile.mkdtemp()).resolve(); f = lambda **k: call("POST", "/api/libraries/folders", {"id": lib["id"], **k}, C)
+    ok(call("POST", "/api/libraries/folders", {"id": lib["id"], "add": str(more)})[0] == 401, "folders need a password"); ok(f(add="/nope")[1]["error"] == "library_folder" and f(add=str(media))[1]["error"] == "library_overlap", "bad folders")
+    ok(f(add=str(more))[0] == 200 and len(call("GET", "/api/libraries", cookie=C)[1]["libraries"][0]["folders"]) == 2, "add folder"); ok(f(remove=str(more))[0] == 200 and more.exists(), "remove folder"); more.rmdir()
+    left = call("GET", "/api/libraries", cookie=C)[1]["libraries"][0]["folders"]; ok(len(left) == 1 and f(remove=left[0]["path"])[1]["error"] == "library_last_folder", "the last folder stays")
+    # profiles
+    kid = {"name": "Kid", "age": 12, "restricted": True, "libraries": [lib["id"]], "history": True, "pin": "4321"}
+    ok(call("POST", "/api/profiles", kid)[0] == 401, "profiles need a password"); ok(call("POST", "/api/profiles", kid, C)[0] == 200, "add profile")
+    d = call("GET", "/api/profiles", cookie=C)[1]; k = d["profiles"][1]; ok(len(d["profiles"]) == 2 and k == {"id": k["id"], "name": "Kid", "pin": True, "age": 12, "restricted": True, "libraries": [lib["id"]], "history": True}, f"profile {k}")
+    for bad, why in (({**kid}, "same_name"), ({**kid, "name": "X", "pin": "12"}, "pin"), ({**kid, "name": ""}, "name"), ({**kid, "name": "X", "age": 99}, "age")): ok(call("POST", "/api/profiles", bad, C)[1]["error"] == "profile_" + why, why)
+    edit = {**kid, "id": k["id"], "name": "Kids"}; del edit["pin"]; ok(call("POST", "/api/profiles", edit, C)[0] == 200 and call("GET", "/api/profiles", cookie=C)[1]["profiles"][1]["pin"], "PIN kept when not sent")
+    ok(call("POST", "/api/profiles", {"name": "X"}, C)[0] == 400, "incomplete"); ok(call("POST", "/api/profiles/remove", {"id": k["id"]}, C)[0] == 200, "remove"); ok(call("POST", "/api/profiles/remove", {"id": 1}, C)[1]["error"] == "profile_last", "the last one stays")
     # malformed requests
     for body in ("", "[]", "{", "null", '{"id":"x"}', "[" * 60000): ok(call("POST", "/api/libraries/remove", cookie=C, raw=body)[0] == 400, "malformed body")
     ok(call("POST", "/api/scan", cookie=C, raw="x" * 70000)[0] == 413, "too large"); ok(call("GET", "/api/items?1%20OR%201", cookie=C)[0] == 400, "bad id"); ok(call("DELETE", "/api/libraries", cookie=C)[0] == 405, "method")

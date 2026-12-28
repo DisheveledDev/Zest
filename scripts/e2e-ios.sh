@@ -32,7 +32,10 @@ CODE=$(echo tester@example.com | Z setup --type films --media "$W/media/Films" |
 sleep 1.5; PW="lantern harbour $RANDOM velvet"; echo "$PW" | Z set-password > /dev/null
 api() { curl -sSf -k -b "$W/jar" -c "$W/jar" -H 'Content-Type: application/json' -H 'X-Zest: 1' -d "$2" "https://127.0.0.1:42428/api/$1" > /dev/null; }
 api login "{\"password\":\"$PW\"}"
-api libraries "{\"name\":\"Series\",\"type\":\"tv\",\"folders\":[\"$W/tv\"]}"; api libraries "{\"name\":\"Family videos\",\"type\":\"home\",\"folders\":[\"$W/home\"]}"
+mkdir -p "$W/tv2/paper.lanterns"; mv "$W/tv/Paper Lanterns/Season 2" "$W/tv2/paper.lanterns/S02"  # the same series, split between two folders
+api libraries "{\"name\":\"Series\",\"type\":\"tv\",\"folders\":[\"$W/tv\",\"$W/tv2\"]}"; api libraries "{\"name\":\"Family videos\",\"type\":\"home\",\"folders\":[\"$W/home\"]}"
+# A child's profile, and a PIN on the open one, so the app has to ask who is watching.
+api profiles '{"name":"Kids","age":8,"restricted":false,"libraries":[],"history":true,"pin":""}'; api profiles '{"id":1,"name":"Everyone","age":-1,"restricted":false,"libraries":[],"history":true,"pin":"2468"}'
 ( while sleep 0.5; do ID=$(Z devices | awk '$2=="pending"{print $1}' | head -1); if [ -n "$ID" ]; then sleep 3; Z devices >> "$OUT/server.log"; Z approve "$ID" >> "$OUT/server.log"; fi; done ) & APPROVER=$!
 TEST_RUNNER_ZEST_CODE="$CODE" TEST_RUNNER_ZEST_EMAIL=tester@example.com xcodebuild test-without-building "${BUILD[@]}" -resultBundlePath "$OUT/result.xcresult"
 xcrun xcresulttool export attachments --path "$OUT/result.xcresult" --output-path "$OUT/shots" >/dev/null

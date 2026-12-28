@@ -133,6 +133,7 @@ struct LibraryView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 24) {
                     if let p = model.problem { ProblemLabel(text: p).padding(.horizontal, 16) }
+                    if !model.going.isEmpty { going }
                     if model.shelves.count == 1 { ShelfGrid(shelf: model.shelves[0]).padding(.horizontal, 16) }
                     else { ForEach(model.shelves) { section($0) } }
                 }
@@ -151,10 +152,21 @@ struct LibraryView: View {
                 ScrollView { ShelfGrid(shelf: s).padding(16) }.background(Color.zestNavy).navigationTitle(Text(verbatim: s.library.name))
             }
             .refreshable { await model.refresh() }.task { if model.shelves.isEmpty { await model.refresh() } }
-            .toolbar { Menu("Server options", systemImage: "ellipsis") { Button("Forget server", systemImage: "trash", role: .destructive) { confirming = true } } }
+            .toolbar { Menu("Server options", systemImage: "ellipsis") {
+                if let p = model.profile, model.profiles.count > 1 { Section { Button("Switch profile", systemImage: "person.2") { Task { await model.switchProfile() } } } header: { Text(verbatim: p.name) } }
+                Button("Forget server", systemImage: "trash", role: .destructive) { confirming = true } } }
             .confirmationDialog("Forget this server?", isPresented: $confirming, titleVisibility: .visible) {
                 Button("Forget server", role: .destructive) { model.forget() }
             } message: { Text("You’ll need your email and private code to pair again.") }
+        }
+    }
+    private var going: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Continue watching").font(.zest(22, .title2).weight(.medium)).accessibilityAddTraits(.isHeader).frame(minHeight: 44).padding(.horizontal, 16)
+            ScrollView(.horizontal) {
+                HStack(alignment: .top, spacing: 14) { ForEach(model.going) { ContinueTile(item: $0).frame(width: type.isAccessibilitySize ? 180 : 124) } }.padding(.horizontal, 16)
+            }
+            .scrollIndicators(.hidden)
         }
     }
     @ViewBuilder private func section(_ s: Shelf) -> some View {

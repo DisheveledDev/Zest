@@ -88,8 +88,8 @@ function login() {
 }
 
 let refresh, view = 0;
-// The page is kept in the address, so Back and reload work: #libraries, #devices, #activity, #log or #library-3.
-const pages = { devices, activity, log };
+// The page is kept in the address, so Back and reload work: #libraries, #profiles, #devices, #activity, #log or #library-3.
+const pages = { profiles, devices, activity, log };
 async function route() {
   clearTimeout(refresh); const mine = ++view;
   const page = location.hash.slice(1), id = /^library-(\d+)$/.exec(page)?.[1];
@@ -114,6 +114,7 @@ async function libraries() {
   toggle();
   show(false, el('div', { className: 'row title' }, el('h1', { className: 'grow' }, t('libraries')), scan, opener), n, add, list);
   const mine = view;
+  async function change(body) { try { await api('libraries/folders', body); setTimeout(draw, 150); } catch (e) { tell(n, e); } }
   async function draw() {
     clearTimeout(refresh);
     let r; try { r = await api('libraries'); } catch (e) { if (mine === view) tell(n, e); return; }
@@ -123,7 +124,8 @@ async function libraries() {
     none.hidden = !empty; scan.hidden = opener.hidden = empty; toggle();
     list.replaceChildren(...r.libraries.map(l => el('section', { className: 'library' },
       el('div', {}, el('h2', {}, l.name), el('p', {}, l.name === t(l.type) ? count(l.count) : `${t(l.type)}, ${count(l.count)}`),
-        l.folders.map(f => el('div', { className: 'folder' }, el('small', {}, f.path), !f.available && el('p', { className: 'notice' }, '⚠ ' + t('unavailable')))), l.unplayable > 0 && el('small', {}, l.unplayable === 1 ? t('unplayableOne') : t('unplayable', { n: l.unplayable.toLocaleString() })),
+        l.folders.map(f => el('div', { className: 'folder' }, el('small', {}, f.path), l.folders.length > 1 && el('button', { className: 'quiet small', ariaLabel: `${t('remove')}: ${f.path}`, onclick: () => confirm(t('confirmRemoveFolder', { folder: f.path, name: l.name })) && change({ id: l.id, remove: f.path }) }, t('remove')), !f.available && el('p', { className: 'notice' }, '⚠ ' + t('unavailable')))),
+        el('div', {}, el('button', { className: 'quiet small', ariaLabel: `${t('addFolder')}: ${l.name}`, onclick: () => { const v = prompt(t('addFolderPrompt', { name: l.name }))?.trim(); if (v) change({ id: l.id, add: v }); } }, t('addFolder'))), l.unplayable > 0 && el('small', {}, l.unplayable === 1 ? t('unplayableOne') : t('unplayable', { n: l.unplayable.toLocaleString() })),
         r.lookups && l.type !== 'home' && el('label', { className: 'check' }, el('input', { type: 'checkbox', checked: l.online, onchange: async e => { try { await api('libraries/online', { id: l.id, online: e.target.checked }); } catch (x) { tell(n, x); } draw(); } }), el('span', {}, t('online')), el('small', {}, t('onlineHelp')))),
       el('div', { className: 'row' }, el('a', { className: 'button', href: '#library-' + l.id, ariaLabel: `${t('view')}: ${l.name}` }, t('view')),
       el('button', { className: 'quiet', ariaLabel: `${t('remove')}: ${l.name}`, onclick: async () => { if (confirm(t('confirmRemove', { name: l.name }))) { try { await api('libraries/remove', { id: l.id }); draw(); } catch (e) { tell(n, e); } } } }, t('remove'))))));
@@ -160,7 +162,7 @@ async function items(l) {
     const i = list[0], key = i.show.toLowerCase();
     return el('section', { className: 'series' }, poster('show-' + i.id, i.show), el('div', {}, el('h2', {}, i.show), l.online && el('p', { className: 'dim' }, matchText(i, 'tv')), fix(i, i.show),
       el('details', { open: opened.has(key), ontoggle: e => opened[e.target.open ? 'add' : 'delete'](key) }, el('summary', {}, list.length === 1 ? t('oneEpisode') : t('episodes', { n: list.length })),
-        el('ul', {}, list.map(e => el('li', {}, el('span', { className: 'dim' }, e.episode ? t('episode', { s: e.season, e: e.episode }) : ''), el('span', {}, e.title), el('small', {}, rating(e))))))));
+        el('ul', {}, list.map(e => el('li', {}, el('span', { className: 'dim' }, e.episode ? t('episode', { s: e.season, e: e.last ? `${e.episode}–${e.last}` : e.episode }) : ''), el('span', {}, e.title), el('small', {}, rating(e))))))));
   };
   async function draw() {
     clearTimeout(refresh);
@@ -175,6 +177,46 @@ async function items(l) {
     }
     // After a correction, look again for a while so the result appears by itself.
     if (polls-- > 0 && r.items.some(i => i.match?.chosen && i.match.state === 'waiting')) refresh = setTimeout(() => draw().catch(() => {}), 2000);
+  }
+  await draw();
+}
+const ageText = n => n < 0 ? t('ageAny') : n === 0 ? t('ageAll') : t('ageUpTo', { n });
+async function profiles() {
+  const mine = view, list = el('div'), box = el('div'), n = notice();
+  let r;
+  const opener = el('button', { onclick: () => edit() }, t('addProfile'));
+  show(false, el('div', { className: 'title' }, el('div', { className: 'row' }, el('h1', { className: 'grow' }, t('profiles')), opener), el('p', { className: 'dim' }, t('profilesHelp'))), n, box, list);
+  function edit(p) {
+    const name = el('input', { required: true, maxLength: 50, value: p?.name ?? '', id: 'profile-name' });
+    const pin = el('input', { inputMode: 'numeric', pattern: '[0-9]{4,8}', maxLength: 8, autocomplete: 'off', id: 'pin' }), noPin = el('input', { type: 'checkbox', onchange: () => { pin.disabled = noPin.checked; if (noPin.checked) pin.value = ''; } });
+    const ages = [-1, 0, 8, 12, 13, 15, 17], now = p?.age ?? -1;
+    const age = el('select', { id: 'age' }, (ages.includes(now) ? ages : [...ages, now].sort((a, b) => a - b)).map(a => el('option', { value: a, selected: a === now }, ageText(a))));
+    const check = (text, on, change, help) => { const i = el('input', { type: 'checkbox', checked: on, onchange: change ?? (() => {}) }); return [i, el('label', { className: 'check' }, i, el('span', {}, text), help && el('small', {}, help))]; };
+    const some = r.libraries.map(l => [l.id, ...check(l.name, !p?.restricted || p.libraries.includes(l.id))]), pick = el('div', { className: 'picks', hidden: !p?.restricted }, some.map(x => x[2]));
+    const [all, all_] = check(t('allLibraries'), !p?.restricted, () => { pick.hidden = all.checked; }), [history, history_] = check(t('history'), p?.history ?? true, null, t('historyHelp'));
+    const close = () => { box.replaceChildren(); opener.hidden = false; };
+    opener.hidden = true;
+    const f = form(async () => {
+      const body = { name: name.value.trim(), age: Number(age.value), restricted: !all.checked, libraries: some.filter(x => x[1].checked).map(x => x[0]), history: history.checked };
+      if (p) body.id = p.id;
+      if (noPin.checked) body.pin = ''; else if (pin.value || !p) body.pin = pin.value;
+      await api('profiles', body); close(); await draw();
+    }, t('save'), el('h2', {}, p ? t('editProfile', { name: p.name }) : t('addProfile')), field(t('name'), name),
+      field(t('pin'), pin, t(p?.pin ? 'pinKeep' : 'pinHelp')), p?.pin && el('label', { className: 'check' }, noPin, el('span', {}, t('pinRemove'))), field(t('age'), age, t('ageHelp')),
+      el('fieldset', {}, el('legend', {}, t('showLibraries')), all_, pick), history_);
+    f.append(el('button', { type: 'button', className: 'quiet wide', onclick: close }, t('cancel')));
+    box.replaceChildren(f); name.focus();
+  }
+  async function draw() {
+    const got = await api('profiles');
+    if (mine !== view) return;
+    r = got;
+    list.replaceChildren(...r.profiles.map(p => {
+      const names = r.libraries.filter(l => p.libraries.includes(l.id)).map(l => l.name);
+      return el('section', { className: 'device row' }, el('div', { className: 'grow' }, el('h2', {}, p.name), el('p', { className: 'dim' }, [t(p.pin ? 'hasPin' : 'noPin'), ageText(p.age), p.restricted ? (names.length ? t('onlyLibraries', { list: names.join(', ') }) : t('noneAllowed')) : t('seesAll'), !p.history && t('noHistory')].filter(Boolean).join('. ') + '.')),
+        el('button', { ariaLabel: `${t('edit')}: ${p.name}`, onclick: () => edit(p) }, t('edit')),
+        r.profiles.length > 1 && el('button', { className: 'quiet', ariaLabel: `${t('remove')}: ${p.name}`, onclick: async () => { if (!confirm(t('confirmRemoveProfile', { name: p.name }))) return; try { await api('profiles/remove', { id: p.id }); box.replaceChildren(); opener.hidden = false; await draw(); } catch (e) { tell(n, e); } } }, t('remove')));
+    }));
   }
   await draw();
 }
@@ -247,7 +289,7 @@ async function start() {
   let s; try { s = await api('state'); } catch (e) { const n = notice(); show(true, hero(''), n); tell(n, e); return; }
   if (s.phase === 'setup') return setup(s.has_code);
   if (s.phase === 'login') return login();
-  top_.append(el('div', { className: 'brand' }, el('img', { src: '/logo.png', alt: '' }), 'Zest'), el('nav', {}, ['libraries', 'devices', 'activity', 'log'].map(p => el('a', { 'data-page': p, href: '#' + p }, t(p)))),
+  top_.append(el('div', { className: 'brand' }, el('img', { src: '/logo.png', alt: '' }), 'Zest'), el('nav', {}, ['libraries', 'profiles', 'devices', 'activity', 'log'].map(p => el('a', { 'data-page': p, href: '#' + p }, t(p)))),
     el('button', { className: 'quiet', onclick: async () => { try { await api('logout', {}); } catch {} start(); } }, t('signOut')));
   await route();
 }

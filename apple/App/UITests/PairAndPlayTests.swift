@@ -8,7 +8,8 @@ import XCTest
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launch()
-        if app.buttons["Server options"].waitForExistence(timeout: 3) {  // still paired from an earlier run
+        if app.buttons["profile"].firstMatch.waitForExistence(timeout: 3) || app.buttons["Try again"].exists { app.terminate(); throw XCTSkip("still paired with another server: erase the app first") }
+        if app.buttons["Server options"].exists {  // still paired from an earlier run
             app.buttons["Server options"].firstMatch.tap()
             XCTAssert(app.buttons["Forget server"].firstMatch.waitForExistence(timeout: 5))
             app.buttons["Forget server"].firstMatch.tap()
@@ -24,12 +25,18 @@ import XCTest
         app.buttons["pair"].tap()
         XCTAssert(app.staticTexts["number"].waitForExistence(timeout: 20))
         shot("2-number")
+        XCTAssert(app.buttons["profile"].firstMatch.waitForExistence(timeout: 30))
+        shot("2b-profiles")
+        choose(app, "Everyone", pin: "1111")
+        XCTAssert(app.staticTexts["That PIN isn’t right."].waitForExistence(timeout: 10))
+        choose(app, "Everyone", pin: "2468")
         let item = app.buttons["item"].firstMatch
         XCTAssert(item.waitForExistence(timeout: 30))
         sleep(2)  // posters
         shot("3-library")
         app.buttons.matching(NSPredicate(format: "identifier == 'item' AND label CONTAINS 'Paper Lanterns'")).firstMatch.tap()
         XCTAssert(app.buttons["episode"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertEqual(app.buttons.matching(identifier: "episode").count, 3)  // season 2 is in another folder, spelled differently
         sleep(1)
         shot("4-series")
         app.navigationBars.buttons.element(boundBy: 0).tap()
@@ -48,9 +55,45 @@ import XCTest
         XCTAssert(app.staticTexts["subtitle"].waitForExistence(timeout: 15))
         XCTAssertEqual(app.staticTexts["subtitle"].label, "This line comes from a subtitle file.")
         shot("7-playing")
+        sleep(12)  // long enough to be remembered
+        let close = app.buttons["Close"].firstMatch
+        for _ in 0..<3 where !close.isHittable { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap(); sleep(1) }  // shows the controls
+        close.tap()
+        let resume = app.buttons.matching(NSPredicate(format: "identifier == 'play' AND label BEGINSWITH 'Resume from'")).firstMatch
+        XCTAssert(resume.waitForExistence(timeout: 10))
         app.terminate()
-        app.launch()  // secrets survive a restart
+        app.launch()  // secrets survive a restart, but the PIN has to be entered again
+        choose(app, "Everyone", pin: "2468")
+        let going = app.buttons["continue"].firstMatch
+        XCTAssert(going.waitForExistence(timeout: 20))
+        XCTAssert(going.label.contains("Test Card"))
+        sleep(1)
+        shot("8-continue")
+        going.tap()
+        XCTAssert(app.buttons["play"].waitForExistence(timeout: 10))
+        XCTAssert(app.buttons["play"].label.hasPrefix("Resume from"), app.buttons["play"].label)
+        sleep(1)
+        shot("9-resume")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.buttons["Server options"].firstMatch.tap()
+        app.buttons["Switch profile"].firstMatch.tap()
+        choose(app, "Kids", pin: nil)
         XCTAssert(app.buttons["item"].firstMatch.waitForExistence(timeout: 20))
+        sleep(1)
+        shot("10-kids")
+        XCTAssertFalse(app.buttons["continue"].exists)
+        XCTAssert(app.buttons.matching(NSPredicate(format: "identifier == 'item' AND label CONTAINS 'Test Card'")).firstMatch.exists)   // rated PG
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "identifier == 'item' AND label CONTAINS 'Copper Hill'")).firstMatch.exists)  // not rated
+    }
+    private func choose(_ app: XCUIApplication, _ name: String, pin: String?) {
+        let p = app.buttons.matching(NSPredicate(format: "identifier == 'profile' AND label CONTAINS %@", name)).firstMatch
+        XCTAssert(p.waitForExistence(timeout: 20))
+        p.tap()
+        guard let pin else { return }
+        let f = app.secureTextFields["PIN"].firstMatch
+        XCTAssert(f.waitForExistence(timeout: 10))
+        f.typeText(pin)
+        app.alerts.buttons["Continue"].firstMatch.tap()
     }
     private func type(_ f: XCUIElement, _ s: String) { XCTAssert(f.waitForExistence(timeout: 10)); f.tap(); f.typeText(s) }
     private func shot(_ name: String) {

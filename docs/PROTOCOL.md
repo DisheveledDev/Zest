@@ -67,11 +67,17 @@ Requests are `{id, method, params}`; replies are `{id, result}` or `{id, error: 
 
 | Method | Parameters | Result |
 |---|---|---|
-| `library.list` | `offset` | `libraries`, `items`, and `next`: the offset of the next page, or null |
-| `item.get` | `item` | `summary, show_summary, certificate, rating, genres, cast, subtitles: [{language, format}], credit`. `credit` is true when OMDb details are included |
+| `profile.list` | | `profiles: [{id, name, pin, history}]` and `current`, or null. `pin` says whether one is needed |
+| `profile.use` | `profile, pin` | Empty. Lasts until the connection closes |
+| `library.list` | `offset` | `libraries`, `items`, and `next`: the offset of the next page, or null. The first page has `continue`: item IDs to carry on with. Items that were started have `position`, `duration` and `watched`. `last` is the last episode in a file with several, or 0 |
+| `progress.set` | `item, position, duration` in seconds, or `item, watched` | Empty |
+| `item.get` | `item` | `summary, show_summary, certificate, rating, genres, cast, subtitles: [{language, format, kind}], credit`. `credit` is true when OMDb details are included |
 | `media.read` | `item, offset, length` (up to 1 MiB) | A media frame |
 | `artwork.read` | `item, offset`, and `show: true` for a series poster | A media frame of up to 1 MiB. A shorter or empty one is the last |
 | `subtitle.read` | `item, index, offset` | As `artwork.read`: the original subtitle file |
+
+Every method except the first two answers `choose_profile` until a profile is chosen, unless there is only one and it has no PIN.
+What a profile may not see is `not_found`, as if it did not exist. `profile.use` can answer `wrong_pin`, or `too_many` after 5 wrong tries in 5 minutes.
 
 ## Known limits
 

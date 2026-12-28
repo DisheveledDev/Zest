@@ -54,6 +54,7 @@ public actor ZestClient {
     private let server: PairedServer
     private var connection: Connection?
     private var connecting: Task<Connection, Error>?
+    private var profile: (id: Int, pin: String)?  // in memory only, for when the connection drops
     public init(_ server: PairedServer) { self.server = server }
 
     /// Pairs with a server. `onNumber` gives the number to compare; the call returns once the device is approved.
@@ -83,7 +84,7 @@ public actor ZestClient {
     private func connect() async throws -> Connection {
         if let c = connection, await !c.failed { return c }
         if let t = connecting { return try await t.value }
-        let s = server
+        let s = server, who = profile
         let t = Task {
             let id = try Identity(edSeed: s.edSeed, mldsaSeed: s.mldsaSeed)
             var last: Error = ZestError.notFound
@@ -92,6 +93,8 @@ public actor ZestClient {
                     let c = try await Connection.open(e, handshake: .init(identity: id, mode: .device, psk: s.accessKey, name: ""), expecting: s.serverFingerprint)
                     guard case .approved = try await c.status() else { c.close(); throw ZestError.denied }
                     await c.start()
+                    // If the PIN has changed since, the next request says to choose a profile again.
+                    if let who { do { try await c.use(who.id, pin: who.pin) } catch ZestError.wrongPin {} catch ZestError.tooManyPins {} catch ZestError.notFound {} }
                     return c
                 } catch ZestError.denied { throw ZestError.denied } catch { last = error }
             }
@@ -109,7 +112,18 @@ public actor ZestClient {
             return try await f(connect())  // the connection dropped: try once more
         }
     }
-    public func list() async throws -> (libraries: [Library], items: [MediaItem]) { try await retrying { try await $0.list() } }
+    public func profiles() async throws -> [Profile] { try await retrying { try await $0.profiles() } }
+    /// Chooses who is watching. Everything after this is limited to what that profile may see.
+    public func use(_ p: Profile, pin: String = "") async throws {
+        try await retrying { try await $0.use(p.id, pin: pin) }
+        profile = (p.id, pin)
+    }
+    public func leaveProfile() { profile = nil; connection?.close(); connection = nil }
+    /// Remembers where this profile stopped.
+    public func progress(_ item: String, position: Double, duration: Double) async throws { try await retrying { try await $0.progress(item, position: position, duration: duration) } }
+    /// Marks an item as watched, or forgets that it was started.
+    public func setWatched(_ item: String, _ watched: Bool) async throws { try await retrying { try await $0.watched(item, watched) } }
+    public func list() async throws -> Listing { try await retrying { try await $0.list() } }
     public func details(_ item: String) async throws -> MediaDetails { try await retrying { try await $0.details(item) } }
     /// The original image file. `show` asks for the whole series' poster.
     public func artwork(_ item: String, show: Bool = false) async throws -> Data { try await retrying { try await $0.artwork(item, show: show) } }

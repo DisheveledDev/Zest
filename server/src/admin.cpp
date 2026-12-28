@@ -69,6 +69,16 @@ class Admin {
       scanSoon();
       return json(Json::object());
     }
+    if (p == "POST /api/libraries/folders") {  // one folder to add or remove
+      auto n = in.at("id").get<int64_t>();
+      bool add = in.contains("add");
+      auto folder = in.at(add ? "add" : "remove").get<std::string>();
+      try { if (add) catalog_.addFolder(n, folder); else catalog_.removeFolder(n, folder); }
+      catch (const Error& e) { throw Refuse{400, std::string("library_") + e.what()}; }
+      activity().record(add ? "folder_added" : "folder_removed", {{"folder", folder}, {"library", libraryName(n)}});
+      if (add) scanSoon();
+      return json(Json::object());
+    }
     if (p == "POST /api/libraries/remove") {
       auto n = in.at("id").get<int64_t>();
       auto name = libraryName(n);
@@ -100,6 +110,28 @@ class Admin {
       Json out = Json::array();
       if (state_.exists()) for (auto& d : state_.devices()) out.push_back({{"id", d.id}, {"name", d.name}, {"status", d.status}, {"number", d.number}});
       return json({{"devices", out}});
+    }
+    if (p == "GET /api/profiles") {
+      Json out = Json::array(), libs = Json::array();
+      for (auto& x : catalog_.profiles()) out.push_back({{"id", x.id}, {"name", x.name}, {"pin", !x.pin.empty()}, {"age", x.age}, {"restricted", x.restricted}, {"libraries", x.libraries}, {"history", x.history}});
+      for (auto& x : catalog_.libraries()) libs.push_back({{"id", x["id"]}, {"name", x["name"]}});
+      return json({{"profiles", out}, {"libraries", libs}});
+    }
+    if (p == "POST /api/profiles") {
+      Profile x;
+      x.id = in.value("id", int64_t(0)); x.name = in.at("name"); x.age = in.at("age"); x.restricted = in.at("restricted"); x.history = in.at("history");
+      x.libraries = in.at("libraries").get<std::vector<int64_t>>();
+      try { catalog_.saveProfile(x, in.contains("pin") ? std::optional(in.at("pin").get<std::string>()) : std::nullopt); }
+      catch (const Error& e) { throw Refuse{400, std::string("profile_") + e.what()}; }
+      activity().record(x.id ? "profile_changed" : "profile_added", {{"profile", x.name}});
+      return json(Json::object());
+    }
+    if (p == "POST /api/profiles/remove") {
+      auto x = catalog_.profile(in.at("id").get<int64_t>());
+      if (!x) throw Refuse{404, "not_found"};
+      if (!catalog_.removeProfile(x->id)) throw Refuse{409, "profile_last"};
+      activity().record("profile_removed", {{"profile", x->name}});
+      return json(Json::object());
     }
     if (p == "GET /api/activity") {
       Json out = Json::array();

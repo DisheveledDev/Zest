@@ -44,8 +44,10 @@ meter::-webkit-meter-optimum-value { background: var(--ink); border-radius: 9px;
 meter.weak::-webkit-meter-optimum-value { background: var(--orange); } meter.weak::-moz-meter-bar { background: var(--orange); }
 
 .library { display: grid; grid-template-columns: 1fr auto; gap: 1rem 2rem; align-items: start; padding: 1.75rem 0; border-top: 1px solid var(--line); }
-.library h2 { font-size: 1.6rem; margin-bottom: .25rem; } .library .notice { margin: .5rem 0; } .library .folder { margin-top: .35rem; }
+.library h2 { font-size: 1.6rem; margin-bottom: .25rem; } .library .notice { margin: .5rem 0; } .library .folder { margin-top: .35rem; overflow-wrap: anywhere; } .library .small { font-size: .875rem; padding: .5rem 0; min-height: 44px; line-height: 1.3; } .library .folder small { line-height: 1.5; } .library .folder .small { margin-left: .75rem; }
 .check { display: grid; grid-template-columns: auto 1fr; gap: .15rem .7rem; margin-top: 1.1rem; max-width: 36rem; cursor: pointer; } .check input { width: 1.2rem; height: 1.2rem; margin: .2rem 0 0; accent-color: var(--orange); } .check small { grid-column: 2; margin: 0; } .check > span { margin: 0; }
+
+.card .check { margin-top: 0; } fieldset { display: grid; gap: .75rem; margin: 0; padding: 0; border: 0; } legend { padding: 0; margin-bottom: .35rem; } .picks { display: grid; gap: .75rem; padding-left: 1.9rem; }
 
 .back { display: inline-block; padding: .6rem 0; margin-bottom: .25rem; color: var(--dim); text-underline-offset: .25em; } .back:hover { color: var(--ink); }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 2rem 1.25rem; margin-bottom: 2.5rem; }
@@ -60,7 +62,7 @@ summary { padding: .6rem 0; cursor: pointer; } ul { list-style: none; margin: 0;
 .title > .dim { margin-top: .5rem; } .log li { grid-template-columns: 12rem 1fr; gap: 1rem; padding: .75rem 0; border-top: 1px solid var(--line); } .log li > small { line-height: 1.7; }
 @media (max-width: 600px) {
   header, main { padding-inline: 1.25rem; } h1 { font-size: 1.9rem; }
-  .brand { margin-right: auto; } header .quiet { order: 1; } nav { order: 2; width: 100%; }
+  .brand { margin-right: auto; } header .quiet { order: 1; } nav { order: 2; width: 100%; gap: 1.1rem; }
   .library { grid-template-columns: 1fr; } .title .grow { flex-basis: 100%; } .pending { padding: 1.5rem; }
   .grid { grid-template-columns: repeat(2, 1fr); } .series { grid-template-columns: 4.5rem 1fr; gap: 1rem; } .log li { grid-template-columns: 1fr; gap: 0; }
 }

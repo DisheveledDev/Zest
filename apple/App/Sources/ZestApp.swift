@@ -9,6 +9,7 @@ import ZestKit
                 switch model.stage {
                 case .setup: SetupView()
                 case .waiting(let number): WaitingView(number: number)
+                case .profiles: ProfilesView()
                 case .library: LibraryView()
                 }
             }
@@ -18,9 +19,13 @@ import ZestKit
 }
 
 @MainActor @Observable final class AppModel {
-    enum Stage: Equatable { case setup, waiting(String?), library }
+    enum Stage: Equatable { case setup, waiting(String?), profiles, library }
     private(set) var stage = Stage.setup
     private(set) var shelves: [Shelf] = []
+    private(set) var profiles: [Profile] = []
+    private(set) var profile: Profile?
+    private(set) var going: [MediaItem] = []  // to continue watching
+    private var items: [String: MediaItem] = [:]
     private(set) var loading = false
     var problem: LocalizedStringResource?
     private(set) var client: ZestClient?
@@ -53,18 +58,51 @@ import ZestKit
         loading = true
         defer { loading = false }
         do {
-            let (libraries, items) = try await client.list()
-            shelves = Shelf.make(libraries, items)
+            if profile == nil {
+                profiles = try await client.profiles()
+                // One open profile needs no choosing.
+                guard profiles.count == 1, !profiles[0].pin else { problem = nil; stage = .profiles; return }
+                try await client.use(profiles[0])
+                profile = profiles[0]
+            }
+            let l = try await client.list()
+            items = Dictionary(l.items.map { ($0.id, $0) }) { a, _ in a }
+            going = l.continue.compactMap { items[$0] }
+            shelves = Shelf.make(l.libraries, l.items)
             problem = nil
-        } catch is CancellationError {} catch { if !Task.isCancelled { shelves = []; problem = Self.describe(error) } }
+        } catch ZestError.chooseProfile { await switchProfile() } catch is CancellationError {} catch { if !Task.isCancelled { shelves = []; problem = Self.describe(error) } }
     }
-    func forget() { SecretStore.clear(); posters.clear(); client = nil; shelves = []; problem = nil; stage = .setup }
+    /// Nil when it worked, or what to tell the person.
+    func use(_ p: Profile, pin: String = "") async -> LocalizedStringResource? {
+        guard let client else { return nil }
+        do { try await client.use(p, pin: pin) } catch { return Self.describe(error) }
+        clearLibrary()
+        profile = p
+        stage = .library
+        return nil
+    }
+    func switchProfile() async {
+        clearLibrary()
+        profile = nil
+        await client?.leaveProfile()
+        do { profiles = try await client?.profiles() ?? []; problem = nil } catch { problem = Self.describe(error) }
+        stage = .profiles
+    }
+    private func clearLibrary() { shelves = []; going = []; items = [:]; posters.clear() }
+    /// The latest copy of an item, with where this profile stopped.
+    func latest(_ i: MediaItem) -> MediaItem { items[i.id] ?? i }
+    func setWatched(_ i: MediaItem, _ watched: Bool) async {
+        do { try await client?.setWatched(i.id, watched); await refresh() } catch { problem = Self.describe(error) }
+    }
+    func forget() { profile = nil; profiles = []; going = []; items = [:]; SecretStore.clear(); posters.clear(); client = nil; shelves = []; problem = nil; stage = .setup }
 
     static func describe(_ e: Error) -> LocalizedStringResource {
         switch e as? ZestError {
         case .wrongDetails: "That email or private code doesn’t match this server."
         case .wrongServer: "This isn’t the server you paired with. If you set the server up again, forget it here and pair again."
         case .denied: "This device isn’t approved. Ask whoever runs the server to approve it, or pair again."
+        case .wrongPin: "That PIN isn’t right."
+        case .tooManyPins: "Too many wrong PINs. Wait five minutes, then try again."
         case .notFound: "Zest couldn’t find your server. Check that you’re on the same network, and that Local Network is on for Zest in Settings."
         default: "Zest couldn’t reach your server. Check that it’s running and that you’re on the same network."
         }

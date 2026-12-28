@@ -9,6 +9,7 @@
 #include <atomic>
 #include <chrono>
 #include <deque>
+#include <map>
 #include <iostream>
 #include <mutex>
 #include <thread>
@@ -89,7 +90,25 @@ class PairLimiter {  // at most 10 pairing attempts a minute, across all clients
   std::deque<Clock::time_point> t_;
 };
 
-struct Shared { State& state; Config cfg; Identity id; Catalog& lib; PairLimiter limiter; std::atomic<int> count{0}; };
+class PinLimiter {  // 5 wrong PINs for a profile, then wait 5 minutes. One check at a time, as each is slow on purpose.
+ public:
+  enum Result { kRight, kWrong, kWait };
+  Result check(const Profile& p, const std::string& pin) {
+    if (p.pin.empty()) return kRight;
+    std::lock_guard l(m_);
+    auto& t = wrong_[p.id];
+    while (!t.empty() && Clock::now() - t.front() > std::chrono::minutes(5)) t.pop_front();
+    if (t.size() >= 5) return kWait;
+    if (pin.size() <= 8 && p.checkPin(pin)) { t.clear(); return kRight; }
+    t.push_back(Clock::now());
+    return kWrong;
+  }
+ private:
+  std::mutex m_;
+  std::map<int64_t, std::deque<Clock::time_point>> wrong_;
+};
+
+struct Shared { State& state; Config cfg; Identity id; Catalog& lib; PairLimiter limiter; PinLimiter pins; std::atomic<int> count{0}; };
 
 void session(Shared& s, Conn& c) {
   auto by = Clock::now() + std::chrono::seconds(kHandshakeSeconds);
@@ -132,6 +151,24 @@ void session(Shared& s, Conn& c) {
     status("approved");
   }
   Activity::Connection open(activity(), id);
+  int64_t chosen = 0; std::string chosenPin;
+  // The profile in use, read again each time so that new limits apply at once. A changed PIN has to be entered again.
+  auto current = [&]() -> std::optional<Profile> {
+    auto all = s.lib.profiles();
+    for (auto& p : all) if (p.id == chosen && p.pin == chosenPin) return p;
+    chosen = 0;
+    if (all.size() == 1 && all[0].pin.empty()) return all[0];
+    return std::nullopt;
+  };
+  // Checking a video's limits means reading its details, so the answer is kept for a moment while it plays.
+  std::string okItem; uint64_t okChange = 0; int64_t okProfile = 0; Clock::time_point okUntil;
+  auto allowed = [&](const Profile& p, const std::string& item) {
+    auto change = s.lib.profileChanges();
+    if (item == okItem && p.id == okProfile && change == okChange && Clock::now() < okUntil) return true;
+    if (item.empty() || !s.lib.allowed(item, p)) return false;
+    okItem = item; okProfile = p.id; okChange = change; okUntil = Clock::now() + std::chrono::seconds(10);
+    return true;
+  };
   for (;;) {
     auto [t, body] = c.recv(kLimit, Clock::now() + std::chrono::seconds(kIdleSeconds));
     if (t != kApi) throw Error("bad frame");
@@ -143,14 +180,41 @@ void session(Shared& s, Conn& c) {
     try {
       rid = r.at("id").get<uint32_t>();
       auto method = r.at("method").get<std::string>();
-      if (method == "library.list") c.send(kApi, ch.sealApi({{"id", rid}, {"result", s.lib.page(r.value("params", Json::object()).value("offset", size_t(0)))}}));
+      auto who = current();
+      if (method == "profile.list") {
+        Json list = Json::array();
+        for (auto& p : s.lib.profiles()) list.push_back({{"id", p.id}, {"name", p.name}, {"pin", !p.pin.empty()}, {"history", p.history}});
+        c.send(kApi, ch.sealApi({{"id", rid}, {"result", {{"profiles", list}, {"current", who ? Json(who->id) : Json()}}}}));
+        continue;
+      }
+      if (method == "profile.use") {
+        auto p = s.lib.profile(r.at("params").at("profile").get<int64_t>());
+        if (!p) { fail("not_found", "not found"); continue; }
+        auto result = s.pins.check(*p, r.at("params").value("pin", std::string()));
+        if (result == PinLimiter::kRight) { chosen = p->id; chosenPin = p->pin; c.send(kApi, ch.sealApi({{"id", rid}, {"result", Json::object()}})); continue; }
+        auto d = s.state.device(id);
+        activity().record("pin_wrong", {{"name", d ? d->name : ""}, {"profile", p->name}}, true);
+        if (result == PinLimiter::kWait) fail("too_many", "too many wrong PINs"); else fail("wrong_pin", "wrong PIN");
+        continue;
+      }
+      if (!who) { fail("choose_profile", "choose a profile first"); continue; }
+      if (method == "library.list") c.send(kApi, ch.sealApi({{"id", rid}, {"result", s.lib.page(r.value("params", Json::object()).value("offset", size_t(0)), &*who)}}));
+      else if (method == "progress.set") {
+        auto& p = r.at("params");
+        auto item = p.at("item").get<std::string>();
+        if (!allowed(*who, item)) { fail("not_found", "not found"); continue; }
+        try { if (p.contains("watched")) s.lib.setWatched(*who, item, p.at("watched")); else s.lib.setProgress(*who, item, p.at("position"), p.at("duration")); }
+        catch (const Error&) { fail("bad_request", "bad request"); continue; }
+        c.send(kApi, ch.sealApi({{"id", rid}, {"result", Json::object()}}));
+      }
       else if (method == "item.get") {
-        if (auto d = s.lib.details(r.at("params").at("item"))) c.send(kApi, ch.sealApi({{"id", rid}, {"result", *d}})); else fail("not_found", "not found");
+        if (auto d = s.lib.details(r.at("params").at("item"), &*who)) c.send(kApi, ch.sealApi({{"id", rid}, {"result", *d}})); else fail("not_found", "not found");
       } else if (method == "artwork.read" || method == "subtitle.read") {
         auto& p = r.at("params");
         auto item = p.at("item").get<std::string>();
         auto off = p.at("offset").get<uint64_t>();
         std::optional<Bytes> b;
+        if (!allowed(*who, item)) { fail("not_found", "not found"); continue; }
         if (method == "subtitle.read") b = s.lib.subtitle(item, p.at("index").get<size_t>());
         else if (auto a = s.lib.artwork(item, p.value("show", false))) b = std::move(a->second);
         if (!b || off > b->size()) { fail("not_found", "not found"); continue; }
@@ -163,6 +227,7 @@ void session(Shared& s, Conn& c) {
         auto len = p.at("length").get<uint64_t>();
         if (!len || len > kMaxRead) { fail("bad_request", "length must be 1 to 1048576"); continue; }
         Bytes data;
+        if (!allowed(*who, p.at("item"))) { fail("not_found", "not found"); continue; }
         try { data = s.lib.read(p.at("item"), off, size_t(len)); } catch (const Error& e) { fail("not_found", e.what()); continue; }
         open.active(p.at("item"));
         c.send(kMedia, ch.sealMedia(rid, off, data));
@@ -202,7 +267,7 @@ int listenOn(uint16_t port, bool loopbackOnly) {
 
 int serve(State& state, Catalog& catalog, uint16_t port, bool loopbackOnly, bool discovery) {
   auto cfg = state.load();
-  Shared s{state, cfg, Identity::fromSeeds(cfg.edSeed, cfg.mldsaSeed), catalog, {}, {}};
+  Shared s{state, cfg, Identity::fromSeeds(cfg.edSeed, cfg.mldsaSeed), catalog, {}, {}, {}};
   int fd = listenOn(port, loopbackOnly), on = 1;
 #ifndef ZEST_NO_DISCOVERY
   DNSServiceRef ref = nullptr;

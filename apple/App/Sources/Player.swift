@@ -4,7 +4,9 @@ import ZestKit
 
 struct PlayerScreen: View {
     let client: ZestClient, item: MediaItem
+    let from: Double  // seconds
     let subtitle: (index: Int, format: String)?
+    @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var player: AVPlayer?
     @State private var server: PlaybackServer?
@@ -32,14 +34,34 @@ struct PlayerScreen: View {
                 }
                 let p = AVPlayer(url: try await s.start())
                 player = p
+                if from > 0 {
+                    while p.currentItem?.status == .unknown { try await Task.sleep(for: .milliseconds(50)) }  // seeking works only once it is ready
+                    await p.seek(to: CMTime(seconds: from, preferredTimescale: 600), toleranceBefore: CMTime(value: 2, timescale: 1), toleranceAfter: .zero)
+                }
                 if !noSubtitles { p.play() }
+                var ticks = 0
                 while !Task.isCancelled {
                     if p.currentItem?.status == .failed { problem = "Zest can’t play this video on this device yet."; player = nil; break }
                     try await Task.sleep(for: .milliseconds(500))
+                    ticks += 1
+                    if ticks % 20 == 0, p.rate > 0 { let place = place(p); Task { await save(place) } }  // in case the app is closed
                 }
             } catch is CancellationError {} catch { problem = AppModel.describe(error) }
         }
-        .onDisappear { player?.pause(); server?.stop() }
+        .onDisappear {
+            player?.pause()
+            let place = player.flatMap(place)
+            server?.stop()
+            Task { await save(place); await model.refresh() }
+        }
+    }
+    private func place(_ p: AVPlayer) -> (Double, Double)? {
+        guard let d = p.currentItem?.duration.seconds, d.isFinite, d > 0, p.currentTime().seconds.isFinite else { return nil }
+        return (max(0, p.currentTime().seconds), d)
+    }
+    private func save(_ place: (Double, Double)?) async {
+        guard let place, model.profile?.history == true else { return }
+        try? await client.progress(item.id, position: place.0, duration: place.1)
     }
 }
 

@@ -24,9 +24,10 @@ struct SeriesView: View {
                         ForEach(episodes) { e in
                             NavigationLink(value: e) {
                                 HStack(alignment: .firstTextBaseline, spacing: 14) {
-                                    Text(verbatim: e.episode > 0 ? String(e.episode) : "").monospacedDigit().foregroundStyle(Color.zestDim).frame(minWidth: 24, alignment: .leading)
+                                    Text(verbatim: e.episode > 0 ? e.episodes : "").monospacedDigit().foregroundStyle(Color.zestDim).frame(minWidth: 24, alignment: .leading)
                                     Text(verbatim: e.title).multilineTextAlignment(.leading)
                                     Spacer(minLength: 0)
+                                    if model.latest(e).watched == true { WatchedMark() }
                                     Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Color.zestDim).accessibilityHidden(true)
                                 }
                                 .frame(minHeight: 48).contentShape(.rect)
@@ -73,7 +74,9 @@ struct DetailsView: View {
     @State private var problem: LocalizedStringResource?
     @State private var chosen: Int?
     @State private var playing = false
+    @State private var from = 0.0
     var body: some View {
+        let now = model.latest(item)
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 HStack(alignment: .top, spacing: 18) {
@@ -81,13 +84,21 @@ struct DetailsView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         if !item.show.isEmpty { Text(verbatim: item.show).foregroundStyle(Color.zestDim) }
                         Text(verbatim: item.title).font(.zest(28).weight(.medium)).accessibilityAddTraits(.isHeader)
-                        if item.episode > 0 { Text("Season \(item.season), episode \(item.episode)").foregroundStyle(Color.zestDim) }
+                        if item.episode > 0 { Text(item.last ?? 0 > 0 ? "Season \(item.season), episodes \(item.episodes)" : "Season \(item.season), episode \(item.episode)").foregroundStyle(Color.zestDim) }
                         if let details { Facts(year: item.year, details: details) }
+                        if now.watched == true { HStack(spacing: 6) { WatchedMark().accessibilityHidden(true); Text("Watched") }.foregroundStyle(Color.zestDim) }
                     }
                 }
                 if let problem { ProblemLabel(text: problem) }
                 VStack(spacing: 6) {
-                    Button { playing = true } label: { Label("Play", systemImage: "play.fill") }.buttonStyle(ZestButton()).accessibilityIdentifier("play")
+                    if let f = now.fraction { ProgressBar(fraction: f).padding(.bottom, 8) }
+                    Button { from = now.resume ?? 0; playing = true } label: {
+                        Label { if let at = now.resume { Text("Resume from \(Duration.seconds(at).formatted(.time(pattern: at < 3600 ? .minuteSecond : .hourMinuteSecond)))") } else { Text("Play") } } icon: { Image(systemName: "play.fill") }
+                    }
+                    .buttonStyle(ZestButton()).accessibilityIdentifier("play")
+                    if now.resume != nil {
+                        Button("Play from the start") { from = 0; playing = true }.foregroundStyle(Color.zestBright).frame(maxWidth: .infinity, minHeight: 44).contentShape(.rect)
+                    }
                     if let subs = details?.subtitles, !subs.isEmpty {
                         Menu {
                             Picker("Subtitles", selection: $chosen) {
@@ -119,6 +130,14 @@ struct DetailsView: View {
             .padding(16).frame(maxWidth: 720, alignment: .leading).frame(maxWidth: .infinity)
         }
         .background(Color.zestNavy).navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if model.profile?.history == true {
+                Menu("Video options", systemImage: "ellipsis") {
+                    if now.watched != true { Button("Mark as watched", systemImage: "checkmark") { Task { await model.setWatched(item, true) } } }
+                    if now.watched == true || now.resume != nil { Button("Mark as not started", systemImage: "arrow.counterclockwise") { Task { await model.setWatched(item, false) } } }
+                }
+            }
+        }
         .task {
             guard details == nil, let c = model.client else { return }
             do {
@@ -129,13 +148,14 @@ struct DetailsView: View {
         }
         .onChange(of: chosen) { if let subs = details?.subtitles { language = chosen.map { subs[$0].language } ?? "" } }
         .fullScreenCover(isPresented: $playing) {
-            if let c = model.client { PlayerScreen(client: c, item: item, subtitle: chosen.flatMap { i in details.map { (i, $0.subtitles[i].format) } }) }
+            if let c = model.client { PlayerScreen(client: c, item: item, from: from, subtitle: chosen.flatMap { i in details.map { (i, $0.subtitles[i].format) } }) }
         }
     }
     /// "English", or "English 2" when there are several.
     private func name(_ subs: [MediaDetails.Subtitle], _ i: Int) -> String {
-        let l = subs[i].language, same = subs[..<i].filter { $0.language == l }.count
+        let l = subs[i].language, same = subs[..<i].filter { $0.language == l && $0.kind == subs[i].kind }.count
         let n = l == "und" ? String(localized: "Unknown language") : Locale.current.localizedString(forLanguageCode: l)?.capitalized(with: .current) ?? l
-        return same == 0 ? n : "\(n) \(same + 1)"
+        let full = switch subs[i].kind { case "forced": String(localized: "\(n), foreign dialogue only"); case "sdh": String(localized: "\(n), with sounds described"); default: n }
+        return same == 0 ? full : "\(full) \(same + 1)"
     }
 }
