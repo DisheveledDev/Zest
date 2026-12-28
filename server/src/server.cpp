@@ -1,6 +1,8 @@
 #include "server.hpp"
 #include <arpa/inet.h>
 #include <fcntl.h>
+#include <ifaddrs.h>
+#include <net/if.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
@@ -271,13 +273,31 @@ void DNSSD_API registered(DNSServiceRef, DNSServiceFlags, DNSServiceErrorType e,
 }  // namespace
 
 // Remote access is not built yet: only home-network addresses may connect.
+bool sameNetwork(const in6_addr& peer, const in6_addr& own, const in6_addr& mask) {
+  for (int i = 0; i < 8; ++i) if (mask.s6_addr[i] != 0xff) return false;  // wider than one home subnet
+  for (int i = 0; i < 16; ++i) if ((peer.s6_addr[i] ^ own.s6_addr[i]) & mask.s6_addr[i]) return false;
+  return true;
+}
+// Home devices usually prefer their public IPv6 address, so those count when they share a subnet with this machine.
+// The list is read each time, because providers change these addresses.
+static bool onOurSubnet(const in6_addr& peer) {
+  ifaddrs* list = nullptr;
+  if (::getifaddrs(&list)) return false;
+  bool found = false;
+  for (auto i = list; i && !found; i = i->ifa_next) {
+    if (!i->ifa_addr || !i->ifa_netmask || i->ifa_addr->sa_family != AF_INET6 || !(i->ifa_flags & IFF_UP) || (i->ifa_flags & IFF_POINTOPOINT)) continue;  // not VPNs
+    found = sameNetwork(peer, reinterpret_cast<sockaddr_in6*>(i->ifa_addr)->sin6_addr, reinterpret_cast<sockaddr_in6*>(i->ifa_netmask)->sin6_addr);
+  }
+  ::freeifaddrs(list);
+  return found;
+}
 bool isLocal(const sockaddr_in6& a) {
   const uint8_t* p = a.sin6_addr.s6_addr;
   if (IN6_IS_ADDR_V4MAPPED(&a.sin6_addr)) {
     p += 12;
     return p[0] == 127 || p[0] == 10 || (p[0] == 172 && (p[1] & 0xf0) == 16) || (p[0] == 192 && p[1] == 168) || (p[0] == 169 && p[1] == 254);
   }
-  return IN6_IS_ADDR_LOOPBACK(&a.sin6_addr) || (p[0] == 0xfe && (p[1] & 0xc0) == 0x80) || (p[0] & 0xfe) == 0xfc;
+  return IN6_IS_ADDR_LOOPBACK(&a.sin6_addr) || (p[0] == 0xfe && (p[1] & 0xc0) == 0x80) || (p[0] & 0xfe) == 0xfc || onOurSubnet(a.sin6_addr);
 }
 int listenOn(uint16_t port, bool loopbackOnly) {
   int fd = ::socket(AF_INET6, SOCK_STREAM, 0), on = 1, off = 0;
@@ -311,7 +331,8 @@ int serve(State& state, Catalog& catalog, uint16_t port, bool loopbackOnly, bool
     sockaddr_in6 peer{}; socklen_t n = sizeof peer;
     int c = ::accept(fd, reinterpret_cast<sockaddr*>(&peer), &n);
     if (c < 0) { if (errno != EINTR) std::this_thread::sleep_for(std::chrono::milliseconds(50)); continue; }
-    if (!isLocal(peer) || s.count >= kMaxConnections) { ::close(c); continue; }
+    if (!isLocal(peer)) { ::close(c); activity().record("outside_refused", Json::object(), true); continue; }
+    if (s.count >= kMaxConnections) { ::close(c); continue; }
     ::setsockopt(c, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
     ++s.count;
     std::thread([&s, c] {

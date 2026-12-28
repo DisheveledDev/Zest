@@ -60,9 +60,8 @@ function setup(hasCode) {
   show(true, hero(t('setupTitle')), form(async () => { await api('setup/check', { setup_code: code.value }); details(code.value, hasCode); }, t('continue'), field(t('setupCode'), code, t('setupCodeHelp'))));
   code.focus();
 }
-function details(setupCode, hasCode) {
-  const password = el('input', { type: 'password', autocomplete: 'new-password', required: true, id: 'password' });
-  const email = el('input', { type: 'email', autocomplete: 'off', required: !hasCode, id: 'email' });
+// Picks a new private code: made at random by the server, or typed in.
+function chooser(setupCode) {
   const own = el('input', { autocomplete: 'off', spellcheck: false, id: 'own' }), shown = el('p', { className: 'code' });
   const style = el('select', { id: 'style' }, ['words', 'number', 'own'].map(v => el('option', { value: v }, t(v))));
   let made = '';
@@ -74,12 +73,17 @@ function details(setupCode, hasCode) {
     if (!mine) { made = (await api('generate', { setup_code: setupCode, style: style.value })).code; shown.textContent = made; }
   }
   style.addEventListener('change', make);
-  const account = hasCode ? [el('p', { className: 'dim' }, t('passwordOnly'))] : [el('h2', {}, t('accountTitle')), el('p', { className: 'dim' }, t('accountHelp')), field(t('email'), email), field(t('codeStyle'), style), made_, own_];
+  return { make, value: () => style.value === 'own' ? own.value : made, fields: [field(t('codeStyle'), style), made_, own_] };
+}
+function details(setupCode, hasCode) {
+  const password = el('input', { type: 'password', autocomplete: 'new-password', required: true, id: 'password' });
+  const email = el('input', { type: 'email', autocomplete: 'off', required: !hasCode, id: 'email' }), code = chooser(setupCode);
+  const account = hasCode ? [el('p', { className: 'dim' }, t('passwordOnly'))] : [el('h2', {}, t('accountTitle')), el('p', { className: 'dim' }, t('accountHelp')), field(t('email'), email), code.fields];
   show(true, hero(t('setupTitle')), form(async () => {
-    await api('setup', { setup_code: setupCode, password: password.value, email: email.value, code: style.value === 'own' ? own.value : made });
+    await api('setup', { setup_code: setupCode, password: password.value, email: email.value, code: code.value() });
     await start();
   }, t('finish'), account, el('h2', {}, t('passwordTitle')), field(t('password'), password, t('passwordHelp')), meter(password, 'password', setupCode)));
-  if (!hasCode) make().catch(() => {});
+  if (!hasCode) code.make().catch(() => {});
 }
 function login() {
   const password = el('input', { type: 'password', autocomplete: 'current-password', required: true, id: 'password' });
@@ -88,8 +92,8 @@ function login() {
 }
 
 let refresh, view = 0;
-// The page is kept in the address, so Back and reload work: #libraries, #profiles, #devices, #activity, #log or #library-3.
-const pages = { profiles, devices, activity, log };
+// The page is kept in the address, so Back and reload work: #libraries, #profiles, #devices, #security, #activity, #log or #library-3.
+const pages = { profiles, devices, security, activity, log };
 async function route() {
   clearTimeout(refresh); const mine = ++view;
   const page = location.hash.slice(1), id = /^library-(\d+)$/.exec(page)?.[1];
@@ -243,6 +247,33 @@ async function devices() {
   }
   await draw();
 }
+async function security() {
+  // Each change opens only when asked for, so a new code is never mistaken for the one in use.
+  function part(title, help, label, build) {
+    const body = el('div'), done = el('p', { className: 'done', role: 'status' }), b = el('button', { onclick: () => toggle(!body.childElementCount) }, label);
+    function toggle(open, text = '') {
+      body.replaceChildren(...(open ? [build(m => { toggle(false, m); b.focus(); })] : []));
+      b.textContent = open ? t('cancel') : label; b.setAttribute('aria-expanded', String(open)); done.textContent = text;
+      if (open) body.querySelector('input').focus();
+    }
+    b.setAttribute('aria-expanded', 'false');
+    return el('section', { className: 'device' }, el('div', { className: 'row' }, el('div', { className: 'grow' }, el('h2', {}, title), el('p', { className: 'dim' }, help)), b), done, body);
+  }
+  const current = id => el('input', { type: 'password', autocomplete: 'current-password', required: true, id });
+  show(false, el('div', { className: 'row title' }, el('h1', {}, t('security'))),
+    part(t('codeStyle'), t('codeHelp'), t('changeCode'), done => {
+      const email = el('input', { type: 'email', autocomplete: 'off', required: true, id: 'email' }), code = chooser(), old = current('code-current');
+      code.make().catch(() => {});
+      return form(async () => { await api('code', { current: old.value, email: email.value, code: code.value() }); done('✓ ' + t('codeChanged', { email: email.value.trim() })); }, t('saveCode'),
+        field(t('email'), email, t('codeEmailHelp')), code.fields, field(t('currentPassword'), old));
+    }),
+    part(t('adminPassword'), t('adminPasswordHelp'), t('changePassword'), done => {
+      const old = current('password-current'), next = el('input', { type: 'password', autocomplete: 'new-password', required: true, id: 'password' });
+      return form(async () => { await api('password', { current: old.value, password: next.value }); done('✓ ' + t('passwordChanged')); }, t('changePassword'),
+        field(t('currentPassword'), old), field(t('newPassword'), next), meter(next, 'password'));
+    }),
+    el('p', { className: 'after' }, el('small', {}, t('forgotten'))));
+}
 // Fetches something regularly and redraws only when it changes, to leave the keyboard focus alone.
 async function live(path, every, n, draw) {
   const mine = view;
@@ -289,7 +320,7 @@ async function start() {
   let s; try { s = await api('state'); } catch (e) { const n = notice(); show(true, hero(''), n); tell(n, e); return; }
   if (s.phase === 'setup') return setup(s.has_code);
   if (s.phase === 'login') return login();
-  top_.append(el('div', { className: 'brand' }, el('img', { src: '/logo.png', alt: '' }), 'Zest'), el('nav', {}, ['libraries', 'profiles', 'devices', 'activity', 'log'].map(p => el('a', { 'data-page': p, href: '#' + p }, t(p)))),
+  top_.append(el('div', { className: 'brand' }, el('img', { src: '/logo.png', alt: '' }), 'Zest'), el('nav', {}, ['libraries', 'profiles', 'devices', 'security', 'activity', 'log'].map(p => el('a', { 'data-page': p, href: '#' + p }, t(p)))),
     el('button', { className: 'quiet', onclick: async () => { try { await api('logout', {}); } catch {} start(); } }, t('signOut')));
   await route();
 }

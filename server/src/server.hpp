@@ -7,6 +7,7 @@
 #include "watch.hpp"
 namespace zest {
 bool isLocal(const sockaddr_in6& peer);
+bool sameNetwork(const in6_addr& peer, const in6_addr& own, const in6_addr& mask);  // on the same IPv6 subnet, which has to be /64 or smaller
 int listenOn(uint16_t port, bool loopbackOnly);
 void serveAdmin(State& state, Catalog& catalog, Scanner& scanner, uint16_t port, bool loopbackOnly, bool lookups);  // web admin
 // Looks up films and TV in the central cache, for libraries that have opted in.

@@ -62,7 +62,8 @@ summary { padding: .6rem 0; cursor: pointer; } ul { list-style: none; margin: 0;
 .title > .dim { margin-top: .5rem; } .log li { grid-template-columns: 12rem 1fr; gap: 1rem; padding: .75rem 0; border-top: 1px solid var(--line); } .log li > small { line-height: 1.7; }
 @media (max-width: 600px) {
   header, main { padding-inline: 1.25rem; } h1 { font-size: 1.9rem; }
-  .brand { margin-right: auto; } header .quiet { order: 1; } nav { order: 2; width: 100%; gap: 1.1rem; }
+  .brand { margin-right: auto; } header .quiet { order: 1; } nav { order: 2; width: 100%; flex-wrap: wrap; gap: 0 1.1rem; }
   .library { grid-template-columns: 1fr; } .title .grow { flex-basis: 100%; } .pending { padding: 1.5rem; }
   .grid { grid-template-columns: repeat(2, 1fr); } .series { grid-template-columns: 4.5rem 1fr; gap: 1rem; } .log li { grid-template-columns: 1fr; gap: 0; }
 }
+.done:empty { display: none; } #main section .card { margin-top: 1rem; }

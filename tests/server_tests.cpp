@@ -5,6 +5,8 @@
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <arpa/inet.h>
+#include <ifaddrs.h>
 #include <csignal>
 #include <fstream>
 #include <functional>
@@ -27,6 +29,14 @@ static void tv(const char* file, const char* show, int s, int e, const char* tit
   if (p.show != show || p.season != s || p.episode != e || p.title != title) { ++failures; std::cerr << file << " -> '" << p.show << "' " << p.season << "x" << p.episode << " '" << p.title << "'\n"; }
 }
 int main() {
+  // Which addresses count as the home network
+  auto six = [](const char* t) { in6_addr a{}; ::inet_pton(AF_INET6, t, &a); return a; };
+  auto near = [&](const char* peer, const char* own, const char* mask) { return sameNetwork(six(peer), six(own), six(mask)); };
+  const char *own = "2001:db8:1:2::5", *m64 = "ffff:ffff:ffff:ffff::";
+  CHECK(near("2001:db8:1:2:aaaa::9", own, m64) && !near("2001:db8:1:3::5", own, m64) && !near("2001:db9:1:2::5", own, m64));
+  CHECK(!near("2001:db8:1:2::6", own, "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff") && !near("2001:db8:1:2::6", own, "ffff:ffff:ffff::") && !near("2001:db8:1:2::6", own, "::"));
+  auto local = [&](const char* t) { sockaddr_in6 a{}; a.sin6_family = AF_INET6; a.sin6_addr = six(t); return isLocal(a); };
+  CHECK(local("::1") && local("fe80::1") && local("fd00::1") && local("::ffff:192.168.0.9") && local("::ffff:10.1.2.3") && !local("::ffff:8.8.8.8") && !local("::ffff:172.32.0.1") && !local("2001:4860:4860::8888") && !local("2001:db8::1"));
   film("The Matrix (1999).mp4", "The Matrix", 1999);
   film("The.Matrix.1999.1080p.BluRay.x264.mkv", "The Matrix", 1999);
   film("2001 A Space Odyssey (1968).mp4", "2001 A Space Odyssey", 1968);

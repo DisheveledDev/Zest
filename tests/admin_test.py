@@ -99,6 +99,17 @@ try:
             k.sendall(junk)
             try: ok(not k.recv(100).startswith(b"HTTP/1.1 200"), "junk refused")
             except OSError: pass
+    # changing the private code and the password
+    old = json.loads((data / "server.json").read_text()); pw = "purple kettle orbit"; new = call("POST", "/api/generate", {"style": "words"}, C)[1]["code"]; change = {"current": pw, "email": "New@example.com", "code": new}
+    ok(call("POST", "/api/generate", {"style": "words"})[0] == 409 and call("POST", "/api/code", change)[0] == 401 and call("POST", "/api/password", {"current": pw, "password": "x"})[0] == 401, "only when signed in")
+    ok(call("POST", "/api/code", {**change, "current": "nope"}, C)[1]["error"] == "wrong_password" and call("POST", "/api/password", {"current": "nope", "password": "copper lantern voyage 58"}, C)[1]["error"] == "wrong_password", "the current password is needed")
+    ok(call("POST", "/api/code", {"email": "a@b.c", "code": new}, C)[0] == 400 and call("POST", "/api/code", {**change, "code": "letmein1234"}, C)[1]["error"] == "weak_code" and call("POST", "/api/code", {**change, "email": "x"}, C)[1]["error"] == "bad_email", "bad changes")
+    ok(call("POST", "/api/password", {"current": pw, "password": "password1"}, C)[1]["error"] == "weak_password" and json.loads((data / "server.json").read_text()) == old, "nothing changed yet")
+    ok(call("POST", "/api/strength", {"kind": "code", "text": new}, C)[1]["ok"] and call("POST", "/api/code", change, C)[0] == 200, "new private code"); now = json.loads((data / "server.json").read_text())
+    ok(all(old[x] != now[x] for x in ("pairing_key", "lookup_id", "record_key")) and all(old[x] == now[x] for x in ("ed_seed", "mldsa_seed", "access_key")), "paired devices keep working")
+    other = call("POST", "/api/login", {"password": pw})[2].getheader("Set-Cookie").split(";")[0]; s, _, r = call("POST", "/api/password", {"current": pw, "password": "copper lantern voyage 58"}, C); ok(s == 200, "new password"); C = r.getheader("Set-Cookie").split(";")[0]
+    ok(call("GET", "/api/libraries", cookie=C)[0] == 200 and call("GET", "/api/libraries", cookie=other)[0] == 401, "other browsers are signed out"); ok({"code_changed", "password_changed"} <= {x["kind"] for x in events()}, "logged")
+    everything = b"".join(f.read_bytes() for f in data.iterdir()) + log().encode() + json.dumps(events()).encode(); ok(not any(x.encode() in everything for x in ("ew@example.com", new, "copper lantern")), "still no secrets on disk or in the log")
     # sessions
     ok(call("POST", "/api/libraries/remove", {"id": lib["id"]}, C)[0] == 200 and len(list(media.iterdir())) == 2, "remove leaves files alone")
     r = subprocess.run([zestd, "--data-dir", str(data), "set-password"], input="velvet harpoon cinnamon\n", text=True, capture_output=True); ok(r.returncode == 0, "reset password")

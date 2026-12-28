@@ -56,11 +56,30 @@ class Admin {
     }
     auto p = r.method + " " + r.path;
     if (p == "POST /api/login") return login(r, in);
+    if ((p == "POST /api/generate" || p == "POST /api/strength") && !session(r).empty()) { std::lock_guard one(slow_); return draft(in, p); }
     if (p == "POST /api/setup" || p == "POST /api/setup/check" || p == "POST /api/generate" || p == "POST /api/strength") return setup(r, in, p);
 
     auto token = session(r);
     if (token.empty()) throw Refuse{401, "login"};
     if (p == "POST /api/logout") { std::lock_guard l(m_); sessions_.erase(token); auto o = json(Json::object()); o.cookie = "zest=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict"; return o; }
+    if (p == "POST /api/code") {
+      std::lock_guard one(slow_);
+      confirm(r, in);
+      auto k = account(in);
+      state_.setAccount(k);
+      offered_.clear();
+      activity().record("code_changed", from(r));
+      return json(Json::object());
+    }
+    if (p == "POST /api/password") {
+      std::lock_guard one(slow_);
+      confirm(r, in);
+      std::string password = in.at("password");
+      if (password.size() > 1024 || estimate(password).bits < kMinPasswordBits) throw Refuse{400, "weak_password"};
+      state_.setPassword(password);  // signs out every other browser
+      activity().record("password_changed", from(r));
+      return signedIn();
+    }
     if (p == "GET /api/libraries") return json({{"libraries", catalog_.libraries()}, {"scanning", catalog_.scanning()}, {"lookups", lookups_}});
     if (p == "POST /api/libraries") {
       try { catalog_.addLibrary(in.at("name"), in.at("type"), in.at("folders").get<std::vector<std::string>>()); }
@@ -247,6 +266,21 @@ class Admin {
     std::erase_if(code, [](char c) { return c == ' ' || c == '-'; });
     if (setupCode_.empty() || !equal(bytes(code), bytes(setupCode_))) { attempts_.failed(r.peer); throw Refuse{403, "wrong_setup_code"}; }
     if (p == "POST /api/setup/check") return json(Json::object());
+    if (p != "POST /api/setup") return draft(in, p);
+    std::string password = in.at("password");
+    if (password.size() > 1024 || estimate(password).bits < kMinPasswordBits) throw Refuse{400, "weak_password"};
+    if (!state_.exists()) {
+      auto k = account(in);
+      auto me = Identity::generate();
+      state_.setPassword(password);  // first: the server starts as soon as the rest exists
+      state_.create({me.ed.seedBytes(), me.mldsa.seedBytes(), randomBytes(32), k.lookup, k.record, k.pairing, ""});
+    } else state_.setPassword(password);
+    setupCode_.clear(); offered_.clear();
+    activity().record("setup_done");
+    return signedIn();
+  }
+  // Making or rating a new code or password, before anything is saved.
+  Response draft(const Json& in, const std::string& p) {
     if (p == "POST /api/generate") {
       std::string style = in.at("style");
       if (style != "words" && style != "number") throw Refuse{400, "bad_request"};
@@ -260,21 +294,20 @@ class Admin {
       if (!offered_.empty() && normaliseCode(text) == normaliseCode(offered_)) return json(describe({64.6, {}}, kMinCodeBits));  // made at random by us
       return json(describe(estimate(normaliseCode(text)), kMinCodeBits));
     }
-    std::string password = in.at("password");
-    if (password.size() > 1024 || estimate(password).bits < kMinPasswordBits) throw Refuse{400, "weak_password"};
-    if (!state_.exists()) {
-      std::string email = in.at("email"), secret = in.at("code");
-      if (normaliseEmail(email).find('@') == std::string::npos || email.size() > 320) throw Refuse{400, "bad_email"};
-      bool ours = !offered_.empty() && normaliseCode(secret) == normaliseCode(offered_);
-      if (secret.size() > 1024 || (!ours && estimate(normaliseCode(secret)).bits < kMinCodeBits)) throw Refuse{400, "weak_code"};
-      auto k = deriveAccount(email, secret);
-      auto me = Identity::generate();
-      state_.setPassword(password);  // first: the server starts as soon as the rest exists
-      state_.create({me.ed.seedBytes(), me.mldsa.seedBytes(), randomBytes(32), k.lookup, k.record, k.pairing, ""});
-    } else state_.setPassword(password);
-    setupCode_.clear(); offered_.clear();
-    activity().record("setup_done");
-    return signedIn();
+    throw Refuse{404, "not_found"};
+  }
+  AccountKeys account(const Json& in) {
+    std::string email = in.at("email"), secret = in.at("code");
+    if (normaliseEmail(email).find('@') == std::string::npos || email.size() > 320) throw Refuse{400, "bad_email"};
+    bool ours = !offered_.empty() && normaliseCode(secret) == normaliseCode(offered_);
+    if (secret.size() > 1024 || (!ours && estimate(normaliseCode(secret)).bits < kMinCodeBits)) throw Refuse{400, "weak_code"};
+    return deriveAccount(email, secret);
+  }
+  // Being signed in is not enough to change how people get in.
+  void confirm(const Request& r, const Json& in) {
+    if (!attempts_.allowed(r.peer)) { activity().record("signin_limited", from(r), true); throw Refuse{429, "too_many"}; }
+    std::string current = in.at("current");
+    if (current.size() > 1024 || !state_.checkPassword(current)) { attempts_.failed(r.peer); activity().record("signin_failed", from(r), true); throw Refuse{403, "wrong_password"}; }
   }
 };
 
