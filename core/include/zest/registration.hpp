@@ -9,4 +9,21 @@ Json openRecord(const Bytes& recordKey, const Bytes& record);
 Identity registrationIdentity(const Bytes& serverEdSeed);
 Bytes registrationMessage(const Bytes& lookup, uint64_t time, const Bytes& record);
 Json makeRegistration(const Identity& id, const Bytes& lookup, uint64_t time, const Bytes& record);
+
+// Encryption of each message to the central service, inside HTTPS. Web servers in between see neither
+// the contents nor the kind of request, and it is post-quantum even where their HTTPS is not.
+class CentralKey {  // the service's side
+ public:
+  CentralKey();
+  Json publicPart() const;
+  const std::string& id() const { return id_; }
+  std::pair<Json, Bytes> open(const Json& envelope) const;  // {request, reply key}
+ private:
+  std::string id_;
+  Key x_, kem_;
+};
+struct SealedRequest { Json envelope; Bytes replyKey; };
+SealedRequest sealRequest(const Json& publicPart, const Json& request);
+Json sealReply(const Bytes& replyKey, const Json& reply);
+Json openReply(const Bytes& replyKey, const Json& envelope);
 }  // namespace zest

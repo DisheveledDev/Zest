@@ -8,8 +8,14 @@ static int failures = 0, checks = 0;
 #define CHECK(x) do { ++checks; if (!(x)) { ++failures; std::cerr << "FAIL line " << __LINE__ << ": " #x "\n"; } } while (0)
 int main(int argc, char** argv) try {
   if (argc < 2) return 2;
-  Fetch f{argc > 2 ? argv[2] : "", "", true};
-  auto post = [&](const char* path, const Json& j) { auto r = fetch("POST", argv[1] + std::string(path), j.dump(), f); return std::pair{r.status, Json::parse(r.body)}; };
+  Fetch f{argc > 2 ? argv[2] : "", ""};
+  CentralClient central(argv[1], f);
+  if (argc == 5) {  // URL CA WHAT BODY: one call, for the Python test
+    auto [status, body] = central.call(argv[3], Json::parse(argv[4]));
+    std::cout << status << "\n" << body.dump() << "\n";
+    return 0;
+  }
+  auto post = [&](const std::string& path, const Json& j) { return central.call(path.substr(4), j); };
   auto lookup = randomBytes(32), key = randomBytes(32), seed = randomBytes(32);  // random, so safe against the live service
   auto id = registrationIdentity(seed), other = registrationIdentity(randomBytes(32));
   auto now = uint64_t(time(nullptr));
@@ -33,6 +39,23 @@ int main(int argc, char** argv) try {
   CHECK(post("/v1/register", Json::object()).first == 400 && post("/v1/locate", {{"lookup_id", "short"}}).first == 400);
   CHECK(post("/v1/metadata", {{"type", "film"}, {"title", "a"}, {"lookup_id", b64(lookup)}}).first == 400);      // the two jobs never mix
   CHECK(!post("/v1/address", Json::object()).second.at("address").get<std::string>().empty());
+  // The encryption itself
+  auto raw = [&](const Json& j) { return fetch("POST", argv[1] + std::string("/v1/message"), j.dump(), f).status; };
+  auto pub = Json::parse(fetch("GET", argv[1] + std::string("/v1/key"), "", f).body);
+  auto q = sealRequest(pub, {{"do", "address"}, {"body", Json::object()}});
+  CHECK(raw(q.envelope) == 200);
+  for (auto k : {"x", "ct", "payload"}) { auto t = q.envelope; auto s = t[k].get<std::string>(); s[5] = s[5] == 'A' ? 'B' : 'A'; t[k] = s; CHECK(raw(t) == 400); }
+  { auto t = q.envelope; t["key"] = "0000000000000000"; CHECK(raw(t) == 409); }
+  CHECK(raw(Json::object()) == 400 && raw({{"v", 1}, {"key", pub["key"]}}) == 400);
+  CHECK(sealRequest(pub, {{"a", 1}}).envelope.dump().size() == sealRequest(pub, {{"a", std::string(500, 'x')}}).envelope.dump().size());  // size hides the kind
+  {
+    CentralKey k;
+    auto r1 = sealRequest(k.publicPart(), {{"a", 1}}), r2 = sealRequest(k.publicPart(), {{"a", 1}});
+    auto [body, reply] = k.open(r1.envelope);
+    CHECK(body["a"] == 1 && openReply(r1.replyKey, sealReply(reply, {{"b", 2}}))["b"] == 2 && r1.envelope["payload"] != r2.envelope["payload"]);
+    try { openReply(r2.replyKey, sealReply(reply, {{"b", 2}})); CHECK(false); } catch (const Error&) { ++checks; }
+    try { CentralKey().open(r1.envelope); CHECK(false); } catch (const Error&) { ++checks; }
+  }
   std::cout << "registration: " << checks - failures << "/" << checks << " checks passed\n";
   return failures != 0;
 } catch (const std::exception& e) { std::cerr << e.what() << "\n"; return 1; }

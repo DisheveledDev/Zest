@@ -4,12 +4,10 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-# Certificates stay readable by root only; systemd hands the service a private copy.
-LoadCredential=cert.pem:/etc/letsencrypt/live/registration.zestdeck.com/fullchain.pem
-LoadCredential=key.pem:/etc/letsencrypt/live/registration.zestdeck.com/privkey.pem
 # Holds OMDB_API_KEY=... and is readable by root only. Metadata lookups are off without it.
 EnvironmentFile=-/etc/zest-registration.env
-ExecStart=/opt/zest-registration/zest-registration --port 42430 --data ${STATE_DIRECTORY}/central.db --cert %d/cert.pem --key %d/key.pem
+# Listens on this machine only. nginx handles HTTPS and passes requests on.
+ExecStart=/opt/zest-registration/zest-registration --port 42430 --data ${STATE_DIRECTORY}/central.db
 Restart=on-failure
 RestartSec=5
 DynamicUser=yes

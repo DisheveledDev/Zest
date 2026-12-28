@@ -74,14 +74,21 @@ Methods: `library.list`; `media.read {item, offset, length}` (up to 1 MiB, answe
 
 # Registration service
 
-HTTPS POST with JSON bodies. TLS 1.3 with X25519MLKEM768 is required; other key exchanges are refused. Binary values are base64.
+Ordinary HTTPS, with every message also encrypted to the service. Binary values are base64.
 
-| Path | Request | Reply |
+- `GET /v1/key` returns `{v: 1, alg, key, x, ek}`: a key ID, an X25519 key and an ML-KEM-768 key. Clients keep it until refused. Keys are replaced daily, and the previous one works for another hour.
+- `POST /v1/message` takes `{v: 1, alg, key, x, ct, payload}`: the key ID, the client's one-time X25519 key, the ML-KEM ciphertext and the encrypted request. The reply is `{v: 1, payload}`. 409 means the key has been replaced: fetch it again.
+- `th = SHA-256(LP("zest/1 central") || LP(alg) || LP(key) || LP(service x) || LP(ek) || LP(client x) || LP(ct))`
+- `prk = HKDF-Extract("zest/1 central", ML-KEM secret || X25519 secret)`; keys are HKDF-Expand with `"zest/1 central request" || th` and `"zest/1 central reply" || th`.
+- Payloads are AES-256-GCM with a zero nonce (each key is used once) and the label as AAD. JSON is padded with spaces to a power of two, at least 1,024 bytes.
+- Request: `{do, body}`. Reply: `{status, body}`, so errors are encrypted too.
+
+| `do` | Request | Reply |
 |---|---|---|
-| `/v1/register` | `lookup_id, time, record, ed, mldsa, sig_ed, sig_mldsa` | `{}`, or 409 if the ID belongs to another key or `time` is not newer |
-| `/v1/locate` | `lookup_id` | `record`. An unknown ID gets a consistent fake that looks the same |
-| `/v1/address` | nothing | `address`: the caller's public IP |
-| `/v1/metadata` | `type` (`film`, `series`, `season`, `id`) with `title`, `year`, `season` or `imdb` | `found`, `data` |
+| `register` | `lookup_id, time, record, ed, mldsa, sig_ed, sig_mldsa` | `{}`, or 409 if the ID belongs to another key or `time` is not newer |
+| `locate` | `lookup_id` | `record`. An unknown ID gets a consistent fake that looks the same |
+| `address` | nothing | `address`: the caller's public IP |
+| `metadata` | `type` (`film`, `series`, `season`, `id`) with `title`, `year`, `season` or `imdb` | `found`, `data` |
 
 - Signing keys: `prk = HKDF-Extract("zest/1 registration", server Ed25519 seed)`, then HKDF-Expand with `zest/1 ed25519` and `zest/1 mldsa65`.
 - Both keys sign `LP("zest/1 register") || LP(lookup_id) || LP(u64 time) || LP(record)`.

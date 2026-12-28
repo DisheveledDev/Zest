@@ -1,4 +1,5 @@
 #include "http.hpp"
+#include "zest/registration.hpp"
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <openssl/err.h>
@@ -26,12 +27,17 @@ static void timeouts(int fd, int seconds) {
   ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &t, sizeof t);
 }
 
-static Request receive(SSL* ssl) {
+struct Io {  // HTTPS, or plain HTTP when a proxy on this machine handles HTTPS
+  SSL* ssl; int fd;
+  int read(char* b, size_t n) const { return ssl ? SSL_read(ssl, b, int(n)) : int(::recv(fd, b, n, 0)); }
+  int write(const char* b, size_t n) const { return ssl ? SSL_write(ssl, b, int(n)) : int(::send(fd, b, n, 0)); }
+};
+static Request receive(const Io& io) {
   std::string in;
   auto by = Clock::now() + std::chrono::seconds(20);
   auto more = [&] {
     char b[8192];
-    int n = SSL_read(ssl, b, sizeof b);
+    int n = io.read(b, sizeof b);
     if (n <= 0 || Clock::now() > by) throw Error("closed");
     in.append(b, size_t(n));
   };
@@ -64,7 +70,7 @@ static Request receive(SSL* ssl) {
   }
   return r;
 }
-static void reply(SSL* ssl, const Response& r) {
+static void reply(const Io& io, const Response& r) {
   std::ostringstream o;
   o << "HTTP/1.1 " << r.status << (r.status == 200 ? " OK" : " Error") << "\r\nContent-Type: " << r.type << "\r\nContent-Length: " << r.body.size()
     << "\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCross-Origin-Resource-Policy: same-origin"
@@ -72,8 +78,8 @@ static void reply(SSL* ssl, const Response& r) {
   if (!r.cookie.empty()) o << "Set-Cookie: " << r.cookie << "\r\n";
   o << "\r\n" << r.body;
   auto s = o.str();
-  for (size_t i = 0; i < s.size();) { int n = SSL_write(ssl, s.data() + i, int(std::min<size_t>(s.size() - i, 1 << 20))); if (n <= 0) return; i += size_t(n); }
-  SSL_shutdown(ssl);
+  for (size_t i = 0; i < s.size();) { int n = io.write(s.data() + i, std::min<size_t>(s.size() - i, 1 << 20)); if (n <= 0) return; i += size_t(n); }
+  if (io.ssl) SSL_shutdown(io.ssl);
 }
 
 void serveHttps(int fd, SSL_CTX* ctx, bool homeNetworkOnly, std::function<Response(const Request&)> handle) {
@@ -86,16 +92,19 @@ void serveHttps(int fd, SSL_CTX* ctx, bool homeNetworkOnly, std::function<Respon
     timeouts(c, 10);
     ++*count;
     std::thread([=] {
-      SslPtr ssl(SSL_new(ctx), SSL_free);
-      SSL_set_fd(ssl.get(), c);
-      auto refuse = [&](int status, const std::string& code) { reply(ssl.get(), {status, "application/json", Json{{"error", code}}.dump(), ""}); };
-      if (SSL_accept(ssl.get()) == 1) {
+      SslPtr ssl(ctx ? SSL_new(ctx) : nullptr, SSL_free);
+      if (ssl) SSL_set_fd(ssl.get(), c);
+      Io io{ssl.get(), c};
+      auto refuse = [&](int status, const std::string& code) { reply(io, {status, "application/json", Json{{"error", code}}.dump(), ""}); };
+      if (!ctx || (ssl && SSL_accept(ssl.get()) == 1)) {
         try {
-          auto r = receive(ssl.get());
+          auto r = receive(io);
           char ip[INET6_ADDRSTRLEN] = "";
           ::inet_ntop(AF_INET6, &peer.sin6_addr, ip, sizeof ip);
           r.peer = ip;
-          reply(ssl.get(), handle(r));
+          // Only a proxy on this machine can reach plain HTTP, and it always sets this header itself.
+          if (!ctx) if (auto h = r.headers.find("x-real-ip"); h != r.headers.end()) r.peer = h->second.substr(0, 64);
+          reply(io, handle(r));
         } catch (const Refuse& e) { refuse(e.status, e.code); }
         catch (const Json::exception&) { refuse(400, "bad_request"); }
         catch (const std::exception&) { refuse(500, "server"); }
@@ -159,10 +168,9 @@ Fetched fetch(const std::string& method, const std::string& url, const std::stri
     if (r.size() < 12 || r.substr(8, 4) != " 200") throw Error("proxy refused");
   }
   std::unique_ptr<SSL_CTX, decltype(&SSL_CTX_free)> ctx(SSL_CTX_new(TLS_client_method()), SSL_CTX_free);
-  SSL_CTX_set_min_proto_version(ctx.get(), o.postQuantum ? TLS1_3_VERSION : TLS1_2_VERSION);
+  SSL_CTX_set_min_proto_version(ctx.get(), TLS1_2_VERSION);
   SSL_CTX_set_verify(ctx.get(), SSL_VERIFY_PEER, nullptr);
   if (o.ca.empty() ? SSL_CTX_set_default_verify_paths(ctx.get()) != 1 : SSL_CTX_load_verify_locations(ctx.get(), o.ca.c_str(), nullptr) != 1) throw Error("cannot load trusted certificates");
-  if (o.postQuantum && SSL_CTX_set1_groups_list(ctx.get(), "X25519MLKEM768") != 1) throw Error("post-quantum key exchange unavailable");
   SslPtr ssl(SSL_new(ctx.get()), SSL_free);
   in_addr v4;
   if (::inet_pton(AF_INET, host.c_str(), &v4) == 1) X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl.get()), host.c_str());
@@ -207,5 +215,22 @@ Fetched fetch(const std::string& method, const std::string& url, const std::stri
   } else throw Error("bad reply");
   SSL_shutdown(ssl.get());
   return r;
+}
+
+std::pair<int, Json> CentralClient::call(const std::string& what, const Json& body) {
+  for (int attempt = 0;; ++attempt) {
+    if (key_.is_null()) {
+      auto r = fetch("GET", url_ + "/v1/key", "", options_);
+      key_ = r.status == 200 ? Json::parse(r.body, nullptr, false) : Json();
+      if (!key_.is_object()) { key_ = Json(); throw Error("service unavailable"); }
+    }
+    auto q = sealRequest(key_, {{"do", what}, {"body", body}});
+    auto r = fetch("POST", url_ + "/v1/message", q.envelope.dump(), options_);
+    if (r.status == 409 && !attempt) { key_ = Json(); continue; }  // the service has a new key
+    if (r.status != 200) throw Error("service unavailable");
+    auto e = Json::parse(r.body, nullptr, false);
+    auto a = openReply(q.replyKey, e);
+    return {a.at("status").get<int>(), a.at("body")};
+  }
 }
 }  // namespace zest

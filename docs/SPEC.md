@@ -147,7 +147,7 @@ Media is sent as encrypted binary chunks under the same session, avoiding the ro
 
 ## 7. Registration service
 
-One central service, `zest-registration`, holds server addresses and the film and TV cache **[decided]**. It runs at `registration.zestdeck.com`, port 42430, on a machine shared with other ZestDeck projects **[decided]**. Zest stays free **[decided]**.
+One central service, `zest-registration`, holds server addresses and the film and TV cache **[decided]**. It runs at `https://registration.zestdeck.com` behind nginx, which picks it out by host name **[decided]**, on a machine shared with other ZestDeck projects **[decided]**. Zest stays free **[decided]**.
 
 The two jobs share a program and database but no data: they use separate tables with nothing linking them, a metadata request that carries an ID is refused, and home servers use a separate connection for each request.
 
@@ -169,7 +169,7 @@ How it works:
 
 - A request holds only type, title, year, season or IMDb ID. The cache refuses anything else, so a later mistake cannot send it private data.
 - Titles travel in the encrypted body, never the address. The cache logs nothing about requests, and holds IP addresses only in memory for rate limiting.
-- Connections require TLS 1.3 with the hybrid X25519 + ML-KEM-768 key exchange.
+- Every request and reply is encrypted to the service itself with X25519 + ML-KEM-768, inside ordinary HTTPS. The web server in front sees only that an IP address sent a message, not its contents or kind. The service's keys are held in memory and replaced daily.
 - Each server uses a new connection per title, in random order with pauses, so a library is not one recognisable list.
 - TV uses one request per series and one per season, not one per episode. Season results have episode titles and ratings but no summaries.
 - Details saved beside the media file win over online ones. A wrong film can be fixed by entering its IMDb ID.
@@ -199,7 +199,7 @@ Licence, read 2026-12-28: OMDb's home page licenses its content under CC BY-NC 4
 | Metadata cache operator (the project) | Server IP and each title looked up, while handling the request, if enabled | Email, code, account, file names, who is watching, profiles |
 | OMDb | Titles the cache has not already stored, and the cache's own IP | Which server or household asked |
 
-The same service handles addresses and metadata. Not linking or logging them is a promise, not a technical guarantee: an operator who recorded IP addresses could link a household's registration to the titles it looks up. Hosting your own, or using an outbound proxy, avoids relying on it.
+The same service handles addresses and metadata. Not linking or logging them is a promise, not a technical guarantee: an operator who recorded IP addresses could link a household's registration to the titles it looks up. Hosting your own, or using an outbound proxy, avoids relying on it. The message encryption protects against recording traffic now and decrypting it later. The service's key is vouched for only by its HTTPS certificate, so it does not protect against someone who controls the web server and actively swaps the key.
 
 The directory cannot *read* the encrypted record, but it necessarily sees the IP of whatever connects to it. The no-logs rule is a promise, not a technical guarantee. Self-hosting or an outbound proxy avoids relying on it.
 

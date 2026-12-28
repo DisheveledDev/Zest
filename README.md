@@ -27,7 +27,9 @@ Everything also works from the command line: run `./build/zestd` for the list. `
 
     OMDB_API_KEY=yourkey ./build/zest-registration --data central.db --cert cert.pem --key key.pem
 
-Point a server at it with `zestd run --metadata-url https://your-host:42430`, then switch on online details for a library in the web admin.
+Leave out the certificate to run it behind a web server on the same machine, as in `deploy/zest-registration.nginx`.
+
+Point a server at it with `zestd run --metadata-url https://registration.zestdeck.com`, or your own service's address, then switch on online details for a library in the web admin.
 OMDb data is licensed CC BY-NC 4.0: credit OMDb, and do not use it commercially. `deploy/` holds the setup used for registration.zestdeck.com.
 
 ## iOS app

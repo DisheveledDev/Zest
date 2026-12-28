@@ -9,6 +9,7 @@
 #include <csignal>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <mutex>
 #include <sstream>
 #include "http.hpp"
@@ -108,14 +109,32 @@ class Central {
  public:
   Central(Store& s, Settings o) : store_(s), o_(std::move(o)) {}
   Response handle(const Request& r) {
-    if (r.method != "POST" || !r.query.empty() || (r.path != "/v1/metadata" && r.path != "/v1/register" && r.path != "/v1/locate" && r.path != "/v1/address")) throw Refuse{404, "not_found"};
     if (!minute_.allow(r.peer, o_.perMinute, std::chrono::seconds(60))) throw Refuse{429, "too_many"};
-    auto in = Json::parse(r.body, nullptr, false);
+    if (r.method == "GET" && r.path == "/v1/key" && r.query.empty()) return jsonResponse(keys().first->publicPart());
+    if (r.method != "POST" || r.path != "/v1/message" || !r.query.empty()) throw Refuse{404, "not_found"};
+    auto e = Json::parse(r.body, nullptr, false);
+    if (!e.is_object() || !e.value("key", Json()).is_string()) throw Refuse{400, "bad_request"};
+    auto [now, before] = keys();
+    auto key = e["key"] == now->id() ? now : before && e["key"] == before->id() ? before : nullptr;
+    if (!key) throw Refuse{409, "key"};
+    std::pair<Json, Bytes> q;
+    try { q = key->open(e); } catch (const Error&) { throw Refuse{400, "bad_request"}; }
+    // From here on every answer, including errors, goes back encrypted.
+    Json out;
+    try { out = {{"status", 200}, {"body", answer(q.first.at("do").get<std::string>(), q.first.at("body"), r.peer)}}; }
+    catch (const Refuse& x) { out = {{"status", x.status}, {"body", {{"error", x.code}}}}; }
+    catch (const Json::exception&) { out = {{"status", 400}, {"body", {{"error", "bad_request"}}}}; }
+    catch (const std::exception&) { out = {{"status", 500}, {"body", {{"error", "server"}}}}; }
+    return jsonResponse(sealReply(q.second, out));
+  }
+ private:
+  Json answer(const std::string& what, const Json& in, const std::string& peer) {
     if (!in.is_object()) throw Refuse{400, "bad_request"};
-    if (r.path == "/v1/register") return registerAddress(in);
-    if (r.path == "/v1/locate") return jsonResponse({{"record", store_.locate(b64(blob(in, "lookup_id", 32)))}});
+    if (what == "register") return registerAddress(in);
+    if (what == "locate") return {{"record", store_.locate(b64(blob(in, "lookup_id", 32)))}};
     // A server behind a router cannot see its own public address.
-    if (r.path == "/v1/address") return jsonResponse({{"address", r.peer.starts_with("::ffff:") ? r.peer.substr(7) : r.peer}});
+    if (what == "address") return {{"address", peer.starts_with("::ffff:") ? peer.substr(7) : peer}};
+    if (what != "metadata") throw Refuse{404, "not_found"};
     auto q = parse(in);
     auto hit = store_.get(q.key);
     auto fresh = [](const Store::Entry& e) { return e.age < (e.data.empty() ? kRetryMissing : kRefresh); };
@@ -124,18 +143,27 @@ class Central {
       hit = store_.get(q.key);
       if (!hit || !fresh(*hit)) {
         // Old details are better than none if the key has run out or OMDb is down.
-        try { store_.put(q.key, ask(q, r.peer)); hit = store_.get(q.key); }
+        try { store_.put(q.key, ask(q, peer)); hit = store_.get(q.key); }
         catch (const Refuse&) { if (!hit || hit->data.empty()) throw; }
         catch (const std::exception&) { if (!hit || hit->data.empty()) throw Refuse{503, "busy"}; }
       }
     }
-    if (hit->data.empty()) return jsonResponse({{"found", false}});
-    return jsonResponse({{"found", true}, {"data", Json::parse(hit->data)}});
+    if (hit->data.empty()) return {{"found", false}};
+    return {{"found", true}, {"data", Json::parse(hit->data)}};
   }
- private:
   Store& store_;
   Settings o_;
-  std::mutex upstream_;
+  std::mutex upstream_, keyLock_;
+  std::shared_ptr<CentralKey> now_, before_;
+  Clock::time_point made_;
+  // Held in memory only and replaced daily, so messages recorded today cannot be opened with a key stolen later.
+  std::pair<std::shared_ptr<CentralKey>, std::shared_ptr<CentralKey>> keys() {
+    std::lock_guard l(keyLock_);
+    auto age = Clock::now() - made_;
+    if (!now_ || age > std::chrono::hours(24)) { before_ = now_; now_ = std::make_shared<CentralKey>(); made_ = Clock::now(); }
+    else if (age > std::chrono::hours(1)) before_ = nullptr;
+    return {now_, before_};
+  }
   Limiter minute_, day_;
   struct Query { std::string key, type, params; int64_t year = 0, season = 0; };
 
@@ -145,7 +173,7 @@ class Central {
     if (b.size() != size) throw Refuse{400, "bad_request"};
     return b;
   }
-  Response registerAddress(const Json& in) {
+  Json registerAddress(const Json& in) {
     auto lookup = blob(in, "lookup_id", 32), record = blob(in, "record", kRecordSize), ed = blob(in, "ed", 32), mldsa = blob(in, "mldsa", 1952);
     auto time = in.at("time").get<int64_t>();
     if (time < 0 || time > ::time(nullptr) + 3600) throw Refuse{400, "clock"};  // a far-future time would lock the owner out
@@ -154,7 +182,7 @@ class Central {
     try { good = Key::fromPublic("ED25519", ed).verify(m, blob(in, "sig_ed", 64)) && Key::fromPublic("ML-DSA-65", mldsa).verify(m, blob(in, "sig_mldsa", 3309)); } catch (const Error&) {}
     if (!good) throw Refuse{403, "signature"};
     if (!store_.registerAddress(b64(lookup), b64(fingerprint(ed, mldsa)), time, b64(record))) throw Refuse{409, "refused"};
-    return jsonResponse(Json::object());
+    return Json::object();
   }
   static Query parse(const Json& in) {
     Query q;
@@ -185,7 +213,7 @@ class Central {
   std::string ask(const Query& q, const std::string& peer) {
     if (o_.key.empty()) throw Refuse{503, "no_key"};
     if (!day_.allow(peer, o_.newPerDay, std::chrono::hours(24)) || !store_.spend(o_.daily)) throw Refuse{503, "busy"};
-    auto r = fetch("GET", o_.upstream + "?apikey=" + o_.key + "&plot=short&r=json&" + q.params, "", {o_.ca, "", false});
+    auto r = fetch("GET", o_.upstream + "?apikey=" + o_.key + "&plot=short&r=json&" + q.params, "", {o_.ca, ""});
     auto j = Json::parse(r.body, nullptr, false);
     if (r.status != 200 || !j.is_object()) throw Error("upstream");
     if (text(j, "Response") != "True") {
@@ -218,8 +246,9 @@ class Central {
 int main(int argc, char** argv) try {
   std::map<std::string, std::string> opt;
   for (int i = 1; i + 1 < argc; i += 2) opt[argv[i]] = argv[i + 1];
-  for (auto k : {"--data", "--cert", "--key"}) if (!opt.count(k) || argc % 2 == 0) {
-    std::cerr << "Usage: zest-registration --data FILE --cert PEM --key PEM [--port 42430] [--daily-limit 1000] [--new-per-day 300] [--upstream URL] [--upstream-ca PEM]\n"
+  if (!opt.count("--data") || opt.count("--cert") != opt.count("--key") || argc % 2 == 0) {
+    std::cerr << "Usage: zest-registration --data FILE [--cert PEM --key PEM] [--port 42430] [--daily-limit 1000] [--new-per-day 300] [--upstream URL] [--upstream-ca PEM]\n"
+                 "Without a certificate it serves plain HTTP to this machine only, for a proxy that sets X-Real-IP.\n"
                  "Set the OMDb key in the OMDB_API_KEY environment variable. Without one, metadata lookups are off.\n";
     return 2;
   }
@@ -235,13 +264,16 @@ int main(int argc, char** argv) try {
   if (opt.count("--new-per-day")) s.newPerDay = std::stoul(opt["--new-per-day"]);
   int port = opt.count("--port") ? std::stoi(opt["--port"]) : 42430;
   if (port < 1 || port > 65535) throw Error("bad port");
-  auto ctx = SSL_CTX_new(TLS_server_method());
-  SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION);
-  if (SSL_CTX_set1_groups_list(ctx, "X25519MLKEM768") != 1) throw Error("post-quantum key exchange unavailable");
-  if (SSL_CTX_use_certificate_chain_file(ctx, opt["--cert"].c_str()) != 1 || SSL_CTX_use_PrivateKey_file(ctx, opt["--key"].c_str(), SSL_FILETYPE_PEM) != 1) throw Error("cannot load the certificate");
+  SSL_CTX* ctx = nullptr;
+  if (opt.count("--cert")) {
+    ctx = SSL_CTX_new(TLS_server_method());
+    SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION);
+    if (SSL_CTX_set1_groups_list(ctx, "X25519MLKEM768") != 1) throw Error("post-quantum key exchange unavailable");
+    if (SSL_CTX_use_certificate_chain_file(ctx, opt["--cert"].c_str()) != 1 || SSL_CTX_use_PrivateKey_file(ctx, opt["--key"].c_str(), SSL_FILETYPE_PEM) != 1) throw Error("cannot load the certificate");
+  }
   Store store(opt["--data"]);
   Central central(store, s);
-  int fd = listenOn(uint16_t(port), false);
-  std::cout << "Zest registration service is listening on port " << port << (s.key.empty() ? ", without an OMDb key: metadata lookups are off" : "") << std::endl;
+  int fd = listenOn(uint16_t(port), !ctx);
+  std::cout << "Zest registration service is listening on port " << port << (ctx ? "" : " (this machine only, plain HTTP for a proxy)") << (s.key.empty() ? ", without an OMDb key: metadata lookups are off" : "") << std::endl;
   serveHttps(fd, ctx, false, [&](const Request& r) { return central.handle(r); });
 } catch (const std::exception& e) { std::cerr << "zest-registration: " << e.what() << "\n"; return 1; }

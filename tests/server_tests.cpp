@@ -79,6 +79,9 @@ int main() {
   CHECK(str(c.read(mid, 2, 3)) == "234");
   CHECK(throws([&] { c.read(mid, 10, 1); }) && throws([&] { c.read("../notes.txt", 0, 1); }));
   CHECK(c.artwork(mid) && c.artwork(mid)->first == "image/jpeg");
+  CHECK(c.wanted(10).empty() && c.setOnline(id, true));                                          // off until chosen
+  for (auto& w : c.wanted(10)) for (auto& [k, v] : w.request.items()) CHECK(k == "type" || k == "title" || k == "year");
+  CHECK(c.wanted(10).size() == 2 && c.setOnline(id, false) && c.wanted(10).empty());
   put(films / "The Matrix (1999)/The Matrix (1999).nfo", "<movie><title>Changed</title></movie>");
   c.scan();
   CHECK(c.items(id, true)[0]["title"] == "Changed" && c.items(id, true)[0]["genres"].empty());
