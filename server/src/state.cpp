@@ -1,0 +1,96 @@
+#include "state.hpp"
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <ctime>
+#include <fstream>
+
+namespace zest {
+namespace {
+constexpr int64_t kPendingSeconds = 600;
+constexpr size_t kMaxPending = 5;
+void writePrivate(const fs::path& p, const Json& j) {
+  auto tmp = p; tmp += ".tmp";
+  ::unlink(tmp.c_str());
+  int fd = ::open(tmp.c_str(), O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
+  if (fd < 0) throw Error("cannot write " + tmp.string());
+  auto s = j.dump(2);
+  bool good = ::write(fd, s.data(), s.size()) == ssize_t(s.size()) && ::fsync(fd) == 0;
+  ::close(fd);
+  if (!good) throw Error("cannot write " + tmp.string());
+  fs::rename(tmp, p);
+}
+Json read(const fs::path& p) {
+  std::ifstream in(p);
+  if (!in) throw Error("cannot read " + p.string());
+  return Json::parse(in);
+}
+struct Lock {
+  int fd;
+  explicit Lock(const fs::path& dir) : fd(::open((dir / "lock").c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600)) {
+    if (fd < 0 || ::flock(fd, LOCK_EX)) throw Error("cannot lock the data folder");
+  }
+  ~Lock() { ::close(fd); }
+};
+std::vector<Device> parseDevices(const fs::path& dir) {
+  std::vector<Device> out;
+  if (!fs::exists(dir / "devices.json")) return out;
+  auto now = int64_t(time(nullptr));
+  for (auto& d : read(dir / "devices.json")) {
+    Device x{d.at("id"), d.at("name"), d.at("status"), d.at("number"), d.at("requested")};
+    if (x.status == "pending" && now - x.requested > kPendingSeconds) continue;
+    out.push_back(x);
+  }
+  return out;
+}
+void saveDevices(const fs::path& dir, const std::vector<Device>& ds) {
+  Json j = Json::array();
+  for (auto& d : ds) j.push_back({{"id", d.id}, {"name", d.name}, {"status", d.status}, {"number", d.number}, {"requested", d.requested}});
+  writePrivate(dir / "devices.json", j);
+}
+}  // namespace
+
+void State::create(const Config& c) {
+  fs::create_directories(dir_);
+  ::chmod(dir_.c_str(), 0700);
+  writePrivate(dir_ / "server.json", {{"ed_seed", b64(c.edSeed)}, {"mldsa_seed", b64(c.mldsaSeed)}, {"access_key", b64(c.access)},
+    {"lookup_id", b64(c.lookup)}, {"record_key", b64(c.record)}, {"pairing_key", b64(c.pairing)}, {"media", c.media}});
+}
+Config State::load() const {
+  if (!exists()) throw Error("not set up yet: run 'zestd setup' first");
+  auto j = read(dir_ / "server.json");
+  auto b = [&](const char* k) { return unb64(j.at(k).get<std::string>()); };
+  return {b("ed_seed"), b("mldsa_seed"), b("access_key"), b("lookup_id"), b("record_key"), b("pairing_key"), j.at("media")};
+}
+std::vector<Device> State::devices() const { Lock l(dir_); return parseDevices(dir_); }
+std::optional<Device> State::device(const std::string& id) const {
+  for (auto& d : devices()) if (d.id == id) return d;
+  return std::nullopt;
+}
+bool State::request(const Device& d) {
+  Lock l(dir_);
+  auto ds = parseDevices(dir_);
+  std::erase_if(ds, [&](auto& x) { return x.id == d.id && x.status == "pending"; });
+  size_t waiting = 0;
+  for (auto& x : ds) { if (x.id == d.id) return true; waiting += x.status == "pending"; }
+  if (waiting >= kMaxPending) return false;
+  ds.push_back(d);
+  saveDevices(dir_, ds);
+  return true;
+}
+bool State::edit(const std::string& prefix, bool approving, std::string& message) {
+  Lock l(dir_);
+  auto ds = parseDevices(dir_);
+  std::vector<size_t> hits;
+  for (size_t i = 0; i < ds.size(); ++i) if (ds[i].id.starts_with(prefix)) hits.push_back(i);
+  if (prefix.size() < 4 || hits.size() != 1) { message = "no single device matches '" + prefix + "'"; return false; }
+  auto i = hits[0];
+  message = ds[i].name;
+  if (approving) ds[i].status = "approved"; else ds.erase(ds.begin() + long(i));
+  saveDevices(dir_, ds);
+  return true;
+}
+bool State::approve(const std::string& p, std::string& m) { return edit(p, true, m); }
+bool State::remove(const std::string& p, std::string& m) { return edit(p, false, m); }
+}  // namespace zest

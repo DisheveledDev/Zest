@@ -1,0 +1,49 @@
+name: Zest
+options:
+  bundleIdPrefix: com.zestdeck
+  deploymentTarget: { iOS: "26.0" }
+  developmentLanguage: en
+packages:
+  ZestKit: { path: ../ZestKit }
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: "0.1"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_EMIT_LOC_STRINGS: YES
+targets:
+  Zest:
+    type: application
+    platform: iOS
+    sources: [Sources, Resources]
+    dependencies: [{ package: ZestKit }]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.zestdeck.zest
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: Zest
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UIAppFonts: [SpaceGrotesk.ttf]
+        UIUserInterfaceStyle: Dark
+        UIBackgroundModes: [audio]
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        NSBonjourServices: [_zest._tcp]
+        NSLocalNetworkUsageDescription: Zest looks for your media server on your home network.
+        NSAppTransportSecurity: { NSAllowsLocalNetworking: true }
+  ZestUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies: [{ target: Zest }]
+    settings:
+      base: { GENERATE_INFOPLIST_FILE: YES, PRODUCT_BUNDLE_IDENTIFIER: com.zestdeck.zest.uitests }
+schemes:
+  Zest:
+    build: { targets: { Zest: all, ZestUITests: [test] } }
+    test: { targets: [ZestUITests] }

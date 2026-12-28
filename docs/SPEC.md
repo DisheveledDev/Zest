@@ -1,0 +1,302 @@
+# Zest v1 specification
+
+Status: agreed for milestone 1, 2026-12-28.
+
+Items marked **[decided]** were chosen by the project owner. Items marked **[proposed]** are engineering defaults that still need agreement.
+
+## 1. Overview
+
+Zest is a privacy-focused, self-hosted media system with three parts:
+
+| Part | Purpose | Platform |
+|---|---|---|
+| Server | Indexes, converts and streams media | C++ on macOS and Ubuntu |
+| Client | Browses and plays media | iOS, iPadOS, tvOS |
+| Directory | Lets clients find a server's current address | Small hosted service, self-hostable |
+
+### In v1 [decided]
+
+- Films, TV series and home videos
+- Household profiles with PINs and restrictions
+- Direct remote access, without a relay
+- Server-side conversion for formats Apple devices can't play
+
+### Not in v1 [decided]
+
+- Music
+- Offline downloads (the API must leave room for them)
+- Relay servers or NAT hole punching
+- Separate user accounts for sharing with friends
+
+### Ports [decided]
+
+| Port | Use | Exposure |
+|---|---|---|
+| 42420 | Encrypted client protocol | Home network, plus internet if remote access is enabled |
+| 42421 | Web admin | Home network only |
+
+## 2. Privacy rules
+
+1. The email address and private code never leave the client in any form that reveals them.
+2. Nothing identifiable appears outside an encrypted payload.
+3. Private codes are never written to logs, crash reports or analytics. There is no analytics.
+4. Online metadata lookups are off until the admin opts in.
+5. Documentation must state plainly what each party can still observe (section 9).
+
+## 3. Private code
+
+- Three styles **[decided]**: number, multiple words, or password.
+- Codes below the minimum strength are blocked, not just warned about **[decided]**.
+- Minimum is about 64 bits **[decided]**: 20 random digits (66 bits) or 5 random words from a 7,776-word list (65 bits).
+- Setup generates a passing code by default.
+- User-written codes are rated by an estimator that checks common passwords, patterns, dates and repeated characters. Length alone is not sufficient.
+- The strength display gives an honest estimated cracking time and the reason for any rejection.
+
+The estimator can only guess at human-chosen codes, so the interface recommends generated ones.
+
+## 4. Cryptography [proposed]
+
+Use established libraries only; no custom primitives.
+
+| Purpose | Algorithm |
+|---|---|
+| Stretching the private code | Argon2id |
+| Key derivation | HKDF-SHA-256 |
+| Key exchange | Hybrid X25519 + ML-KEM-768 |
+| Payload encryption | AES-256-GCM |
+| Device and server identity signatures | Hybrid Ed25519 + ML-DSA-65 |
+
+The hybrid approach stays secure if either the classical or the post-quantum half is broken.
+
+- Server: OpenSSL 3.5 or later, bundled where the operating system version is older.
+- Client: Apple CryptoKit, which sets a minimum of iOS, iPadOS and tvOS 26 **[decided]**. An Argon2id library must be added separately.
+
+### Keys derived from the email and code
+
+    root = Argon2id(password = code, salt = SHA-256("zest-v1" || normalised email))
+
+HKDF derives independent values from `root`:
+
+- `lookup_id`: where the record lives in the directory
+- `record_key`: encrypts the address record
+- `pairing_key`: authenticates first-time pairing
+
+Argon2id starting parameters are 64 MiB and 3 passes, to be tuned on the oldest supported Apple TV.
+
+### Sessions
+
+- Every connection performs a fresh key exchange, so a leaked code or device key does not unlock recorded traffic.
+- Separate keys are used for each direction, with counter-based nonces and replay rejection.
+- Algorithm choices are covered by the handshake transcript to prevent downgrade attacks.
+
+The full handshake must be written up separately and independently reviewed before a public release.
+
+## 5. Pairing and devices
+
+1. The user enters the email and private code on the client.
+2. The client finds the server through Bonjour or the directory.
+3. The client and server run a key exchange authenticated with `pairing_key`.
+4. The client creates its own identity key and sends the public half.
+5. Both the client and web admin show the same short verification number.
+6. The admin approves the device **[decided]**.
+7. Later connections use the device key, not the private code.
+
+- Each device can be revoked individually.
+- Pairing attempts are rate-limited, and pending requests expire.
+- Changing the private code does not disconnect paired devices; they receive the new directory details over their encrypted connection.
+- After pairing, a client keeps only derived keys and its own device keys, not the email or code.
+- Client secrets are stored in the Keychain as this-device-only, never synced to iCloud **[decided]**.
+- Server secrets use the macOS Keychain, or an owner-only file on Linux.
+
+### Local discovery
+
+The server advertises a generic Zest service over Bonjour with a random ID. It never includes the email, a hash of it, or the server's owner. Clients need the iOS local network permission.
+
+## 6. Protocol on port 42420
+
+### Transport [proposed]
+
+Length-prefixed frames over TCP, using Network.framework on the client. Frame types are handshake, API message and media chunk.
+
+### API messages [decided]
+
+All API messages are JSON: an outer envelope describing the encryption, and an encrypted payload that is itself JSON.
+
+    {
+      "v": 1,
+      "alg": "X25519-MLKEM768/AES-256-GCM",
+      "sid": "<random session id>",
+      "seq": 42,
+      "payload": "<base64 ciphertext>"
+    }
+
+Decrypted payload:
+
+    { "id": 7, "method": "library.list", "params": { "libraryId": 3 } }
+
+The envelope fields are authenticated, so altering them causes decryption to fail. Payloads are padded to size steps to hide message types.
+
+### Media
+
+Media is sent as encrypted binary chunks under the same session, avoiding the roughly 33% overhead of base64.
+
+### Method groups
+
+`pairing`, `session`, `profile`, `library`, `item`, `search`, `layout`, `playback`, `progress`, `artwork`, `subtitle`
+
+## 7. Directory
+
+- Hosted by the project and self-hostable **[decided]**. The address is configurable on both server and client.
+- Stores only: `lookup_id`, encrypted address record, server's public signing key, last update time.
+- The address record holds public and local addresses and the port, padded to a fixed size.
+- The first registration for a `lookup_id` records a signing key; later updates must be signed by it.
+- Servers update on address change and periodically. Stale records expire after 30 days **[proposed]**.
+- Lookups are rate-limited. A missing record returns a random-looking response, so probing reveals little.
+- The service keeps no IP address logs.
+
+## 8. Remote access
+
+- Direct connections only **[decided]**: IPv6, UPnP/NAT-PMP, or manual port forwarding.
+- Off by default. The admin page tests and reports whether the server is reachable.
+- Users behind CGNAT without IPv6 cannot connect remotely in v1. The interface must say so clearly.
+
+## 9. What others can still see
+
+| Observer | Can see | Cannot see |
+|---|---|---|
+| Directory operator | Source IP of servers and clients when they connect, and timing | Email, code, record contents, media activity |
+| Internet provider | That two addresses communicate, timing and volume | Contents, titles, account |
+| Metadata provider | Server IP and titles looked up, if enabled | Who is watching, profiles |
+
+The directory cannot *read* the encrypted record, but it necessarily sees the IP of whatever connects to it. The no-logs rule is a promise, not a technical guarantee. Self-hosting or an outbound proxy avoids relying on it.
+
+## 10. Server
+
+### Stack [proposed]
+
+C++20, CMake, SQLite, OpenSSL and Asio. FFmpeg runs as a separate process, which isolates crashes and malicious files and keeps its licence separate from Zest's.
+
+### Libraries
+
+- Each library has a type (films, TV or home videos), one or more folders and its own metadata setting.
+- Folder watching plus scheduled rescans.
+- Home video libraries are never looked up online **[decided]**.
+- Media folders are treated as read-only.
+
+### Metadata and subtitles [decided]
+
+- Direct from the server to providers, opt-in per library, with proxy support.
+- Initial providers: TMDB and OpenSubtitles. Their API key, attribution and usage terms need checking before release.
+- Stored locally: title, summary, genres, cast, ratings, categories, artwork and subtitles.
+- Local NFO files, artwork and subtitles are used first. Manual match correction is supported.
+
+### Playback [decided]
+
+In order of preference:
+
+1. Direct play
+2. Repackage without re-encoding
+3. Convert audio only
+4. Full transcode, using VideoToolbox, VAAPI or NVENC where available
+
+The admin can limit simultaneous transcodes and remote quality.
+
+## 11. Web admin on port 42421
+
+- Available on the home network by default **[decided]**.
+- Connections from non-local addresses are refused, and the port is never opened automatically on the router.
+- First-time setup requires a one-time code shown by the installer or in the server log.
+- A lost private code or admin password is reset on the server machine only, never by email **[decided]**.
+- A password is mandatory, login attempts are rate-limited, and HTTPS uses a certificate generated by the server.
+- Host header checks and CSRF protection guard against malicious websites targeting the local network.
+
+Pages: setup, libraries, metadata matching, profiles, devices and approvals, layout, remote access, transcoding, activity, logs.
+
+## 12. Profiles
+
+- Each has its own watch history, resume points, layout and preferred audio and subtitle languages.
+- Optional PIN, age limit and library restrictions **[decided]**, always enforced by the server.
+
+## 13. Client
+
+- Swift and SwiftUI, with shared code across iOS, iPadOS and tvOS **[proposed]**.
+- Two main views: libraries and folders, or categories such as genre, actor and rating.
+- The server sets the default layout and each profile can override it **[decided]**. Overrides follow the profile across devices.
+- Standard features: continue watching, next episode, search, subtitle and audio selection.
+- Playback uses Apple's native player.
+- v1 connects to one server at a time **[decided]**. Stored data is keyed by server so more can be added later.
+- English at launch, with all text translatable from the start **[decided]**.
+
+### Main technical risk
+
+AVPlayer cannot read Zest's encrypted chunks directly. The proposed approach is a small server inside the app, reachable only by the app's own device, which decrypts chunks and passes them to AVPlayer as HLS.
+
+AirPlay is the uncertain part: an AirPlay receiver may be unable to reach that in-app server. This must be tested in milestone 1, before AirPlay is promised as a feature.
+
+### Branding
+
+ZestDeck Limited is the parent organisation, and Zest takes its branding from https://zestdeck.com **[decided]**. Values below were read from the live site on 2026-12-28. How they are applied to Zest is **[proposed]**.
+
+| Role | Value |
+|---|---|
+| Background | `#0b1020`, deepest `#070a17`, raised `#121731` |
+| Slate | `#272c48` |
+| Text | `#eef2f8`, secondary `#a6b3c8`, faint `#78869d` |
+| Accent | `#ff7a00`, bright `#ff9a2e`, deep `#f4511e` |
+| Primary button | Gradient `#ffb04d` to `#ff8a1f` to `#f4511e`, with dark text `#1b0d02` |
+| Supporting colours | Cyan `#4fd8ff`, violet `#b18cff` |
+| Headings | Space Grotesk |
+| Body text | System font |
+| Shapes | 18px card corners, pill-shaped buttons |
+
+- The app and web admin share these values and are dark by default, matching the site.
+- Zest's icon is the ZestDeck Z, shown with the name "Zest". "by ZestDeck" appears on the setup and about screens **[decided]**.
+- Logo: `assets/brand/zestdeck-logo.png` (512 x 512, transparent). App icons and tvOS artwork need a vector or larger original.
+- Orange is the brand colour, so warnings and errors must also use an icon and wording, not colour alone.
+- All brand files are bundled. Neither the app nor the admin page loads anything from zestdeck.com or a font service at run time.
+- Space Grotesk must be bundled with its own licence text.
+
+## 14. Licensing
+
+- Fully open source **[decided]**. The repository currently uses Apache 2.0, which suits App Store distribution.
+- The ZestDeck name and logo should be excluded from the code licence by a short notice **[proposed]**, so forks cannot present themselves as official.
+- Because FFmpeg is a separate program, a GPL build can be used, but anyone distributing it must meet its licence terms.
+
+## 15. Milestones
+
+### 1. Secure end-to-end slice [decided]
+
+- Protocol library with test vectors shared between C++ and Swift
+- Minimal server: one folder, pairing, listing and media chunks
+- Minimal iOS app: Bonjour discovery, code entry, listing, playback
+- Command-line device approval
+
+Done when an iPhone pairs with a macOS or Ubuntu server, plays and seeks within one video on the home network, a network capture shows nothing identifiable, and a revoked device is refused. AirPlay behaviour is recorded.
+
+Status, 2026-12-28: built, and tested on macOS and in the iOS simulator. Still to do: a real iPhone, AirPlay, and building on Ubuntu.
+
+Simplifications to revisit:
+
+- Setup only generates codes. Choosing your own waits for the strength checker (milestone 2).
+- Server secrets are in an owner-only file on macOS too, not yet the Keychain.
+- The server uses one thread per connection rather than Asio.
+- Only MP4, M4V and MOV files are listed, played directly rather than as HLS.
+
+### 2. Library
+Scanning, database, metadata, subtitles, web admin.
+
+### 3. Full client
+Layouts, profiles, search, continue watching, iPadOS and tvOS.
+
+### 4. Conversion
+Repackaging, transcoding, hardware acceleration.
+
+### 5. Remote access
+Directory service, registration, port mapping, reachability test.
+
+### 6. Release
+External security review, fuzz testing, installers, documentation.
+
+## 16. Open items
+
+1. A vector or 1024 x 1024 original of the logo is needed for the App Store icon.

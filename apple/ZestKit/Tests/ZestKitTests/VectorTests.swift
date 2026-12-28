@@ -1,0 +1,152 @@
+import CryptoKit
+import Foundation
+import Network
+import Synchronization
+import Testing
+@testable import ZestKit
+
+private let root = URL(filePath: #filePath).appending(path: "../../../../..").standardizedFileURL
+
+/// Checks the CryptoKit implementation against values produced by the C++ one.
+@Test func matchesCxxVectors() throws {
+    struct V: Decodable {
+        struct A: Decodable { let email, code: String; let lookup, record, pairing: Data }
+        struct H: Decodable {
+            let x_seed, kem_seed, server_x, ek, ct, client_ed_seed, client_mldsa_seed, client_fp, server_ed, server_mldsa, server_fp: Data
+            let msg, sig_ed, sig_mldsa, nonce_s, nonce_c, sid, commit, th, hs_server, hs_client, th2, app_server: Data
+            let number: String
+        }
+        let account: A, handshake: H, api_frame: String, media_frame: Data
+    }
+    let v = try JSONDecoder().decode(V.self, from: Data(contentsOf: root.appending(path: "tests/vectors/protocol.json")))
+    let a = try AccountKeys(email: v.account.email, code: v.account.code), h = v.handshake
+    #expect(a.lookup == v.account.lookup && a.record == v.account.record && a.pairing == v.account.pairing)
+    let x = try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: h.x_seed)
+    let kem = try MLKEM768.PrivateKey(seedRepresentation: h.kem_seed, publicKey: nil)
+    #expect(kem.publicKey.rawRepresentation == h.ek)
+    let me = try Identity(edSeed: h.client_ed_seed, mldsaSeed: h.client_mldsa_seed)
+    #expect(me.fingerprint == h.client_fp && Identity.fingerprint(h.server_ed, h.server_mldsa) == h.server_fp)
+    #expect(try Curve25519.Signing.PublicKey(rawRepresentation: h.server_ed).isValidSignature(h.sig_ed, for: h.msg))
+    #expect(try MLDSA65.PublicKey(rawRepresentation: h.server_mldsa).isValidSignature(h.sig_mldsa, for: h.msg))
+    #expect(commitment(h.nonce_c, h.client_fp) == h.commit)
+    let th = Hello(mode: "pair", x: x.publicKey.rawRepresentation, ek: h.ek, commit: h.commit, sid: h.sid, sx: h.server_x, ct: h.ct).transcript
+    #expect(th == h.th)
+    let xs = try x.sharedSecretFromKeyAgreement(with: .init(rawRepresentation: h.server_x)).withUnsafeBytes { Data($0) }
+    let k = Schedule(psk: a.pairing, kem: try kem.decapsulate(h.ct).withUnsafeBytes { Data($0) }, x: xs, th: th)
+    #expect(k.hsServer == h.hs_server && k.hsClient == h.hs_client)
+    let th2 = sessionHash(th, h.server_fp, h.nonce_s, h.client_fp, h.nonce_c)
+    #expect(th2 == h.th2 && verificationNumber(th2) == h.number)
+    var ch = Channel(sendKey: Data(count: 32), recvKey: h.app_server, sid: h.sid)
+    let api = try ch.openApi(Data(v.api_frame.utf8))
+    #expect(String(decoding: api, as: UTF8.self).contains("library.list"))
+    let m = try ch.openMedia(v.media_frame)
+    #expect(m.id == 7 && m.offset == 1_234_567_890_123 && m.data == Data("media".utf8))
+}
+
+@Test func ranges() {
+    #expect(PlaybackServer.parse(nil, size: 10) == 0..<10)
+    #expect(PlaybackServer.parse("bytes=0-1", size: 10) == 0..<2)
+    #expect(PlaybackServer.parse("bytes=5-", size: 10) == 5..<10)
+    #expect(PlaybackServer.parse("bytes=-3", size: 10) == 7..<10)
+    #expect(PlaybackServer.parse("bytes=2-99", size: 10) == 2..<10)
+    for bad in ["bytes=10-", "bytes=3-2", "bytes=0-1,4-5", "bytes=-0", "x"] { #expect(PlaybackServer.parse(bad, size: 10) == nil) }
+}
+
+#if os(macOS)
+/// Relays TCP and records every byte, as someone on the network would see it.
+private final class Tap: Sendable {
+    private let listener: NWListener, target: NWEndpoint, log = Mutex(Data())
+    var recorded: Data { log.withLock { $0 } }
+    init(to port: Int) throws {
+        target = .hostPort(host: "127.0.0.1", port: .init(rawValue: UInt16(port))!)
+        let p = NWParameters.tcp
+        p.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        listener = try NWListener(using: p)
+    }
+    func start() async throws -> Int {
+        listener.newConnectionHandler = { [self] a in
+            let b = NWConnection(to: target, using: .tcp)
+            a.start(queue: .global()); b.start(queue: .global())
+            pump(a, b); pump(b, a)
+        }
+        listener.start(queue: .global())
+        while listener.port == nil || listener.port == .any { try await Task.sleep(for: .milliseconds(20)) }
+        return Int(listener.port!.rawValue)
+    }
+    private func pump(_ a: NWConnection, _ b: NWConnection) {
+        a.receive(minimumIncompleteLength: 1, maximumLength: 1 << 20) { [self] d, _, end, e in
+            if let d { log.withLock { $0 += d }; b.send(content: d, completion: .contentProcessed { _ in }) }
+            if end || e != nil { b.cancel(); a.cancel() } else { pump(a, b) }
+        }
+    }
+}
+
+/// Runs the real server: pair, approve, list, play, seek, revoke.
+@Test(.enabled(if: ProcessInfo.processInfo.environment["ZESTD"] != nil)) func endToEnd() async throws {
+    let zestd = ProcessInfo.processInfo.environment["ZESTD"]!
+    let dir = FileManager.default.temporaryDirectory.appending(path: "zest-\(UUID())"), media = dir.appending(path: "media")
+    try FileManager.default.createDirectory(at: media, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let film = randomData(3_000_001)
+    try film.write(to: media.appending(path: "Film.mp4"))
+    try Data("secret".utf8).write(to: media.appending(path: "notes.txt"))
+    let port = Int.random(in: 45000...55000)
+    @Sendable func run(_ args: [String], input: String? = nil, wait: Bool = true) throws -> (Process, String) {
+        let p = Process(), out = Pipe(), inp = Pipe()
+        p.executableURL = URL(filePath: zestd); p.arguments = ["--data-dir", dir.appending(path: "data").path] + args
+        if wait { p.standardOutput = out } else { p.standardOutput = FileHandle.nullDevice }
+        p.standardInput = inp
+        try p.run()
+        if let input { inp.fileHandleForWriting.write(Data(input.utf8)) }
+        try inp.fileHandleForWriting.close()
+        guard wait else { return (p, "") }
+        let d = out.fileHandleForReading.readDataToEndOfFile(); p.waitUntilExit()
+        return (p, String(decoding: d, as: UTF8.self))
+    }
+    let setup = try run(["setup", "--media", media.path, "--style", "number"], input: "me@example.com\n").1
+    let code = try #require(setup.split(separator: "\n").first { $0.contains("Private code: ") }.map { String($0.split(separator: ": ").last!) })
+    let server = try run(["run", "--port", "\(port)", "--local-only", "--no-discovery"], wait: false).0
+    defer { server.terminate() }
+    try await Task.sleep(for: .seconds(1))
+    let tap = try Tap(to: port)
+    let address = "127.0.0.1:\(try await tap.start())"
+
+    await #expect(throws: ZestError.wrongDetails) {
+        _ = try await ZestClient.pair(email: "me@example.com", code: "00000000000000000000", address: address, deviceName: "x") { _ in }
+    }
+    let paired = try await ZestClient.pair(email: " ME@example.com", code: code, address: address, deviceName: "Test phone") { number in
+        let list = try? run(["devices"]).1
+        #expect(list?.contains("pending  number \(number)  Test phone") == true)
+        _ = try? run(["approve", String(list?.prefix(8) ?? "")])
+    }
+    let client = ZestClient(paired)
+    let items = try await client.list()
+    #expect(items.map(\.title) == ["Film"])
+    let item = try #require(items.first)
+    let play = try PlaybackServer(client: client, item: item)
+    let url = try await play.start()
+    #expect(try await URLSession.shared.data(from: url).0 == film)
+    var seek = URLRequest(url: url)
+    seek.setValue("bytes=2000000-2999999", forHTTPHeaderField: "Range")
+    let (part, response) = try await URLSession.shared.data(for: seek)
+    #expect((response as? HTTPURLResponse)?.statusCode == 206 && part == film[2_000_000..<3_000_000])
+    let stranger = try await URLSession.shared.data(from: url.deletingLastPathComponent().appending(path: "other")).1
+    #expect((stranger as? HTTPURLResponse)?.statusCode == 404)
+    await #expect(throws: ZestError.notFound) { _ = try await client.read("../notes.txt", offset: 0, length: 10) }
+
+    _ = try run(["revoke", String(try run(["devices"]).1.prefix(8))])
+    await #expect(throws: ZestError.denied) { _ = try await client.list() }            // already connected
+    await #expect(throws: ZestError.denied) { _ = try await ZestClient(paired).list() }  // reconnecting
+
+    let seen = tap.recorded
+    #expect(seen.count > film.count)  // the recording really does include the video
+    let plainCode = code.filter(\.isNumber)
+    var secrets: [(String, Data)] = ["me@example.com", "example.com", code, plainCode, "Film", "Test phone", item.id, "library.list", "media.read", "access_key"].map { ($0, Data($0.utf8)) }
+    let me = try Identity(edSeed: paired.edSeed, mldsaSeed: paired.mldsaSeed)
+    for (n, k) in [("server id", paired.serverFingerprint), ("device id", me.fingerprint), ("device key", me.ed.publicKey.rawRepresentation), ("access key", paired.accessKey),
+                   ("lookup", paired.keys.lookup), ("pairing key", paired.keys.pairing), ("email hash", Data(SHA256.hash(data: Data("me@example.com".utf8)))), ("video", film[1_500_000..<1_500_032])] {
+        secrets += [(n, Data(k)), (n + " base64", Data(k.base64EncodedString().utf8)), (n + " hex", Data(k.map { String(format: "%02x", $0) }.joined().utf8))]
+    }
+    for (name, bytes) in secrets { #expect(seen.range(of: bytes) == nil, "\(name) is visible on the network") }
+}
+#endif

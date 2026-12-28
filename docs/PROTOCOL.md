@@ -1,0 +1,73 @@
+# Zest protocol, version 1
+
+Status: implemented for milestone 1. **Not yet independently reviewed.** Do not expose to the internet.
+
+`LP(x)` is a 4-byte big-endian length followed by `x`. `H(a, b, ...)` is SHA-256 over `LP(a) || LP(b) || ...`.
+Labels are ASCII. Binary values in JSON are standard base64.
+
+## Frames
+
+`u32 length (big endian) || u8 type || body`, where length covers type and body.
+Types: 1 handshake, 2 API, 3 media. Limits: 64 KiB until the client is authenticated, then 2 MiB.
+
+## Keys from the email and code
+
+- email: trimmed, ASCII lower case. Code: trimmed, runs of spaces collapsed; if only digits, spaces and hyphens, separators are removed.
+- `root = Argon2id(code, salt = SHA-256("zest-v1" || email), t=3, m=64 MiB, p=1, 32 bytes)`
+- `prk = HKDF-Extract("zest/1 root", root)`; `lookup_id`, `record_key`, `pairing_key` = HKDF-Expand with info `zest/1 lookup`, `zest/1 record`, `zest/1 pairing`.
+
+The server stores these derived keys, never the code or email.
+
+## Identities
+
+Each side has an Ed25519 and an ML-DSA-65 key. Both signatures must verify.
+Fingerprint: `fp = H("zest/1 identity", ed25519_pub, mldsa65_pub)`.
+
+## Handshake
+
+`alg` = `X25519-MLKEM768/AES-256-GCM`. `mode` is `pair` or `device`. The pre-shared key `psk` is `pairing_key` for
+`pair`, or the random 256-bit `access_key` issued when a device is approved for `device`.
+
+1. Client: `{v, alg, mode, x, ek, commit}`: fresh X25519 and ML-KEM-768 public keys, and `commit = H("zest/1 commit", nonce_c, fp_c)`.
+2. Server: `{v, alg, sid, x, ct, payload}`. Payload: `{ed, mldsa, nonce, sig_ed, sig_mldsa}`.
+3. Client: `{v, sid, payload}`. Payload as above, plus `name`.
+
+```
+th    = H("zest/1 transcript", alg, mode, x_c, ek, commit, sid, x_s, ct)
+prk   = HKDF-Extract(psk, mlkem_secret || x25519_secret)
+hs_s  = HKDF-Expand(prk, "zest/1 hs server" || th)
+hs_c  = HKDF-Expand(prk, "zest/1 hs client" || th)
+th2   = H("zest/1 session", th, fp_s, nonce_s, fp_c, nonce_c)
+app_s = HKDF-Expand(prk, "zest/1 app server" || th2)
+app_c = HKDF-Expand(prk, "zest/1 app client" || th2)
+number = first 8 bytes of H("zest/1 sas", th2), big endian, mod 1,000,000
+```
+
+Server signs `LP("zest/1 server auth") || LP(th) || LP(fp_s) || LP(nonce_s)`.
+Client signs `LP("zest/1 client auth") || LP(th) || LP(fp_s) || LP(nonce_s) || LP(fp_c) || LP(nonce_c)`.
+Handshake payloads use AES-256-GCM, a zero nonce (each key encrypts once) and AAD `LP("zest/1 hs server" or "zest/1 hs client") || LP(sid)`.
+
+The commitment stops someone in the middle, even with the code, from searching for a matching verification number.
+In `device` mode the client also requires `fp_s` to equal the fingerprint saved at pairing.
+
+## After the handshake
+
+Each direction has its own key and a sequence number starting at 0. The receiver accepts only the next number.
+GCM nonce: 4 zero bytes, then the 8-byte sequence number. API and media frames share the counter.
+
+- API: `{v, alg, sid, seq, payload}`, AAD `LP("zest/1 api") || LP(alg) || LP(sid) || LP(u64 seq)`.
+  Plaintext JSON is padded with trailing spaces to a power of two, at least 256 bytes.
+- Media: `u64 seq || ciphertext`, AAD `LP("zest/1 media") || LP(sid) || LP(u64 seq)`.
+  Plaintext: `u32 request id || u64 offset || data`.
+
+The server's first message is `{"event":"session","status":...}`: `pending`, `approved` or `denied`.
+A `pending` connection stays open until a decision. `approved` after pairing includes `access_key`.
+
+Requests are `{id, method, params}`; replies are `{id, result}` or `{id, error: {code, message}}`.
+Methods: `library.list`; `media.read {item, offset, length}` (up to 1 MiB, answered by a media frame).
+
+## Known limits
+
+- An observer sees `mode`, so can tell pairing from normal use. Media sizes and timing are visible.
+- Someone who actively starts a pairing can test code guesses offline against the reply. This is why weak codes are blocked.
+  Passive recordings do not allow it.

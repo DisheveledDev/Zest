@@ -1,0 +1,147 @@
+import Foundation
+import Network
+
+public struct MediaItem: Codable, Sendable, Identifiable, Hashable {
+    public let id, title, folder, type: String
+    public let size: UInt64
+}
+
+/// One encrypted connection to a server.
+actor Connection {
+    enum Status: Equatable { case pending, approved(accessKey: Data?), denied }
+    private enum Reply: Sendable { case api(Data), media(Data) }
+    nonisolated let number: String
+    nonisolated let serverFp: Data
+    private nonisolated let nw: NWConnection
+    private var channel: Channel
+    private var nextID: UInt32 = 0
+    private var waiting: [UInt32: CheckedContinuation<Reply, Error>] = [:]
+    private(set) var failed = false
+
+    private init(nw: NWConnection, channel: Channel, number: String, serverFp: Data) {
+        self.nw = nw; self.channel = channel; self.number = number; self.serverFp = serverFp
+    }
+    deinit { nw.cancel() }
+    nonisolated func close() { nw.cancel() }
+
+    static func open(_ endpoint: NWEndpoint, handshake: ClientHandshake, expecting fp: Data?) async throws -> Connection {
+        let tcp = NWProtocolTCP.Options()
+        tcp.noDelay = true; tcp.connectionTimeout = 5
+        let nw = NWConnection(to: endpoint, using: NWParameters(tls: nil, tcp: tcp))
+        let timer = Task { try await Task.sleep(for: .seconds(10)); nw.cancel() }
+        defer { timer.cancel() }
+        do {
+            return try await withTaskCancellationHandler {
+                nw.start(queue: .global(qos: .userInitiated))
+                try await send(nw, 1, handshake.hello())
+                let (t, reply) = try await receive(nw)
+                guard t == 1 else { throw ZestError.badMessage }
+                let r = try handshake.finish(reply)
+                guard fp == nil || fp == r.serverFp else { throw ZestError.wrongServer }
+                try await send(nw, 1, r.message)
+                return Connection(nw: nw, channel: r.channel, number: r.number, serverFp: r.serverFp)
+            } onCancel: { nw.cancel() }
+        } catch { nw.cancel(); throw error }
+    }
+
+    /// Next session status. Only valid before `start()`.
+    func status() async throws -> Status {
+        let nw = self.nw
+        let (t, body) = try await withTaskCancellationHandler { try await Self.receive(nw) } onCancel: { nw.cancel() }
+        guard t == 2 else { throw ZestError.badMessage }
+        struct S: Decodable { let event, status: String; let access_key: Data? }
+        let s = try JSONDecoder().decode(S.self, from: channel.openApi(body))
+        switch s.status {
+        case "pending": return .pending
+        case "approved": return .approved(accessKey: s.access_key)
+        default: return .denied
+        }
+    }
+
+    func start() {
+        let nw = self.nw
+        Task { [weak self] in
+            do {
+                while true {
+                    let (t, body) = try await Self.receive(nw)
+                    guard let self else { return }
+                    try await self.handle(t, body)
+                }
+            } catch { await self?.fail(error) }
+        }
+    }
+    private func handle(_ type: UInt8, _ body: Data) throws {
+        if type == 3 {
+            let m = try channel.openMedia(body)
+            waiting.removeValue(forKey: m.id)?.resume(returning: .media(m.data))
+        } else if type == 2 {
+            let d = try channel.openApi(body)
+            struct Head: Decodable { let id: UInt32?; let event: String?; let status: String? }
+            let h = try JSONDecoder().decode(Head.self, from: d)
+            if h.event == "session", h.status == "denied" { throw ZestError.denied }
+            if let id = h.id { waiting.removeValue(forKey: id)?.resume(returning: .api(d)) }
+        } else { throw ZestError.badMessage }
+    }
+    private func fail(_ e: Error) {
+        failed = true
+        nw.cancel()
+        waiting.values.forEach { $0.resume(throwing: e) }
+        waiting = [:]
+    }
+
+    private struct Request<P: Encodable>: Encodable { let id: UInt32; let method: String; let params: P }
+    private func call<P: Encodable>(_ method: String, _ params: P) async throws -> Reply {
+        guard !failed else { throw ZestError.closed }
+        nextID += 1
+        let id = nextID
+        let frame = try channel.sealApi(Request(id: id, method: method, params: params))
+        return try await withCheckedThrowingContinuation { c in
+            waiting[id] = c
+            // Queued here, before any other call can seal, so frames leave in sequence.
+            Self.enqueue(nw, 2, frame) { e in if let e { Task { await self.fail(e) } } }
+        }
+    }
+    private struct Answer<R: Decodable>: Decodable { struct E: Decodable { let code, message: String }; let result: R?; let error: E? }
+    private struct None: Codable {}
+    private func check<R: Decodable>(_ d: Data, _: R.Type) throws -> R {
+        let a = try JSONDecoder().decode(Answer<R>.self, from: d)
+        if let e = a.error { throw e.code == "not_found" ? ZestError.notFound : ZestError.remote(e.message) }
+        guard let r = a.result else { throw ZestError.badMessage }
+        return r
+    }
+    func list() async throws -> [MediaItem] {
+        struct R: Decodable { let items: [MediaItem] }
+        guard case .api(let d) = try await call("library.list", None()) else { throw ZestError.badMessage }
+        return try check(d, R.self).items
+    }
+    func read(_ item: String, offset: UInt64, length: Int) async throws -> Data {
+        struct P: Encodable { let item: String; let offset: UInt64; let length: Int }
+        switch try await call("media.read", P(item: item, offset: offset, length: length)) {
+        case .media(let d): return d
+        case .api(let d): _ = try check(d, None.self); throw ZestError.badMessage
+        }
+    }
+
+    // MARK: Frames
+    private static func enqueue(_ nw: NWConnection, _ type: UInt8, _ body: Data, _ done: @escaping @Sendable (Error?) -> Void) {
+        nw.send(content: Data(be32: UInt32(body.count + 1)) + [type] + body, completion: .contentProcessed { done($0) })
+    }
+    private static func send(_ nw: NWConnection, _ type: UInt8, _ body: Data) async throws {
+        try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+            enqueue(nw, type, body) { e in if let e { c.resume(throwing: e) } else { c.resume() } }
+        }
+    }
+    private static func receive(_ nw: NWConnection) async throws -> (UInt8, Data) {
+        let n = Int(try await exactly(nw, 4).beValue)
+        guard n >= 1, n <= 2 << 20 else { throw ZestError.badMessage }
+        let b = try await exactly(nw, n)
+        return (b[b.startIndex], Data(b.dropFirst()))
+    }
+    private static func exactly(_ nw: NWConnection, _ n: Int) async throws -> Data {
+        try await withCheckedThrowingContinuation { c in
+            nw.receive(minimumIncompleteLength: n, maximumLength: n) { d, _, _, e in
+                if let d, d.count == n { c.resume(returning: d) } else { c.resume(throwing: e ?? ZestError.closed) }
+            }
+        }
+    }
+}
