@@ -1,17 +1,26 @@
-#include <map>
+#include <unistd.h>
+#include <csignal>
 #include <cstdlib>
-#include <fstream>
 #include <iostream>
+#include <map>
+#include <sstream>
+#include <thread>
+#include "assets.hpp"
 #include "server.hpp"
+#include "strength.hpp"
 using namespace zest;
 
 namespace {
 const char* kUsage =
     "Usage: zestd [--data-dir DIR] COMMAND\n"
-    "  setup --media DIR [--style words|number]   create this server's keys and private code\n"
-    "  run [--port N] [--local-only] [--no-discovery]\n"
-    "  devices                                    list waiting and approved devices\n"
-    "  approve ID | revoke ID                     ID is the start of a device's ID\n";
+    "  run [--port N] [--admin-port N] [--local-only] [--admin-local-only] [--no-discovery] [--no-admin]\n"
+    "      [--metadata-url URL] [--metadata-ca FILE] [--proxy HOST:PORT]   film and TV lookups\n"
+    "                                             start the server; set it up in the web admin\n"
+    "  setup --media DIR [--type films|tv|home] [--style words|number]\n"
+    "                                             set up without the web admin\n"
+    "  devices | approve ID | revoke ID           ID is the start of a device's ID\n"
+    "  set-password                               set or reset the web admin password\n"
+    "  new-code [--style words|number]            replace a lost private code; paired devices keep working\n";
 fs::path defaultDir() {
   const char* home = std::getenv("HOME");
   if (!home) throw Error("HOME is not set; use --data-dir");
@@ -22,19 +31,20 @@ fs::path defaultDir() {
   return x && *x ? fs::path(x) / "zest" : fs::path(home) / ".local/share/zest";
 #endif
 }
-std::string generateCode(const std::string& style) {  // both styles are at least 64 bits
-  std::string o;
-  if (style == "number") {
-    for (int i = 0; i < 20; ++i) { if (i && i % 4 == 0) o += ' '; o += char('0' + randomBelow(10)); }
-    return o;
-  }
-  if (style != "words") throw Error("--style must be words or number");
-  std::ifstream in(ZEST_WORDS);
-  std::vector<std::string> w;
-  for (std::string s; in >> s;) w.push_back(s);
-  if (w.size() != 7776) throw Error("word list is missing or damaged");
-  for (int i = 0; i < 5; ++i) { if (i) o += ' '; o += w[randomBelow(7776)]; }
-  return o;
+std::string ask(const char* prompt, bool hidden = false) {
+  if (hidden && ::isatty(0)) { auto p = ::getpass(prompt); return p ? p : ""; }
+  std::cout << prompt << std::flush;
+  std::string s;
+  std::getline(std::cin, s);
+  return s;
+}
+AccountKeys makeAccount(const std::string& style) {
+  auto email = ask("Account email (used here to make keys, never stored or sent): ");
+  if (normaliseEmail(email).find('@') == std::string::npos) throw Error("that is not an email address");
+  auto code = generateCode(style);
+  auto k = deriveAccount(email, code);
+  std::cout << "\nPrivate code: " << code << "\n\nWrite it down now. Zest does not keep a copy and cannot show it again.\n";
+  return k;
 }
 }  // namespace
 
@@ -42,30 +52,53 @@ int main(int argc, char** argv) try {
   std::vector<std::string> args(argv + 1, argv + argc), pos;
   std::map<std::string, std::string> opt;
   for (size_t i = 0; i < args.size(); ++i) {
-    if (!args[i].starts_with("--")) { pos.push_back(args[i]); continue; }
-    if (args[i] == "--local-only" || args[i] == "--no-discovery") opt[args[i]] = "1";
-    else if ((args[i] == "--data-dir" || args[i] == "--media" || args[i] == "--style" || args[i] == "--port") && i + 1 < args.size()) { opt[args[i]] = args[i + 1]; ++i; }
+    auto& a = args[i];
+    if (!a.starts_with("--")) { pos.push_back(a); continue; }
+    if (a == "--local-only" || a == "--no-discovery" || a == "--no-admin" || a == "--admin-local-only") opt[a] = "1";
+    else if ((a == "--data-dir" || a == "--media" || a == "--style" || a == "--type" || a == "--port" || a == "--admin-port" || a == "--metadata-url" || a == "--metadata-ca" || a == "--proxy" || a == "--metadata-pause") && i + 1 < args.size()) { opt[a] = args[i + 1]; ++i; }
     else { std::cerr << kUsage; return 2; }
   }
   if (pos.empty()) { std::cerr << kUsage; return 2; }
+  auto get = [&](const char* k, const char* d) { return opt.count(k) ? opt[k] : std::string(d); };
+  auto port = [&](const char* k, const char* d) { int p = std::stoi(get(k, d)); if (p < 1 || p > 65535) throw Error("bad port"); return uint16_t(p); };
   State state(opt.count("--data-dir") ? fs::path(opt["--data-dir"]) : defaultDir());
   auto& cmd = pos[0];
   if (cmd == "setup") {
     if (state.exists()) throw Error("already set up");
     if (!fs::is_directory(opt["--media"])) throw Error("--media must be an existing folder");
-    std::cout << "Account email (used here to make keys, never stored or sent): " << std::flush;
-    std::string email;
-    std::getline(std::cin, email);
-    if (normaliseEmail(email).find('@') == std::string::npos) throw Error("that is not an email address");
-    auto code = generateCode(opt.count("--style") ? opt["--style"] : "words");
-    auto k = deriveAccount(email, code);
+    Catalog catalog(state.dir() / "library.db");
+    auto k = makeAccount(get("--style", "words"));
     auto id = Identity::generate();
-    state.create({id.ed.seedBytes(), id.mldsa.seedBytes(), randomBytes(32), k.lookup, k.record, k.pairing, fs::canonical(opt["--media"]).string()});
-    std::cout << "\nPrivate code: " << code << "\n\nWrite it down now. Zest does not keep a copy and cannot show it again.\n";
+    if (catalog.libraries().empty()) catalog.addLibrary("My videos", get("--type", "home"), {fs::absolute(opt["--media"]).string()});
+    state.create({id.ed.seedBytes(), id.mldsa.seedBytes(), randomBytes(32), k.lookup, k.record, k.pairing, ""});
   } else if (cmd == "run") {
-    int port = opt.count("--port") ? std::stoi(opt["--port"]) : 42420;
-    if (port < 1 || port > 65535) throw Error("bad port");
-    return serve(state, uint16_t(port), opt.count("--local-only"), !opt.count("--no-discovery"));
+    std::signal(SIGPIPE, SIG_IGN);
+    Catalog catalog(state.dir() / "library.db");
+    bool local = opt.count("--local-only");
+    // Servers set up before libraries existed had one folder. Home videos are never looked up online.
+    if (state.exists()) if (auto old = state.load().media; !old.empty() && catalog.libraries().empty() && fs::is_directory(old)) catalog.addLibrary("My videos", "home", {old});
+    if (!opt.count("--no-admin")) serveAdmin(state, catalog, port("--admin-port", "42421"), local || opt.count("--admin-local-only"), opt.count("--metadata-url"));
+    else catalog.scan();
+    if (opt.count("--metadata-url")) {
+      LookupOptions o{opt["--metadata-url"], opt["--metadata-ca"], opt["--proxy"], std::stoi(get("--metadata-pause", "3000"))};
+      if (!o.url.starts_with("https://") || o.pauseMs < 1) throw Error("--metadata-url must start with https://");
+      std::thread([&catalog, o] { lookupLoop(catalog, o); }).detach();
+    }
+    if (!state.exists()) {
+      if (opt.count("--no-admin")) throw Error("not set up yet: run 'zestd setup' first");
+      std::cout << "Open the web admin to finish setting up." << std::endl;
+      while (!state.exists()) std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    }
+    return serve(state, catalog, port("--port", "42420"), local, !opt.count("--no-discovery"));
+  } else if (cmd == "set-password") {
+    auto p = ask("New web admin password: ", true);
+    if (estimate(p).bits < kMinPasswordBits) throw Error("that password is too easy to guess; try a longer one");
+    if (::isatty(0) && ask("Again: ", true) != p) throw Error("the passwords do not match");
+    state.setPassword(p);
+    std::cout << "\nPassword set. Anyone signed in has been signed out.\n";
+  } else if (cmd == "new-code") {
+    state.load();
+    state.setAccount(makeAccount(get("--style", "words")));
   } else if (cmd == "devices") {
     state.load();
     for (auto& d : state.devices()) {

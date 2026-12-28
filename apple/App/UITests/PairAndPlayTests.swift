@@ -8,6 +8,13 @@ import XCTest
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launch()
+        if app.buttons["Forget server"].waitForExistence(timeout: 3) {  // still paired from an earlier run
+            app.buttons["Forget server"].firstMatch.tap()
+            let confirm = app.sheets.buttons["Forget server"].exists ? app.sheets.buttons["Forget server"] : app.buttons.matching(identifier: "Forget server").element(boundBy: 1)
+            XCTAssert(confirm.waitForExistence(timeout: 5))
+            confirm.tap()
+        }
+        XCTAssert(app.textFields["email"].waitForExistence(timeout: 10))
         shot("1-setup")
         type(app.textFields["email"], email)
         type(app.textFields["code"], code + "\n")

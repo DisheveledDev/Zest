@@ -5,14 +5,11 @@
 #include <netinet/tcp.h>
 #include <poll.h>
 #include <sys/socket.h>
-#include <sys/stat.h>
 #include <unistd.h>
 #include <atomic>
 #include <chrono>
-#include <csignal>
 #include <deque>
 #include <iostream>
-#include <map>
 #include <mutex>
 #include <thread>
 #ifndef ZEST_NO_DISCOVERY
@@ -24,16 +21,6 @@ namespace {
 using Clock = std::chrono::steady_clock;
 constexpr size_t kPreAuthLimit = 64 << 10, kLimit = 2 << 20, kMaxRead = 1 << 20;
 constexpr int kMaxConnections = 64, kHandshakeSeconds = 10, kIdleSeconds = 1800;
-
-// Remote access is off in this milestone: only home-network addresses may connect.
-bool isLocal(const sockaddr_in6& a) {
-  const uint8_t* p = a.sin6_addr.s6_addr;
-  if (IN6_IS_ADDR_V4MAPPED(&a.sin6_addr)) {
-    p += 12;
-    return p[0] == 127 || p[0] == 10 || (p[0] == 172 && (p[1] & 0xf0) == 16) || (p[0] == 192 && p[1] == 168) || (p[0] == 169 && p[1] == 254);
-  }
-  return IN6_IS_ADDR_LOOPBACK(&a.sin6_addr) || (p[0] == 0xfe && (p[1] & 0xc0) == 0x80) || (p[0] & 0xfe) == 0xfc;
-}
 
 class Conn {
  public:
@@ -87,53 +74,6 @@ class Conn {
   }
 };
 
-class Library {
- public:
-  explicit Library(fs::path root) : root_(std::move(root)) {}
-  Json list() {
-    std::map<std::string, fs::path> found;
-    Json items = Json::array();
-    std::error_code ec;
-    for (auto it = fs::recursive_directory_iterator(root_, fs::directory_options::skip_permission_denied, ec); it != fs::recursive_directory_iterator(); it.increment(ec)) {
-      if (ec) break;
-      auto ext = it->path().extension().string();
-      for (auto& c : ext) c = char(tolower(c));
-      if (it->is_symlink(ec) || !it->is_regular_file(ec) || (ext != ".mp4" && ext != ".m4v" && ext != ".mov")) continue;
-      auto rel = fs::relative(it->path(), root_, ec);
-      auto id = hex(sha256(bytes(rel.string()))).substr(0, 32);
-      found[id] = it->path();
-      items.push_back({{"id", id}, {"title", it->path().stem().string()}, {"folder", rel.parent_path().string()}, {"type", ext.substr(1)}, {"size", it->file_size(ec)}});
-    }
-    std::lock_guard l(m_);
-    paths_ = std::move(found);
-    return items;
-  }
-  // Clients only ever name an item by ID, so a request cannot reach other files.
-  Bytes read(const std::string& id, uint64_t offset, size_t length) {
-    fs::path p;
-    for (int attempt = 0; p.empty() && attempt < 2; ++attempt) {
-      { std::lock_guard l(m_); if (auto it = paths_.find(id); it != paths_.end()) p = it->second; }
-      if (p.empty() && !attempt) list();
-    }
-    if (p.empty()) throw Error("not found");
-    int fd = ::open(p.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-    if (fd < 0) throw Error("not found");
-    struct stat st{};
-    ::fstat(fd, &st);
-    if (offset >= uint64_t(st.st_size)) { ::close(fd); throw Error("out of range"); }
-    Bytes b(std::min<uint64_t>(length, uint64_t(st.st_size) - offset));
-    auto n = ::pread(fd, b.data(), b.size(), off_t(offset));
-    ::close(fd);
-    if (n <= 0) throw Error("read failed");
-    b.resize(size_t(n));
-    return b;
-  }
- private:
-  fs::path root_;
-  std::mutex m_;
-  std::map<std::string, fs::path> paths_;
-};
-
 class PairLimiter {  // at most 10 pairing attempts a minute, across all clients
  public:
   bool allow() {
@@ -149,14 +89,14 @@ class PairLimiter {  // at most 10 pairing attempts a minute, across all clients
   std::deque<Clock::time_point> t_;
 };
 
-struct Shared { State& state; Config cfg; Identity id; Library lib; PairLimiter limiter; std::atomic<int> count{0}; };
+struct Shared { State& state; Config cfg; Identity id; Catalog& lib; PairLimiter limiter; std::atomic<int> count{0}; };
 
 void session(Shared& s, Conn& c) {
   auto by = Clock::now() + std::chrono::seconds(kHandshakeSeconds);
   auto [t1, hello] = c.recv(kPreAuthLimit, by);
   if (t1 != kHandshake) throw Error("bad frame");
   if (ServerHandshake::peekMode(hello) == "pair" && !s.limiter.allow()) throw Error("too many pairing attempts");
-  ServerHandshake hs(s.id, s.cfg.pairing, s.cfg.access);
+  ServerHandshake hs(s.id, s.state.load().pairing, s.cfg.access);  // reread: the private code can change
   c.send(kHandshake, hs.reply(hello));
   auto [t3, msg] = c.recv(kPreAuthLimit, by);
   if (t3 != kHandshake) throw Error("bad frame");
@@ -194,7 +134,7 @@ void session(Shared& s, Conn& c) {
     try {
       rid = r.at("id").get<uint32_t>();
       auto method = r.at("method").get<std::string>();
-      if (method == "library.list") c.send(kApi, ch.sealApi({{"id", rid}, {"result", {{"items", s.lib.list()}}}}));
+      if (method == "library.list") c.send(kApi, ch.sealApi({{"id", rid}, {"result", {{"items", s.lib.items(std::nullopt, true)}}}}));
       else if (method == "media.read") {
         auto& p = r.at("params");
         auto off = p.at("offset").get<uint64_t>();
@@ -215,10 +155,16 @@ void DNSSD_API registered(DNSServiceRef, DNSServiceFlags, DNSServiceErrorType e,
 #endif
 }  // namespace
 
-int serve(State& state, uint16_t port, bool loopbackOnly, bool discovery) {
-  std::signal(SIGPIPE, SIG_IGN);
-  auto cfg = state.load();
-  Shared s{state, cfg, Identity::fromSeeds(cfg.edSeed, cfg.mldsaSeed), Library(cfg.media), {}, {}};
+// Remote access is not built yet: only home-network addresses may connect.
+bool isLocal(const sockaddr_in6& a) {
+  const uint8_t* p = a.sin6_addr.s6_addr;
+  if (IN6_IS_ADDR_V4MAPPED(&a.sin6_addr)) {
+    p += 12;
+    return p[0] == 127 || p[0] == 10 || (p[0] == 172 && (p[1] & 0xf0) == 16) || (p[0] == 192 && p[1] == 168) || (p[0] == 169 && p[1] == 254);
+  }
+  return IN6_IS_ADDR_LOOPBACK(&a.sin6_addr) || (p[0] == 0xfe && (p[1] & 0xc0) == 0x80) || (p[0] & 0xfe) == 0xfc;
+}
+int listenOn(uint16_t port, bool loopbackOnly) {
   int fd = ::socket(AF_INET6, SOCK_STREAM, 0), on = 1, off = 0;
   if (fd < 0) throw Error("cannot open a socket");
   ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
@@ -226,7 +172,14 @@ int serve(State& state, uint16_t port, bool loopbackOnly, bool discovery) {
   sockaddr_in6 a{};
   a.sin6_family = AF_INET6; a.sin6_port = htons(port); a.sin6_addr = in6addr_any;
   if (loopbackOnly) ::inet_pton(AF_INET6, "::ffff:127.0.0.1", &a.sin6_addr);
-  if (::bind(fd, reinterpret_cast<sockaddr*>(&a), sizeof a) || ::listen(fd, 64)) throw Error("cannot listen on port " + std::to_string(port));
+  if (::bind(fd, reinterpret_cast<sockaddr*>(&a), sizeof a) || ::listen(fd, 64)) { ::close(fd); throw Error("cannot listen on port " + std::to_string(port)); }
+  return fd;
+}
+
+int serve(State& state, Catalog& catalog, uint16_t port, bool loopbackOnly, bool discovery) {
+  auto cfg = state.load();
+  Shared s{state, cfg, Identity::fromSeeds(cfg.edSeed, cfg.mldsaSeed), catalog, {}, {}};
+  int fd = listenOn(port, loopbackOnly), on = 1;
 #ifndef ZEST_NO_DISCOVERY
   DNSServiceRef ref = nullptr;
   if (discovery) {

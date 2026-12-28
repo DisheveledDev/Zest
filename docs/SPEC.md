@@ -50,6 +50,7 @@ Zest is a privacy-focused, self-hosted media system with three parts:
 - Minimum is about 64 bits **[decided]**: 20 random digits (66 bits) or 5 random words from a 7,776-word list (65 bits).
 - Setup generates a passing code by default.
 - User-written codes are rated by an estimator that checks common passwords, patterns, dates and repeated characters. Length alone is not sufficient.
+- The displayed time assumes a million guesses a second, far beyond one graphics card against Argon2id.
 - The strength display gives an honest estimated cracking time and the reason for any rejection.
 
 The estimator can only guess at human-chosen codes, so the interface recommends generated ones.
@@ -154,6 +155,30 @@ Media is sent as encrypted binary chunks under the same session, avoiding the ro
 - Lookups are rate-limited. A missing record returns a random-looking response, so probing reveals little.
 - The service keeps no IP address logs.
 
+### Central metadata cache
+
+A central service looks up film and TV details in OMDb with the project's own key, and keeps them so the key is not used twice for the same title **[decided]**. This replaces direct lookups from each server. Lookups are opt-in per library, and home videos are never looked up **[decided]**.
+
+How it is built, to keep titles separate from accounts **[proposed]**:
+
+- It is a separate program (`zest-cache`) and database from the address directory, with no shared identifiers. It should also have its own hostname.
+- A request holds only type, title, year, season or IMDb ID. The cache refuses anything else, so a later mistake cannot send it private data.
+- Titles travel in the encrypted body, never the address. The cache logs nothing about requests, and holds IP addresses only in memory for rate limiting.
+- Connections require TLS 1.3 with the hybrid X25519 + ML-KEM-768 key exchange.
+- Each server uses a new connection per title, in random order with pauses, so a library is not one recognisable list.
+- TV uses one request per series and one per season, not one per episode. Season results have episode titles and ratings but no summaries.
+- Details saved beside the media file win over online ones. A wrong film can be fixed by entering its IMDb ID.
+- The OMDb key is given to the cache when it starts, and is never in the code. Anyone hosting their own cache supplies their own.
+- Details are refreshed after 180 days when asked for again; missing titles are retried after 7 days. If the key runs out or OMDb is down, stored details are still served.
+- A daily limit protects the key, with a smaller limit per address.
+
+Licence, read 2026-12-28: OMDb's home page licenses its content under CC BY-NC 4.0, which permits keeping and sharing it with credit, for non-commercial use only. So:
+
+- Zest must stay non-commercial while it uses this data. Charging for the app or service needs OMDb's agreement.
+- OMDb is credited wherever its details are shown.
+- OMDb's separate terms page (2015) is stricter: it limits copying to personal use and bars redistribution, building an index or a business without written permission. The two pages conflict, so **get written confirmation from OMDb before public launch**.
+- Posters are not fetched. OMDb limits its poster service to patrons and does not state who owns the images. Posters saved beside media files still work.
+
 ## 8. Remote access
 
 - Direct connections only **[decided]**: IPv6, UPnP/NAT-PMP, or manual port forwarding.
@@ -166,7 +191,10 @@ Media is sent as encrypted binary chunks under the same session, avoiding the ro
 |---|---|---|
 | Directory operator | Source IP of servers and clients when they connect, and timing | Email, code, record contents, media activity |
 | Internet provider | That two addresses communicate, timing and volume | Contents, titles, account |
-| Metadata provider | Server IP and titles looked up, if enabled | Who is watching, profiles |
+| Metadata cache operator (the project) | Server IP and each title looked up, while handling the request, if enabled | Email, code, account, file names, who is watching, profiles |
+| OMDb | Titles the cache has not already stored, and the cache's own IP | Which server or household asked |
+
+The same project runs the directory and the cache. Keeping them separate and unlogged is a promise, not a technical guarantee: an operator who recorded IP addresses on both could link a household to its titles. Hosting your own, or using an outbound proxy, avoids relying on it.
 
 The directory cannot *read* the encrypted record, but it necessarily sees the IP of whatever connects to it. The no-logs rule is a promise, not a technical guarantee. Self-hosting or an outbound proxy avoids relying on it.
 
@@ -185,8 +213,8 @@ C++20, CMake, SQLite, OpenSSL and Asio. FFmpeg runs as a separate process, which
 
 ### Metadata and subtitles [decided]
 
-- Direct from the server to providers, opt-in per library, with proxy support.
-- Initial providers: TMDB and OpenSubtitles. Their API key, attribution and usage terms need checking before release.
+- Film and TV details come through the central cache (section 7), opt-in per library, with proxy support.
+- Subtitles: OpenSubtitles, route undecided. Its terms could not be read automatically and still need checking.
 - Stored locally: title, summary, genres, cast, ratings, categories, artwork and subtitles.
 - Local NFO files, artwork and subtitles are used first. Manual match correction is supported.
 
@@ -277,13 +305,22 @@ Status, 2026-12-28: built, and tested on macOS and in the iOS simulator. Still t
 
 Simplifications to revisit:
 
-- Setup only generates codes. Choosing your own waits for the strength checker (milestone 2).
 - Server secrets are in an owner-only file on macOS too, not yet the Keychain.
 - The server uses one thread per connection rather than Asio.
 - Only MP4, M4V and MOV files are listed, played directly rather than as HLS.
 
 ### 2. Library
 Scanning, database, metadata, subtitles, web admin.
+
+Status, 2026-12-28, first part built:
+
+- Database and scanner for films, TV and home videos, reading local NFO files, artwork and subtitles
+- Web admin: first-time setup, sign-in, libraries, devices and approvals
+- Choosing your own private code, with the strength checker
+- Resetting the password (`zestd set-password`) or private code (`zestd new-code`) on the server machine
+- Online film and TV details through the central cache, off by default, and fixing a wrong film match. Tested against a stand-in for OMDb, not the real service.
+
+Still to do: subtitles from OpenSubtitles, online posters, correcting TV matches, watching folders for changes (they are rescanned every 15 minutes), details for whole TV shows, sending artwork and subtitles to the app, and the remaining admin pages.
 
 ### 3. Full client
 Layouts, profiles, search, continue watching, iPadOS and tvOS.
@@ -299,4 +336,7 @@ External security review, fuzz testing, installers, documentation.
 
 ## 16. Open items
 
-1. A vector or 1024 x 1024 original of the logo is needed for the App Store icon.
+1. Written confirmation from OMDb that a shared, central cache is allowed.
+2. A source for posters with clear rights.
+3. OpenSubtitles' terms, and whether subtitles go through the central server or directly.
+4. A vector or 1024 x 1024 original of the logo is needed for the App Store icon.

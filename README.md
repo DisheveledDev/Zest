@@ -9,15 +9,26 @@ A private, self-hosted media player by [ZestDeck](https://zestdeck.com): a C++ s
 
 ## Server
 
-Needs CMake, Ninja, a C++20 compiler and OpenSSL 3.5 or later.
+Needs CMake, Ninja, a C++20 compiler, SQLite and OpenSSL 3.5 or later.
 
-    brew install cmake ninja openssl@4
+    brew install cmake ninja sqlite openssl@4
     cmake -S . -B build -G Ninja && cmake --build build
-    ./build/zestd setup --media ~/Movies     # prints your private code once
     ./build/zestd run
 
-When a device asks to pair, compare the number on both screens, then run `./build/zestd approve ID`.
-`zestd devices` lists devices and `zestd revoke ID` removes one.
+Then open the web admin at https://localhost:42421 and enter the one-time setup code the server printed. Your browser will
+warn about the certificate, because the server makes its own; compare its fingerprint with the one printed.
+The admin page is available to your home network; add `--admin-local-only` to limit it to the server itself.
+
+Everything also works from the command line: run `./build/zestd` for the list. `set-password` and `new-code` replace a lost password or private code.
+
+## Metadata cache
+
+`zest-cache` is the central service that looks films and TV up in [OMDb](https://www.omdbapi.com) and remembers the answers. To run your own:
+
+    OMDB_API_KEY=yourkey ./build/zest-cache --data cache.db --cert cert.pem --key key.pem
+
+Point a server at it with `zestd run --metadata-url https://your-host:42430`, then switch on online details for a library in the web admin.
+OMDb data is licensed CC BY-NC 4.0: credit OMDb, and do not use it commercially.
 
 ## iOS app
 
@@ -25,7 +36,7 @@ Needs Xcode 27 and XcodeGen. Run `xcodegen -s apple/App/project.yml`, then open 
 
 ## Tests
 
-    ctest --test-dir build                                         # core
+    ctest --test-dir build                                         # core, server, web admin and metadata cache
     cd apple/ZestKit && ZESTD=$PWD/../../build/zestd swift test    # Swift against the real server
     scripts/e2e-ios.sh                                             # the app in the simulator (needs ffmpeg)
     python3 tests/malformed.py PORT                                # bad input, against a running test server
@@ -34,4 +45,4 @@ Configure with `-DZEST_SANITIZE=address,undefined` or `-DZEST_SANITIZE=thread` t
 
 ## Third-party code
 
-Argon2 (CC0 or Apache 2.0), nlohmann/json (MIT), the EFF word list (CC BY 3.0 US) and Space Grotesk (OFL 1.1). Licences sit beside each.
+Argon2 (CC0 or Apache 2.0), nlohmann/json (MIT), the EFF word list (CC BY 3.0 US), a common-password list from SecLists (MIT) and Space Grotesk (OFL 1.1). Licences sit beside each.

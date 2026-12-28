@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""Runs a throwaway server and tests the web admin. Usage: admin_test.py ZESTD"""
+import http.client, json, os, pathlib, random, re, socket, ssl, stat, subprocess, sys, tempfile, time
+zestd = sys.argv[1]; tmp = tempfile.TemporaryDirectory(); root = pathlib.Path(tmp.name).resolve(); data = root / "data"; media = root / "films"
+media.mkdir(); (media / "A Film (2001).mp4").write_bytes(b"x" * 100); (media / "<img src=x onerror=alert(1)>.mp4").write_bytes(b"x")
+port, admin = random.sample(range(44000, 48000), 2)
+tls = ssl._create_unverified_context(); checks = 0
+def ok(x, why):
+    global checks; checks += 1
+    assert x, why
+def start():
+    log = open(root / "log", "w+")
+    p = subprocess.Popen([zestd, "--data-dir", str(data), "run", "--port", str(port), "--admin-port", str(admin), "--local-only", "--no-discovery"], stdout=log, stderr=subprocess.STDOUT)
+    for _ in range(100):
+        try: socket.create_connection(("127.0.0.1", admin), 1).close(); time.sleep(.2); break
+        except OSError: time.sleep(.1)
+    return p, (root / "log").read_text
+def call(method, path, body=None, cookie=None, headers={}, raw=None):
+    c = http.client.HTTPSConnection("127.0.0.1", admin, context=tls, timeout=20)
+    h = {"Content-Type": "application/json", "X-Zest": "1"} if method == "POST" else {}
+    if cookie: h["Cookie"] = cookie
+    h.update(headers); h = {k: v for k, v in h.items() if v is not None}
+    c.request(method, path, raw if raw is not None else json.dumps(body) if body is not None else None, h)
+    r = c.getresponse(); d = r.read()
+    return r.status, (json.loads(d) if r.getheader("Content-Type") == "application/json" else d), r
+p, log = start()
+try:
+    code = re.search(r"setup code: (\d{4} \d{4})", log()).group(1); S = {"setup_code": code}
+    s, d, r = call("GET", "/")
+    ok(s == 200 and b"<title>Zest" in d, "page"); ok("default-src 'none'" in r.getheader("Content-Security-Policy"), "csp"); ok(b"http" not in d, "page loads nothing external")
+    for f in ("/app.js", "/strings.js", "/style.css", "/logo.png", "/font.ttf"): ok(call("GET", f)[0] == 200, f)
+    for f in ("/../server.json", "/server.json", "/admin.pem", "/common.txt"): ok(call("GET", f)[0] == 404, f)
+    ok(call("GET", "/api/state")[1]["phase"] == "setup", "phase")
+    for path in ("/api/libraries", "/api/devices", "/api/items?1", "/api/art?x"): ok(call("GET", path)[0] == 401, path)
+    for path in ("/api/libraries", "/api/scan", "/api/devices/approve", "/api/logout"): ok(call("POST", path, {})[0] == 401, path)
+    # other websites
+    ok(call("GET", "/", headers={"Host": "evil.example"})[0] == 421, "dns rebinding")
+    ok(call("GET", "/", headers={"Host": "evil.example.local.attacker.com"})[0] == 421, "dns rebinding suffix")
+    ok(call("POST", "/api/login", {}, headers={"X-Zest": None})[0] == 403, "csrf header"); ok(call("POST", "/api/login", {}, headers={"Content-Type": "text/plain"})[0] == 403, "csrf type")
+    ok(call("POST", "/api/login", {}, headers={"Origin": "https://evil.example"})[0] == 403, "csrf origin")
+    # setup
+    ok(call("POST", "/api/generate", {"setup_code": "0000 0000", "style": "words"})[0] == 403, "wrong setup code")
+    gen = call("POST", "/api/generate", {**S, "style": "words"})[1]["code"]; ok(len(gen.split()) == 5, "generated")
+    ok(call("POST", "/api/strength", {**S, "kind": "code", "text": gen})[1]["ok"], "generated code accepted")
+    w = call("POST", "/api/strength", {**S, "kind": "code", "text": "letmein1234"})[1]; ok(not w["ok"] and w["years"] < 1e-6 and "common" in w["reasons"], "weak code explained")
+    good = {**S, "password": "purple kettle orbit", "email": "me@example.com", "code": gen}
+    ok(call("POST", "/api/setup", {**good, "code": "letmein1234"})[1]["error"] == "weak_code", "weak code blocked"); ok(call("POST", "/api/setup", {**good, "password": "password1"})[1]["error"] == "weak_password", "weak password blocked")
+    ok(call("POST", "/api/setup", {**good, "email": "nope"})[1]["error"] == "bad_email", "email"); ok(not (data / "server.json").exists(), "nothing saved yet")
+    s, _, r = call("POST", "/api/setup", good); ok(s == 200, "setup"); sc = r.getheader("Set-Cookie"); ok(all(x in sc for x in ("Secure", "HttpOnly", "SameSite=Strict")), "cookie flags"); C = sc.split(";")[0]
+    ok(call("POST", "/api/setup", good)[1]["error"] == "already_setup", "setup only once")
+    for f in data.iterdir(): ok(stat.S_IMODE(f.stat().st_mode) & 0o077 == 0, f"{f.name} is private")
+    everything = b"".join(f.read_bytes() for f in data.iterdir()) + log().encode(); ok(not any(x.encode() in everything for x in ("me@example.com", gen, "purple kettle orbit")), "no secrets on disk or in the log")
+    # libraries
+    ok(call("GET", "/api/state", cookie=C)[1]["phase"] == "ready", "ready"); ok(call("GET", "/api/state", cookie="zest=" + "0" * 64)[1]["phase"] == "login", "forged cookie")
+    ok(call("POST", "/api/libraries", {"name": "F", "type": "films", "folders": ["/nope"]}, C)[1]["error"] == "library_folder", "bad folder")
+    ok(call("POST", "/api/libraries", {"name": "F", "type": "films", "folders": [str(media)]}, C)[0] == 200, "add")
+    for _ in range(50):
+        l = call("GET", "/api/libraries", cookie=C)[1]
+        if l["libraries"][0]["count"] == 2: break
+        time.sleep(.1)
+    lib = l["libraries"][0]; ok(lib["count"] == 2, "scanned"); ok({i["title"] for i in call("GET", f"/api/items?{lib['id']}", cookie=C)[1]["items"]} == {"A Film", "<img src=x onerror=alert(1)>"}, "items")
+    # malformed requests
+    for body in ("", "[]", "{", "null", '{"id":"x"}', "[" * 60000): ok(call("POST", "/api/libraries/remove", cookie=C, raw=body)[0] == 400, "malformed body")
+    ok(call("POST", "/api/scan", cookie=C, raw="x" * 70000)[0] == 413, "too large"); ok(call("GET", "/api/items?1%20OR%201", cookie=C)[0] == 400, "bad id"); ok(call("DELETE", "/api/libraries", cookie=C)[0] == 405, "method")
+    for junk in (b"\r\n\r\n", b"GET\r\n\r\n", b"GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n", b"GET / HTTP/1.1\r\n:x\r\n\r\n", b"POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n", b"A" * 40000, os.urandom(500) + b"\r\n\r\n"):
+        with tls.wrap_socket(socket.create_connection(("127.0.0.1", admin), 10)) as k:
+            k.sendall(junk)
+            try: ok(not k.recv(100).startswith(b"HTTP/1.1 200"), "junk refused")
+            except OSError: pass
+    # sessions
+    ok(call("POST", "/api/libraries/remove", {"id": lib["id"]}, C)[0] == 200 and len(list(media.iterdir())) == 2, "remove leaves files alone")
+    r = subprocess.run([zestd, "--data-dir", str(data), "set-password"], input="velvet harpoon cinnamon\n", text=True, capture_output=True); ok(r.returncode == 0, "reset password")
+    ok(call("GET", "/api/libraries", cookie=C)[0] == 401, "reset signs everyone out")
+    s, _, r = call("POST", "/api/login", {"password": "velvet harpoon cinnamon"}); ok(s == 200, "login"); C = r.getheader("Set-Cookie").split(";")[0]
+    call("POST", "/api/logout", {}, C); ok(call("GET", "/api/libraries", cookie=C)[0] == 401, "logout")
+    got = [call("POST", "/api/login", {"password": "wrong"})[0] for _ in range(5)]; ok(got[0] == 403 and got[-1] == 429, f"limited {got}")
+    ok(call("POST", "/api/login", {"password": "velvet harpoon cinnamon"})[0] == 429, "limit holds even for the right password")
+    before = json.loads((data / "server.json").read_text()); r = subprocess.run([zestd, "--data-dir", str(data), "new-code"], input="me@example.com\n", text=True, capture_output=True); after = json.loads((data / "server.json").read_text())
+    ok(r.returncode == 0 and before["pairing_key"] != after["pairing_key"] and before["access_key"] == after["access_key"] and before["ed_seed"] == after["ed_seed"], "new code keeps devices")
+    ok(p.poll() is None, "still running")
+    print(f"{checks} checks passed")
+finally:
+    p.terminate(); p.wait(); tmp.cleanup()

@@ -1,0 +1,163 @@
+'use strict';
+const t = (k, v = {}) => (STRINGS[k] ?? k).replace(/\{(\w+)\}/g, (_, n) => v[n]);
+// Builds elements with text only, never HTML, so names from files cannot inject anything.
+function el(tag, props = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (k in e) e[k] = v; else e.setAttribute(k, v);
+  }
+  e.append(...kids.flat(Infinity).filter(k => k !== null && k !== undefined && k !== false));
+  return e;
+}
+const main = document.getElementById('main'), top_ = document.getElementById('top');
+const show = (narrow, ...kids) => { main.className = narrow ? 'narrow' : ''; main.replaceChildren(...kids.flat(Infinity).filter(k => k !== null && k !== undefined && k !== false)); };
+class Fail extends Error { constructor(code) { super(t(STRINGS['error_' + code] ? 'error_' + code : 'error_other')); this.code = code; } }
+async function api(path, body) {
+  let r;
+  try { r = await fetch('/api/' + path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Zest': '1' }, body: JSON.stringify(body) } : {}); }
+  catch { throw new Fail('offline'); }
+  const j = await r.json();
+  if (!r.ok) { if (r.status === 401) start(); throw new Fail(j.error); }
+  return j;
+}
+const notice = () => el('p', { className: 'notice', hidden: true, role: 'alert' });
+const tell = (n, e) => { n.textContent = '⚠ ' + e.message; n.hidden = false; };
+const field = (label, input, help) => el('label', {}, el('span', {}, label), input, help && el('small', {}, help));
+const hero = title => el('div', { className: 'hero' }, el('img', { src: '/logo.png', alt: '' }), el('h1', {}, 'Zest'), el('p', { className: 'dim' }, t('by')), el('h2', {}, title));
+function form(submit, label, ...kids) {
+  const n = notice(), b = el('button', { className: 'primary wide' }, label);
+  const f = el('form', { className: 'card', onsubmit: async e => { e.preventDefault(); n.hidden = true; b.disabled = true; try { await submit(); } catch (x) { tell(n, x); } b.disabled = false; } }, n, kids, b);
+  return f;
+}
+function duration(years) {
+  const s = years * 31557600, n = x => Math.round(x).toLocaleString();
+  if (s < 1) return t('moment'); if (s < 90) return t('seconds', { n: n(s) }); if (s < 5400) return t('minutes', { n: n(s / 60) }); if (s < 129600) return t('hours', { n: n(s / 3600) });
+  if (years < 2) return t('days', { n: n(s / 86400) }); if (years < 1e6) return t('years', { n: n(years) }); return t('ages');
+}
+function meter(input, kind, setupCode) {
+  const m = el('meter', { min: 0, max: 100, value: 0 }), out = el('small', { role: 'status' }), box = el('div', { hidden: true }, m, out);
+  let timer, latest = 0;
+  input.addEventListener('input', () => {
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      const mine = ++latest;
+      if (!input.value) { box.hidden = true; return; }
+      try {
+        const s = await api('strength', { setup_code: setupCode, kind, text: input.value });
+        if (mine !== latest) return;
+        m.value = Math.min(100, s.bits); m.className = s.ok ? '' : 'weak';
+        out.textContent = [(s.ok ? '✓ ' + t('strong') : '⚠ ' + t('weak')) + '.', kind === 'code' && t('guess', { time: duration(s.years) }), ...(s.ok ? [] : s.reasons.map(r => t('reason_' + r)))].filter(Boolean).join(' ');
+        box.hidden = false;
+      } catch {}
+    }, 250);
+  });
+  return box;
+}
+
+function setup(hasCode) {
+  const code = el('input', { inputMode: 'numeric', autocomplete: 'one-time-code', required: true, id: 'setup-code' });
+  show(true, hero(t('setupTitle')), form(async () => { await api('setup/check', { setup_code: code.value }); details(code.value, hasCode); }, t('continue'), field(t('setupCode'), code, t('setupCodeHelp'))));
+  code.focus();
+}
+function details(setupCode, hasCode) {
+  const password = el('input', { type: 'password', autocomplete: 'new-password', required: true, id: 'password' });
+  const email = el('input', { type: 'email', autocomplete: 'off', required: !hasCode, id: 'email' });
+  const own = el('input', { autocomplete: 'off', spellcheck: false, id: 'own' }), shown = el('p', { className: 'code' });
+  const style = el('select', { id: 'style' }, ['words', 'number', 'own'].map(v => el('option', { value: v }, t(v))));
+  let made = '';
+  const made_ = el('div', {}, shown, el('p', {}, t('writeDown')), el('button', { type: 'button', onclick: () => make() }, t('again')));
+  const own_ = el('div', { hidden: true }, field(t('ownCode'), own), meter(own, 'code', setupCode));
+  async function make() {
+    const mine = style.value === 'own';
+    made_.hidden = mine; own_.hidden = !mine;
+    if (!mine) { made = (await api('generate', { setup_code: setupCode, style: style.value })).code; shown.textContent = made; }
+  }
+  style.addEventListener('change', make);
+  const account = hasCode ? [el('p', { className: 'dim' }, t('passwordOnly'))] : [el('h3', {}, t('accountTitle')), el('p', { className: 'dim' }, t('accountHelp')), field(t('email'), email), field(t('codeStyle'), style), made_, own_, el('br')];
+  show(true, hero(t('setupTitle')), form(async () => {
+    await api('setup', { setup_code: setupCode, password: password.value, email: email.value, code: style.value === 'own' ? own.value : made });
+    await start();
+  }, t('finish'), account, el('h3', {}, t('passwordTitle')), field(t('password'), password, t('passwordHelp')), meter(password, 'password', setupCode), el('br')));
+  if (!hasCode) make().catch(() => {});
+}
+function login() {
+  const password = el('input', { type: 'password', autocomplete: 'current-password', required: true, id: 'password' });
+  show(true, hero(t('signIn')), form(async () => { await api('login', { password: password.value }); await start(); }, t('signIn'), field(t('password'), password)));
+  password.focus();
+}
+
+let refresh, view = 0;
+function open(name) {
+  clearTimeout(refresh); ++view;
+  for (const b of top_.querySelectorAll('[data-page]')) b.toggleAttribute('aria-current', false), b.dataset.page === name && b.setAttribute('aria-current', 'page');
+  return { libraries, devices }[name]();
+}
+const count = n => n === 1 ? t('video') : t('videos', { n: n.toLocaleString() });
+async function libraries() {
+  const list = el('div'), n = notice(), scan = el('button', { onclick: async () => { try { await api('scan', {}); setTimeout(draw, 150); } catch (e) { tell(n, e); } } }, t('scan'));
+  const name = el('input', { required: true, maxLength: 100, id: 'name' }), type = el('select', { id: 'type' }, ['films', 'tv', 'home'].map(v => el('option', { value: v }, t(v)))), folders = el('textarea', { rows: 2, required: true, spellcheck: false, id: 'folders' });
+  const add = form(async () => { await api('libraries', { name: name.value.trim(), type: type.value, folders: folders.value.split('\n').map(s => s.trim()).filter(Boolean) }); name.value = folders.value = ''; setTimeout(draw, 150); },
+    t('add'), el('h3', {}, t('addLibrary')), field(t('name'), name), field(t('type'), type), field(t('folders'), folders, t('readOnly')));
+  show(false, el('div', { className: 'row' }, el('h1', { className: 'grow' }, t('libraries')), scan), n, list, add);
+  const mine = view;
+  async function draw() {
+    clearTimeout(refresh);
+    let r; try { r = await api('libraries'); } catch (e) { if (mine === view) tell(n, e); return; }
+    if (mine !== view) return;
+    scan.disabled = r.scanning; scan.textContent = t(r.scanning ? 'scanning' : 'scan');
+    list.replaceChildren(...(r.libraries.length ? r.libraries.map(l => el('section', { className: 'card' }, el('div', { className: 'row' },
+      el('div', { className: 'grow' }, el('h3', {}, l.name), el('div', { className: 'dim' }, `${t(l.type)} · ${count(l.count)}`),
+        l.unplayable > 0 && el('small', {}, t('unplayable', { n: l.unplayable })), l.folders.map(f => el('div', {}, el('small', {}, f.path), !f.available && el('div', {}, '⚠ ' + t('unavailable')))),
+        r.lookups && l.type !== 'home' && el('label', { className: 'check' }, el('input', { type: 'checkbox', checked: l.online, onchange: async e => { try { await api('libraries/online', { id: l.id, online: e.target.checked }); } catch (x) { tell(n, x); } draw(); } }), el('span', {}, t('online')), el('small', {}, t('onlineHelp')))),
+      el('button', { onclick: () => items(l) }, t('view')),
+      el('button', { onclick: async () => { if (confirm(t('confirmRemove', { name: l.name }))) { try { await api('libraries/remove', { id: l.id }); draw(); } catch (e) { tell(n, e); } } } }, t('remove'))))) : [el('p', { className: 'dim' }, t('noLibraries'))]));
+    if (r.scanning) refresh = setTimeout(draw, 1000);
+  }
+  await draw();
+}
+async function items(l) {
+  clearTimeout(refresh); const mine = ++view;
+  const r = await api('items?' + l.id);
+  if (mine !== view) return;
+  show(false, el('div', { className: 'row' }, el('h1', { className: 'grow' }, l.name), el('button', { onclick: () => open('libraries') }, t('back'))), el('div', { className: 'grid' }, r.items.map(i => el('article', {},
+    i.artwork ? el('img', { className: 'poster', src: '/api/art?' + i.id, alt: '', loading: 'lazy' }) : el('div', { className: 'poster' }, i.show || i.title),
+    el('strong', {}, i.title), el('div', {}, el('small', {}, [i.show, i.episode ? t('episode', { s: i.season, e: i.episode }) : '', i.year || '', i.certificate, i.rating ? '★ ' + i.rating.toFixed(1) : ''].filter(Boolean).join(' · '))),
+    i.genres.length > 0 && el('div', {}, el('small', {}, i.genres.join(', '))), i.subtitles.length > 0 && el('div', {}, el('small', {}, t('subtitles', { list: i.subtitles.join(', ') }))),
+    l.type === 'films' && l.online && el('button', { onclick: async () => { const v = prompt(t('fixPrompt'), i.imdb || ''); if (v === null) return; try { await api('items/match', { id: i.id, imdb: v.trim() }); setTimeout(() => items(l), 4000); } catch (e) { alert(e.message); } } }, t('fixMatch'))))),
+    l.online && el('p', {}, el('small', {}, t('credit'))));
+}
+async function devices() {
+  const list = el('div'), n = notice(), mine = view;
+  show(false, el('h1', {}, t('devices')), n, list);
+  const act = (path, body) => async () => { try { await api('devices/' + path, body); n.hidden = true; } catch (e) { tell(n, e); } draw(); };
+  let last = '';
+  async function draw() {
+    clearTimeout(refresh);
+    try {
+      const { devices: ds } = await api('devices');
+      if (mine !== view) return;
+      if (JSON.stringify(ds) !== last) {  // leave the page alone, and the keyboard focus with it, unless something changed
+        last = JSON.stringify(ds);
+        list.replaceChildren(...(ds.length ? ds.sort((a, b) => b.status.localeCompare(a.status)).map(d => el('section', { className: 'card row' },
+          el('div', { className: 'grow' }, el('h3', {}, d.name), el('div', { className: 'dim' }, t(d.status === 'pending' ? 'waiting' : 'approved')),
+            d.status === 'pending' && el('div', {}, el('div', { className: 'number' }, d.number.slice(0, 3) + ' ' + d.number.slice(3)), t('compare'))),
+          d.status === 'pending' && el('button', { className: 'primary', onclick: act('approve', { id: d.id, number: d.number }) }, t('approve')),
+          el('button', { onclick: () => (d.status === 'pending' || confirm(t('confirmRevoke', { name: d.name }))) && act('revoke', { id: d.id })() }, t(d.status === 'pending' ? 'reject' : 'revoke')))) : [el('p', { className: 'dim' }, t('noDevices'))]));
+      }
+    } catch (e) { if (mine !== view) return; tell(n, e); }
+    refresh = setTimeout(draw, 2000);
+  }
+  await draw();
+}
+async function start() {
+  clearTimeout(refresh); ++view;
+  top_.replaceChildren();
+  let s; try { s = await api('state'); } catch (e) { const n = notice(); show(true, hero(''), n); tell(n, e); return; }
+  if (s.phase === 'setup') return setup(s.has_code);
+  if (s.phase === 'login') return login();
+  top_.append(el('div', { className: 'brand' }, el('img', { src: '/logo.png', alt: '' }), 'Zest'), ...['libraries', 'devices'].map(p => el('button', { 'data-page': p, onclick: () => open(p) }, t(p))),
+    el('button', { onclick: async () => { try { await api('logout', {}); } catch {} start(); } }, t('signOut')));
+  await open('libraries');
+}
+start();

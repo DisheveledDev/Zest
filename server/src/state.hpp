@@ -12,9 +12,15 @@ struct Device { std::string id, name, status, number; int64_t requested = 0; }; 
 // running server and the command line at the same time.
 class State {
  public:
-  explicit State(fs::path dir) : dir_(std::move(dir)) {}
+  explicit State(fs::path dir);
   bool exists() const { return fs::exists(dir_ / "server.json"); }
   void create(const Config& c);
+  void setAccount(const AccountKeys& k);         // replaces the private code; paired devices keep working
+  bool hasPassword() const { return fs::exists(dir_ / "admin.json"); }
+  void setPassword(const std::string& password);
+  bool checkPassword(const std::string& password) const;
+  std::string passwordId() const;                // changes whenever the password does
+  const fs::path& dir() const { return dir_; }
   Config load() const;
   std::vector<Device> devices() const;
   std::optional<Device> device(const std::string& id) const;

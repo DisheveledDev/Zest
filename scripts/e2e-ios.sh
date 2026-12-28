@@ -17,7 +17,7 @@ ffmpeg -v error -f lavfi -i testsrc2=size=1280x720:rate=30:duration=60 -f lavfi 
 wait $B; wait $S; wait $F
 Z() { ./build/zestd --data-dir "$W/data" "$@"; }
 CODE=$(echo tester@example.com | Z setup --media "$W/media" | sed -n 's/.*Private code: //p')
-./build/zestd --data-dir "$W/data" run --port 42429 > "$OUT/server.log" 2>&1 & SERVER=$!
+./build/zestd --data-dir "$W/data" run --port 42429 --no-admin > "$OUT/server.log" 2>&1 & SERVER=$!
 ( while sleep 0.5; do ID=$(Z devices | awk '$2=="pending"{print $1}' | head -1); if [ -n "$ID" ]; then sleep 3; Z devices >> "$OUT/server.log"; Z approve "$ID" >> "$OUT/server.log"; fi; done ) & APPROVER=$!
 TEST_RUNNER_ZEST_CODE="$CODE" TEST_RUNNER_ZEST_EMAIL=tester@example.com xcodebuild test-without-building "${BUILD[@]}" -resultBundlePath "$OUT/result.xcresult"
 xcrun xcresulttool export attachments --path "$OUT/result.xcresult" --output-path "$OUT/shots" >/dev/null

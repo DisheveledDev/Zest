@@ -1,0 +1,106 @@
+#include <unistd.h>
+#include <fstream>
+#include <functional>
+#include <iostream>
+#include "catalog.hpp"
+#include "server.hpp"
+#include "strength.hpp"
+using namespace zest;
+static int failures = 0, checks = 0;
+#define CHECK(x) do { ++checks; if (!(x)) { ++failures; std::cerr << "FAIL line " << __LINE__ << ": " #x "\n"; } } while (0)
+static bool throws(const std::function<void()>& f) { try { f(); return false; } catch (const Error&) { return true; } }
+static void put(const fs::path& p, const std::string& s) { fs::create_directories(p.parent_path()); std::ofstream(p) << s; }
+static void film(const char* file, const char* title, int year) {
+  auto p = parseName(file, "films"); ++checks;
+  if (p.title != title || p.year != year) { ++failures; std::cerr << file << " -> '" << p.title << "' " << p.year << "\n"; }
+}
+static void tv(const char* file, const char* show, int s, int e, const char* title) {
+  auto p = parseName(file, "tv"); ++checks;
+  if (p.show != show || p.season != s || p.episode != e || p.title != title) { ++failures; std::cerr << file << " -> '" << p.show << "' " << p.season << "x" << p.episode << " '" << p.title << "'\n"; }
+}
+int main() {
+  film("The Matrix (1999).mp4", "The Matrix", 1999);
+  film("The.Matrix.1999.1080p.BluRay.x264.mkv", "The Matrix", 1999);
+  film("2001 A Space Odyssey (1968).mp4", "2001 A Space Odyssey", 1968);
+  film("1917 (2019).mp4", "1917", 2019);
+  film("1917.mp4", "1917", 0);
+  film("Blade Runner 2049 (2017)/Blade Runner 2049 (2017).mkv", "Blade Runner 2049", 2017);
+  film("Up.mp4", "Up", 0);
+  film("Alien.720p.mkv", "Alien", 0);
+  tv("Doctor Who (2005)/Season 1/Doctor Who S01E02 The End of the World.mp4", "Doctor Who", 1, 2, "The End of the World");
+  tv("the.office.s02e11.720p.web.mkv", "the office", 2, 11, "Episode 11");
+  tv("Firefly/1x03 - Bushwhacked.mkv", "Firefly", 1, 3, "Bushwhacked");
+  tv("Planet Earth/Extras.mp4", "Planet Earth", 0, 0, "Extras");
+  CHECK(parseName("2019/Beach.day.1999.mov", "home").title == "Beach.day.1999");
+
+  for (auto weak : {"", "letmein1234", "sheep grass fence turtle", "password password password password", "12345678901234567890", "11111111111111111111", "qwertyuiopasdfghjklzxcvbnm", "P@ssw0rd1999!", "abcabcabcabcabcabcabcabc", "25121990 01011980", "25121990010119802512", "251219900101198031121975", "12345678900987654321", "19841985198619871988"}) {
+    auto s = estimate(weak); ++checks;
+    if (s.bits >= kMinCodeBits || s.reasons.empty()) { ++failures; std::cerr << "too generous: " << weak << " " << s.bits << "\n"; }
+  }
+  for (auto strong : {"83920174650291847362", "vK9#tQ2m!xR7zL4w", "marmalade trombone glacier pickle observatory lantern waffle"}) {
+    auto s = estimate(strong); ++checks;
+    if (s.bits < kMinCodeBits) { ++failures; std::cerr << "too harsh: " << strong << " " << s.bits << "\n"; }
+  }
+  int passed = 0;  // random codes typed in by hand should nearly always be accepted
+  for (int i = 0; i < 2000; ++i) passed += estimate(normaliseCode(generateCode("number"))).bits >= kMinCodeBits;
+  CHECK(passed > 1900);
+  std::cout << "random 20-digit codes accepted: " << passed / 20.0 << "%\n";
+  CHECK(estimate("letmein1234").bits < 20);
+  CHECK(estimate(std::string(100000, 'x')).bits < kMinCodeBits);
+
+  auto n = parseNfo("<?xml version=\"1.0\"?><movie><actor><name>Ann &amp; Co</name><role>Lead</role><title>no</title></actor><title>Tom &lt;3</title><year>2004</year><rating>7.5</rating><genre>Drama</genre><genre>War</genre><plot><![CDATA[A plot]]></plot></movie>");
+  CHECK(n && n->year == 2004 && n->rating == 7.5 && n->genres.size() == 2 && n->plot == "A plot" && n->cast.size() == 1 && n->cast[0].first == "Ann & Co");
+  CHECK(!parseNfo("https://example.com/title/1") && !parseNfo(""));
+  CHECK(parseNfo("<movie><title>unclosed")->title.empty());
+
+  char tmpl[] = "/tmp/zest-test-XXXXXX";
+  fs::path dir = fs::canonical(::mkdtemp(tmpl)), films = dir / "films", shows = dir / "tv";
+  struct Clean { fs::path p; ~Clean() { fs::remove_all(p); } } clean{dir};
+  put(films / "The Matrix (1999)/The Matrix (1999).mp4", "0123456789");
+  put(films / "The Matrix (1999)/The Matrix (1999).en.srt", "x");
+  put(films / "The Matrix (1999)/The Matrix (1999).nfo", "<movie><title>The Matrix</title><genre>Science Fiction</genre><plot>Neo.</plot></movie>");
+  put(films / "The Matrix (1999)/poster.jpg", std::string("\xff\xd8\xff\xe0", 4) + "jpegdata");
+  put(films / "Old.avi", "x"); put(films / "notes.txt", "secret"); put(films / ".hidden.mp4", "x"); put(dir / "outside.mp4", "secret");
+  fs::create_symlink(dir / "outside.mp4", films / "Link.mp4");
+  put(shows / "Show/Season 1/S01E01.mp4", "x");
+  Catalog c(dir / "library.db");
+  auto id = c.addLibrary("Films", "films", {films.string()});
+  c.addLibrary("TV", "tv", {shows.string()});
+  CHECK(throws([&] { c.addLibrary("x", "films", {films.string()}); }));                        // already used
+  CHECK(throws([&] { c.addLibrary("x", "films", {dir.string()}); }));                          // contains one
+  CHECK(throws([&] { c.addLibrary("x", "films", {(films / "The Matrix (1999)").string()}); })); // inside one
+  CHECK(throws([&] { c.addLibrary("x", "films", {"/"}); }));
+  CHECK(throws([&] { c.addLibrary("x", "music", {shows.string()}); }));
+  c.scan();
+  CHECK(c.items(id, false).size() == 2 && c.items(id, true).size() == 1 && c.items(std::nullopt, false).size() == 3);
+  auto m = c.items(id, true)[0];
+  CHECK(m["title"] == "The Matrix" && m["year"] == 1999 && m["summary"] == "Neo." && m["genres"][0] == "Science Fiction" && m["subtitles"][0] == "en" && m["artwork"] == true);
+  auto mid = m["id"].get<std::string>();
+  CHECK(str(c.read(mid, 2, 3)) == "234");
+  CHECK(throws([&] { c.read(mid, 10, 1); }) && throws([&] { c.read("../notes.txt", 0, 1); }));
+  CHECK(c.artwork(mid) && c.artwork(mid)->first == "image/jpeg");
+  put(films / "The Matrix (1999)/The Matrix (1999).nfo", "<movie><title>Changed</title></movie>");
+  c.scan();
+  CHECK(c.items(id, true)[0]["title"] == "Changed" && c.items(id, true)[0]["genres"].empty());
+  fs::rename(films, dir / "unplugged");
+  c.scan();
+  CHECK(c.items(id, false).size() == 2 && c.libraries()[0]["folders"][0]["available"] == false);  // a missing drive loses nothing
+  fs::create_directory(films);
+  c.scan();
+  CHECK(c.items(id, false).size() == 2);                                                          // nor does an empty mount point
+  fs::remove(films); fs::rename(dir / "unplugged", films); fs::remove(films / "Old.avi");
+  c.scan();
+  CHECK(c.items(id, false).size() == 1 && c.libraries()[0]["folders"][0]["available"] == true);
+  fs::remove(films / "The Matrix (1999)/The Matrix (1999).mp4"); fs::create_symlink(dir / "outside.mp4", films / "The Matrix (1999)/The Matrix (1999).mp4");
+  CHECK(throws([&] { c.read(mid, 0, 6); }));                                                      // swapped for a link outside
+  CHECK(c.removeLibrary(id) && !c.removeLibrary(id) && c.items(std::nullopt, false).size() == 1 && fs::exists(films / "notes.txt"));
+
+  State st(dir / "state");
+  CHECK(!st.checkPassword(""));
+  st.setPassword("one"); auto a = st.passwordId();
+  CHECK(st.checkPassword("one") && !st.checkPassword("two"));
+  st.setPassword("two");
+  CHECK(st.checkPassword("two") && !st.checkPassword("one") && st.passwordId() != a);
+  std::cout << checks - failures << "/" << checks << " checks passed\n";
+  return failures != 0;
+}

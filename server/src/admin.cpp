@@ -1,0 +1,287 @@
+#include <arpa/inet.h>
+#include <netinet/tcp.h>
+#include <openssl/err.h>
+#include <openssl/pem.h>
+#include <openssl/ssl.h>
+#include <openssl/x509v3.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <deque>
+#include <iostream>
+#include <map>
+#include <mutex>
+#include <sstream>
+#include <thread>
+#include "assets.hpp"
+#include "http.hpp"
+#include "server.hpp"
+#include "strength.hpp"
+
+// The web admin. Small on purpose: one request per connection, fixed routes, JSON in and out.
+namespace zest {
+namespace {
+using Clock = std::chrono::steady_clock;
+
+class Attempts {  // failed logins and setup codes
+ public:
+  bool allowed(const std::string& peer) { std::lock_guard l(m_); prune(); return fails_.size() < 30 && mine(peer) < 5; }
+  void failed(const std::string& peer) { std::lock_guard l(m_); fails_.push_back({Clock::now(), peer}); }
+ private:
+  std::mutex m_;
+  std::deque<std::pair<Clock::time_point, std::string>> fails_;
+  void prune() { while (!fails_.empty() && Clock::now() - fails_.front().first > std::chrono::minutes(5)) fails_.pop_front(); }
+  size_t mine(const std::string& p) { size_t n = 0; for (auto& f : fails_) n += f.second == p; return n; }
+};
+
+class Admin {
+ public:
+  Admin(State& s, Catalog& c, bool lookups) : state_(s), catalog_(c), lookups_(lookups) {
+    if (!state_.exists() || !state_.hasPassword()) {
+      for (int i = 0; i < 8; ++i) setupCode_ += char('0' + randomBelow(10));
+      std::cout << "One-time setup code: " << setupCode_.substr(0, 4) << " " << setupCode_.substr(4) << std::endl;
+    }
+  }
+  Response handle(const Request& r) {
+    checkOrigin(r);
+    if (r.method == "GET" && !r.path.starts_with("/api/")) return page(r.path);
+    if (r.method == "GET" && r.path == "/api/state") return json({{"phase", phase(r)}, {"has_code", state_.exists()}});
+    Json in = Json::object();
+    if (r.method == "POST") {
+      in = Json::parse(r.body, nullptr, false);
+      if (!in.is_object()) throw Refuse{400, "bad_request"};
+    }
+    auto p = r.method + " " + r.path;
+    if (p == "POST /api/login") return login(r, in);
+    if (p == "POST /api/setup" || p == "POST /api/setup/check" || p == "POST /api/generate" || p == "POST /api/strength") return setup(r, in, p);
+
+    auto token = session(r);
+    if (token.empty()) throw Refuse{401, "login"};
+    if (p == "POST /api/logout") { std::lock_guard l(m_); sessions_.erase(token); auto o = json(Json::object()); o.cookie = "zest=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict"; return o; }
+    if (p == "GET /api/libraries") return json({{"libraries", catalog_.libraries()}, {"scanning", catalog_.scanning()}, {"lookups", lookups_}});
+    if (p == "POST /api/libraries") {
+      try { catalog_.addLibrary(in.at("name"), in.at("type"), in.at("folders").get<std::vector<std::string>>()); }
+      catch (const Error& e) { throw Refuse{400, std::string("library_") + e.what()}; }
+      scanSoon();
+      return json(Json::object());
+    }
+    if (p == "POST /api/libraries/remove") { if (!catalog_.removeLibrary(in.at("id").get<int64_t>())) throw Refuse{404, "not_found"}; return json(Json::object()); }
+    if (p == "POST /api/libraries/online") {
+      bool on = in.at("online");
+      if (on && !lookups_) throw Refuse{409, "no_lookups"};
+      if (!catalog_.setOnline(in.at("id").get<int64_t>(), on)) throw Refuse{400, "bad_request"};
+      return json(Json::object());
+    }
+    if (p == "POST /api/items/match") {
+      std::string imdb = in.at("imdb");
+      if (!imdb.empty() && (!imdb.starts_with("tt") || imdb.size() < 9 || imdb.size() > 12 || imdb.find_first_not_of("0123456789", 2) != imdb.npos)) throw Refuse{400, "bad_imdb"};
+      if (!catalog_.setMatch(in.at("id"), imdb)) throw Refuse{404, "not_found"};
+      return json(Json::object());
+    }
+    if (p == "POST /api/scan") { scanSoon(); return json(Json::object()); }
+    if (p == "GET /api/items") return json({{"items", catalog_.items(id(r.query), false)}});
+    if (p == "GET /api/art") {
+      auto a = catalog_.artwork(r.query);
+      if (!a) throw Refuse{404, "not_found"};
+      return {200, a->first, str(a->second), ""};
+    }
+    if (p == "GET /api/devices") {
+      Json out = Json::array();
+      if (state_.exists()) for (auto& d : state_.devices()) out.push_back({{"id", d.id}, {"name", d.name}, {"status", d.status}, {"number", d.number}});
+      return json({{"devices", out}});
+    }
+    if (p == "POST /api/devices/approve" || p == "POST /api/devices/revoke") {
+      std::string m, d = in.at("id");
+      // The number is checked too, so a device that re-requested cannot be approved by mistake.
+      if (p.ends_with("approve")) { auto x = state_.device(d); if (!x || x->number != in.at("number").get<std::string>()) throw Refuse{409, "device_changed"}; }
+      if (d.size() != 64 || !(p.ends_with("approve") ? state_.approve(d, m) : state_.remove(d, m))) throw Refuse{404, "not_found"};
+      return json(Json::object());
+    }
+    throw Refuse{404, "not_found"};
+  }
+  void scanSoon() { { std::lock_guard l(scanM_); scanWanted_ = true; } scanCv_.notify_one(); }
+  [[noreturn]] void scanLoop() {
+    for (;;) {
+      try { catalog_.scan(); } catch (const std::exception& e) { std::cerr << "Scan failed: " << e.what() << "\n"; }
+      std::unique_lock l(scanM_);
+      scanCv_.wait_for(l, std::chrono::minutes(15), [&] { return scanWanted_; });
+      scanWanted_ = false;
+    }
+  }
+
+ private:
+  State& state_;
+  Catalog& catalog_;
+  const bool lookups_;
+  std::mutex m_, slow_, scanM_;
+  std::condition_variable scanCv_;
+  bool scanWanted_ = false;
+  std::string setupCode_, offered_;
+  struct Session { Clock::time_point until; std::string password; };
+  std::map<std::string, Session> sessions_;  // keyed by hash of the cookie
+  Attempts attempts_;
+
+  static Response json(const Json& j) { return jsonResponse(j); }
+  static int64_t id(const std::string& s) { if (s.empty() || s.size() > 12 || s.find_first_not_of("0123456789") != s.npos) throw Refuse{400, "bad_request"}; return std::stoll(s); }
+  static Response page(const std::string& path) {
+    static const std::map<std::string, std::pair<const char*, const char*>> files{
+        {"/", {"index.html", "text/html; charset=utf-8"}}, {"/app.js", {"app.js", "text/javascript; charset=utf-8"}}, {"/strings.js", {"strings.js", "text/javascript; charset=utf-8"}},
+        {"/style.css", {"style.css", "text/css; charset=utf-8"}}, {"/logo.png", {"zestdeck-logo.png", "image/png"}}, {"/font.ttf", {"SpaceGrotesk.ttf", "font/ttf"}}};
+    auto f = files.find(path);
+    if (f == files.end()) throw Refuse{404, "not_found"};
+    return {200, f->second.second, assetText(f->second.first), ""};
+  }
+  // Stops other websites using a visitor's browser to reach this page.
+  static void checkOrigin(const Request& r) {
+    auto h = r.headers.find("host");
+    if (h == r.headers.end()) throw Refuse{421, "host"};
+    auto host = lower(h->second);
+    if (host.starts_with("[")) { auto e = host.find(']'); if (e == host.npos) throw Refuse{421, "host"}; host = host.substr(1, e - 1); }
+    else if (auto c = host.rfind(':'); c != host.npos) host = host.substr(0, c);
+    in_addr v4; in6_addr v6;
+    char name[256] = "";
+    ::gethostname(name, sizeof name - 1);
+    // IP addresses cannot be hijacked by DNS; public domain names can.
+    bool good = host == "localhost" || (host.ends_with(".local") && host.size() > 6) || host == lower(name) || ::inet_pton(AF_INET, host.c_str(), &v4) == 1 || ::inet_pton(AF_INET6, host.c_str(), &v6) == 1;
+    if (!good) throw Refuse{421, "host"};
+    if (r.method == "GET") return;
+    auto get = [&](const char* k) { auto i = r.headers.find(k); return i == r.headers.end() ? std::string() : i->second; };
+    if (r.method != "POST") throw Refuse{405, "bad_request"};
+    if (get("x-zest") != "1" || !get("content-type").starts_with("application/json")) throw Refuse{403, "origin"};
+    if (auto o = get("origin"); !o.empty() && lower(o) != "https://" + lower(h->second)) throw Refuse{403, "origin"};
+  }
+  std::string session(const Request& r) {
+    auto c = r.headers.find("cookie");
+    if (c == r.headers.end()) return "";
+    std::istringstream in(c->second);
+    std::string part;
+    while (std::getline(in, part, ';')) {
+      part.erase(0, part.find_first_not_of(' '));
+      if (!part.starts_with("zest=")) continue;
+      auto key = hex(sha256(bytes(part.substr(5))));
+      auto current = state_.passwordId();
+      std::lock_guard l(m_);
+      auto s = sessions_.find(key);
+      if (s != sessions_.end() && s->second.until > Clock::now() && s->second.password == current) return key;
+    }
+    return "";
+  }
+  std::string phase(const Request& r) {
+    if (!state_.exists() || !state_.hasPassword()) return "setup";
+    return session(r).empty() ? "login" : "ready";
+  }
+  Response signedIn() {
+    auto token = hex(randomBytes(32));
+    auto password = state_.passwordId();
+    std::lock_guard l(m_);
+    std::erase_if(sessions_, [](auto& s) { return s.second.until < Clock::now(); });
+    sessions_[hex(sha256(bytes(token)))] = {Clock::now() + std::chrono::hours(12), password};
+    auto o = json(Json::object());
+    o.cookie = "zest=" + token + "; Path=/; Max-Age=43200; Secure; HttpOnly; SameSite=Strict";
+    return o;
+  }
+  Response login(const Request& r, const Json& in) {
+    if (!state_.exists() || !state_.hasPassword()) throw Refuse{409, "setup"};
+    std::lock_guard one(slow_);  // one slow hash at a time, so logins cannot exhaust memory or race the limit
+    if (!attempts_.allowed(r.peer)) throw Refuse{429, "too_many"};
+    if (!state_.checkPassword(in.at("password"))) { attempts_.failed(r.peer); throw Refuse{403, "wrong_password"}; }
+    return signedIn();
+  }
+  Response setup(const Request& r, const Json& in, const std::string& p) {
+    std::lock_guard one(slow_);
+    if (state_.exists() && state_.hasPassword()) throw Refuse{409, "already_setup"};
+    if (!attempts_.allowed(r.peer)) throw Refuse{429, "too_many"};
+    std::string code = in.at("setup_code");
+    std::erase_if(code, [](char c) { return c == ' ' || c == '-'; });
+    if (setupCode_.empty() || !equal(bytes(code), bytes(setupCode_))) { attempts_.failed(r.peer); throw Refuse{403, "wrong_setup_code"}; }
+    if (p == "POST /api/setup/check") return json(Json::object());
+    if (p == "POST /api/generate") {
+      std::string style = in.at("style");
+      if (style != "words" && style != "number") throw Refuse{400, "bad_request"};
+      offered_ = generateCode(style);
+      return json({{"code", offered_}});
+    }
+    auto describe = [](const Strength& s, double need) { return Json{{"bits", s.bits}, {"ok", s.bits >= need}, {"years", yearsToGuess(s.bits)}, {"reasons", s.reasons}}; };
+    if (p == "POST /api/strength") {
+      std::string text = in.at("text");
+      if (in.at("kind") == "password") return json(describe(estimate(text), kMinPasswordBits));
+      if (!offered_.empty() && normaliseCode(text) == normaliseCode(offered_)) return json(describe({64.6, {}}, kMinCodeBits));  // made at random by us
+      return json(describe(estimate(normaliseCode(text)), kMinCodeBits));
+    }
+    std::string password = in.at("password");
+    if (password.size() > 1024 || estimate(password).bits < kMinPasswordBits) throw Refuse{400, "weak_password"};
+    if (!state_.exists()) {
+      std::string email = in.at("email"), secret = in.at("code");
+      if (normaliseEmail(email).find('@') == std::string::npos || email.size() > 320) throw Refuse{400, "bad_email"};
+      bool ours = !offered_.empty() && normaliseCode(secret) == normaliseCode(offered_);
+      if (secret.size() > 1024 || (!ours && estimate(normaliseCode(secret)).bits < kMinCodeBits)) throw Refuse{400, "weak_code"};
+      auto k = deriveAccount(email, secret);
+      auto me = Identity::generate();
+      state_.setPassword(password);  // first: the server starts as soon as the rest exists
+      state_.create({me.ed.seedBytes(), me.mldsa.seedBytes(), randomBytes(32), k.lookup, k.record, k.pairing, ""});
+    } else state_.setPassword(password);
+    setupCode_.clear(); offered_.clear();
+    return signedIn();
+  }
+};
+
+using KeyPtr = std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)>;
+using CertPtr = std::unique_ptr<X509, decltype(&X509_free)>;
+void makeCertificate(const fs::path& file) {
+  KeyPtr k(EVP_PKEY_Q_keygen(nullptr, nullptr, "EC", "P-256"), EVP_PKEY_free);
+  CertPtr c(X509_new(), X509_free);
+  if (!k || !c) throw Error("cannot make a certificate");
+  X509_set_version(c.get(), 2);
+  auto serial = randomBytes(8);
+  ASN1_INTEGER_set_uint64(X509_get_serialNumber(c.get()), readBe64(serial.data()) >> 1);
+  X509_gmtime_adj(X509_getm_notBefore(c.get()), -86400);
+  X509_gmtime_adj(X509_getm_notAfter(c.get()), 800L * 86400);
+  X509_set_pubkey(c.get(), k.get());
+  std::unique_ptr<X509_NAME, decltype(&X509_NAME_free)> n(X509_NAME_new(), X509_NAME_free);
+  X509_NAME_add_entry_by_txt(n.get(), "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char*>("Zest server"), -1, -1, 0);
+  X509_set_subject_name(c.get(), n.get());
+  X509_set_issuer_name(c.get(), n.get());
+  for (auto [nid, v] : {std::pair{NID_basic_constraints, "critical,CA:FALSE"}, {NID_ext_key_usage, "serverAuth"}, {NID_subject_alt_name, "DNS:localhost,IP:127.0.0.1"}}) {
+    auto e = X509V3_EXT_conf_nid(nullptr, nullptr, nid, v);
+    if (!e || !X509_add_ext(c.get(), e, -1)) throw Error("cannot make a certificate");
+    X509_EXTENSION_free(e);
+  }
+  if (!X509_sign(c.get(), k.get(), EVP_sha256())) throw Error("cannot make a certificate");
+  auto old = ::umask(077);
+  FILE* f = ::fopen(file.c_str(), "w");
+  ::umask(old);
+  bool good = f && PEM_write_PrivateKey(f, k.get(), nullptr, nullptr, 0, nullptr, nullptr) && PEM_write_X509(f, c.get());
+  if (f) good = !::fclose(f) && good;
+  if (!good) throw Error("cannot save the certificate");
+}
+SSL_CTX* tls(const fs::path& file) {
+  auto ctx = SSL_CTX_new(TLS_server_method());
+  SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION);
+  auto load = [&] {
+    if (SSL_CTX_use_PrivateKey_file(ctx, file.c_str(), SSL_FILETYPE_PEM) != 1 || SSL_CTX_use_certificate_file(ctx, file.c_str(), SSL_FILETYPE_PEM) != 1) return false;
+    int days = 0, seconds = 0;
+    return ASN1_TIME_diff(&days, &seconds, nullptr, X509_get0_notAfter(SSL_CTX_get0_certificate(ctx))) == 1 && days > 30;
+  };
+  if (!fs::exists(file) || !load()) { ERR_clear_error(); makeCertificate(file); if (!load()) throw Error("cannot load the certificate"); }
+  unsigned char d[32]; unsigned n = 0;
+  X509_digest(SSL_CTX_get0_certificate(ctx), EVP_sha256(), d, &n);
+  std::cout << "Web admin certificate fingerprint (SHA-256): " << hex(Bytes(d, d + n)) << std::endl;
+  return ctx;
+}
+
+}  // namespace
+
+void serveAdmin(State& state, Catalog& catalog, uint16_t port, bool loopbackOnly, bool lookups) {
+  auto ctx = tls(state.dir() / "admin.pem");
+  int fd = listenOn(port, loopbackOnly);
+  auto admin = std::make_shared<Admin>(state, catalog, lookups);
+  char name[256] = "";
+  ::gethostname(name, sizeof name - 1);
+  std::cout << "Web admin: https://" << (loopbackOnly ? "localhost" : name) << ":" << port << std::endl;
+  std::thread([admin] { admin->scanLoop(); }).detach();
+  std::thread([=] { serveHttps(fd, ctx, true, [admin](const Request& r) { return admin->handle(r); }); }).detach();
+}
+}  // namespace zest

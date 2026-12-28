@@ -1,0 +1,45 @@
+#pragma once
+#include <atomic>
+#include <filesystem>
+#include <mutex>
+#include <optional>
+#include "zest/protocol.hpp"
+struct sqlite3;
+
+namespace zest {
+namespace fs = std::filesystem;
+struct Parsed { std::string title, show; int year = 0, season = 0, episode = 0; };
+Parsed parseName(const fs::path& relative, const std::string& type);
+struct Nfo { std::string title, plot, certificate; int year = 0; double rating = 0; std::vector<std::string> genres; std::vector<std::pair<std::string, std::string>> cast; };
+std::optional<Nfo> parseNfo(const std::string& xml);
+
+// The library database. Media folders are only ever read.
+class Catalog {
+ public:
+  explicit Catalog(const fs::path& file);
+  ~Catalog();
+  Catalog(const Catalog&) = delete;
+  int64_t addLibrary(const std::string& name, const std::string& type, const std::vector<std::string>& folders);
+  bool removeLibrary(int64_t id);  // forgets the library; the files are untouched
+  Json libraries();
+  Json items(std::optional<int64_t> library, bool playableOnly);
+  bool setOnline(int64_t library, bool on);  // home videos are always refused
+  // One thing to look up. Holds everything that leaves this machine, and nothing else.
+  struct Lookup { std::string key; Json request; };
+  std::vector<Lookup> wanted(size_t limit);  // in random order
+  bool stillWanted(const std::string& key);
+  void store(const std::string& key, const Json& reply);
+  bool setMatch(const std::string& item, const std::string& imdb);  // empty goes back to automatic
+  void scan();
+  bool scanning() const { return scanning_; }
+  Bytes read(const std::string& item, uint64_t offset, size_t length);
+  std::optional<std::pair<std::string, Bytes>> artwork(const std::string& item);  // {content type, data}
+ private:
+  sqlite3* db_ = nullptr;
+  std::recursive_mutex m_;
+  std::mutex scanLock_;
+  std::atomic<bool> scanning_{false};
+  void scanFolder(int64_t library, const std::string& type, const std::string& folder);
+  std::optional<fs::path> safePath(const std::string& column, const std::string& item);
+};
+}  // namespace zest

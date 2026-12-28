@@ -105,7 +105,7 @@ private final class Tap: Sendable {
     }
     let setup = try run(["setup", "--media", media.path, "--style", "number"], input: "me@example.com\n").1
     let code = try #require(setup.split(separator: "\n").first { $0.contains("Private code: ") }.map { String($0.split(separator: ": ").last!) })
-    let server = try run(["run", "--port", "\(port)", "--local-only", "--no-discovery"], wait: false).0
+    let server = try run(["run", "--port", "\(port)", "--local-only", "--no-discovery", "--no-admin"], wait: false).0
     defer { server.terminate() }
     try await Task.sleep(for: .seconds(1))
     let tap = try Tap(to: port)

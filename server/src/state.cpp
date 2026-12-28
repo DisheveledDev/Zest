@@ -51,12 +51,33 @@ void saveDevices(const fs::path& dir, const std::vector<Device>& ds) {
 }
 }  // namespace
 
-void State::create(const Config& c) {
+State::State(fs::path dir) : dir_(std::move(dir)) {
   fs::create_directories(dir_);
   ::chmod(dir_.c_str(), 0700);
+}
+void State::create(const Config& c) {
+  Lock l(dir_);
+  if (exists()) throw Error("already set up");
   writePrivate(dir_ / "server.json", {{"ed_seed", b64(c.edSeed)}, {"mldsa_seed", b64(c.mldsaSeed)}, {"access_key", b64(c.access)},
     {"lookup_id", b64(c.lookup)}, {"record_key", b64(c.record)}, {"pairing_key", b64(c.pairing)}, {"media", c.media}});
 }
+void State::setAccount(const AccountKeys& k) {
+  Lock l(dir_);
+  auto j = read(dir_ / "server.json");
+  j["lookup_id"] = b64(k.lookup); j["record_key"] = b64(k.record); j["pairing_key"] = b64(k.pairing);
+  writePrivate(dir_ / "server.json", j);
+}
+void State::setPassword(const std::string& p) {
+  auto salt = randomBytes(32), hash = argon2id(bytes(p), salt);
+  Lock l(dir_);
+  writePrivate(dir_ / "admin.json", {{"salt", b64(salt)}, {"hash", b64(hash)}});
+}
+bool State::checkPassword(const std::string& p) const {
+  if (!hasPassword()) return false;
+  auto j = read(dir_ / "admin.json");
+  return equal(argon2id(bytes(p), unb64(j.at("salt").get<std::string>())), unb64(j.at("hash").get<std::string>()));
+}
+std::string State::passwordId() const { return hasPassword() ? read(dir_ / "admin.json").at("salt").get<std::string>() : ""; }
 Config State::load() const {
   if (!exists()) throw Error("not set up yet: run 'zestd setup' first");
   auto j = read(dir_ / "server.json");
