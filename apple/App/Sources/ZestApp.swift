@@ -26,7 +26,10 @@ import ZestKit
     private(set) var client: ZestClient?
     private var pairing: Task<Void, Never>?
 
-    init() { if let s = SecretStore.load() { client = ZestClient(s); stage = .library } }
+    init() {
+        useZestTitles()
+        if let s = SecretStore.load() { client = ZestClient(s); stage = .library }
+    }
 
     func pair(email: String, code: String, address: String) {
         problem = nil
@@ -54,11 +57,11 @@ import ZestKit
 
     static func describe(_ e: Error) -> LocalizedStringResource {
         switch e as? ZestError {
-        case .wrongDetails: "The email or private code doesn't match this server."
-        case .wrongServer: "This isn't the server you paired with."
-        case .denied: "This device isn't approved. Ask the server's owner, or pair again."
-        case .notFound: "No Zest server was found. Check you're on the same network, and that Zest can use your local network in Settings."
-        default: "Couldn't reach your server. Check it's running and on the same network."
+        case .wrongDetails: "That email or private code doesn’t match this server."
+        case .wrongServer: "This isn’t the server you paired with. If you set the server up again, forget it here and pair again."
+        case .denied: "This device isn’t approved. Ask whoever runs the server to approve it, or pair again."
+        case .notFound: "Zest couldn’t find your server. Check that you’re on the same network, and that Local Network is on for Zest in Settings."
+        default: "Zest couldn’t reach your server. Check that it’s running and that you’re on the same network."
         }
     }
 }

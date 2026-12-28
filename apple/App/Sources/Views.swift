@@ -19,30 +19,37 @@ struct SetupView: View {
     @State private var manual = false
     var body: some View {
         ScrollView {
-            VStack(spacing: 18) {
-                Image("Logo").resizable().scaledToFit().frame(width: 96).accessibilityHidden(true)
-                VStack(spacing: 4) {
-                    Text(verbatim: "Zest").font(.zest(44, .largeTitle).weight(.semibold))
+            VStack(alignment: .leading, spacing: 20) {
+                HStack(spacing: 10) {
+                    Image("Logo").resizable().scaledToFit().frame(width: 44).accessibilityHidden(true)
+                    Text(verbatim: "Zest").font(.zest(24).weight(.semibold))
                     Text("by ZestDeck").font(.subheadline).foregroundStyle(Color.zestDim)
                 }
-                Text("Enter the email and private code from your server. They stay on this device.")
-                    .multilineTextAlignment(.center).foregroundStyle(Color.zestDim)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Pair with your server").font(.zest(34, .largeTitle).weight(.medium)).accessibilityAddTraits(.isHeader)
+                    Text("Use the email and private code from when you set up your server. They stay on this device.").foregroundStyle(Color.zestDim)
+                }
+                .padding(.top, 20)
                 if let p = model.problem { ProblemLabel(text: p) }
-                field { TextField("Email", text: $email).keyboardType(.emailAddress).accessibilityIdentifier("email") }
-                field { TextField("Private code", text: $code).accessibilityIdentifier("code") }
-                if manual { field { TextField("Server address", text: $address).keyboardType(.URL).accessibilityIdentifier("address") } }
+                field("Email") { TextField("Email", text: $email, prompt: Text(verbatim: "")).keyboardType(.emailAddress).textContentType(.emailAddress).accessibilityIdentifier("email") }
+                field("Private code") { TextField("Private code", text: $code, prompt: Text(verbatim: "")).accessibilityIdentifier("code") }
+                if manual { field("Server address") { TextField("Server address", text: $address, prompt: Text(verbatim: "192.168.1.20").foregroundStyle(Color.zestDim)).keyboardType(.URL).accessibilityIdentifier("address") } }
                 Button("Pair this device") { model.pair(email: email, code: code, address: manual ? address : "") }
-                    .buttonStyle(ZestButton()).disabled(!email.contains("@") || code.isEmpty).accessibilityIdentifier("pair")
-                Button(manual ? "Find my server automatically" : "Enter an address instead") { manual.toggle() }.font(.callout).accessibilityIdentifier("manual")
+                    .buttonStyle(ZestButton()).disabled(!email.contains("@") || code.isEmpty || (manual && address.isEmpty)).accessibilityIdentifier("pair").padding(.top, 4)
+                Button(manual ? "Find my server automatically" : "Enter the server’s address") { manual.toggle() }
+                    .font(.callout).foregroundStyle(Color.zestBright).frame(maxWidth: .infinity, minHeight: 44).accessibilityIdentifier("manual")
             }
             .padding(24).frame(maxWidth: 460).frame(maxWidth: .infinity)
         }
         .scrollDismissesKeyboard(.interactively).background(Color.zestNavy)
     }
-    private func field(@ViewBuilder _ f: () -> some View) -> some View {
-        f().textInputAutocapitalization(.never).autocorrectionDisabled().padding(14)
-            .background(Color.zestRaised, in: .rect(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.zestDim.opacity(0.32)))
+    private func field(_ label: LocalizedStringKey, @ViewBuilder _ f: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(label).font(.callout).accessibilityHidden(true)
+            f().textInputAutocapitalization(.never).autocorrectionDisabled().padding(14)
+                .background(Color.zestRaised, in: .rect(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.zestDim.opacity(0.55)))
+        }
     }
 }
 
@@ -50,17 +57,19 @@ struct WaitingView: View {
     @Environment(AppModel.self) private var model
     let number: String?
     var body: some View {
-        VStack(spacing: 22) {
+        VStack(spacing: 20) {
+            Spacer()
             if let number {
-                Text("Waiting for approval").font(.zest(28).weight(.medium))
-                Text(verbatim: "\(number.prefix(3)) \(number.suffix(3))").font(.zest(60, .largeTitle).weight(.semibold)).monospacedDigit()
-                    .foregroundStyle(Color.zestBright).accessibilityIdentifier("number").accessibilityLabel(Text(verbatim: number))
-                Text("Approve this device on your server only if it shows the same number.").multilineTextAlignment(.center).foregroundStyle(Color.zestDim)
-            } else { Text("Looking for your server").font(.zest(28).weight(.medium)) }
-            ProgressView()
-            Button("Cancel") { model.cancelPairing() }
+                Text("Check this number").font(.zest(28).weight(.medium)).accessibilityAddTraits(.isHeader)
+                Text(verbatim: "\(number.prefix(3)) \(number.suffix(3))").font(.zest(76, .largeTitle).weight(.semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.5)
+                    .foregroundStyle(Color.zestBright).accessibilityIdentifier("number").accessibilityLabel(Text(verbatim: number.map(String.init).joined(separator: " ")))
+                Text("On your server, approve this device only if you see the same number.").multilineTextAlignment(.center).foregroundStyle(Color.zestDim)
+            }
+            HStack(spacing: 10) { ProgressView(); Text(number == nil ? "Looking for your server" : "Waiting for approval") }.padding(.top, 8)
+            Spacer()
+            Button("Cancel") { model.cancelPairing() }.foregroundStyle(Color.zestBright).frame(minWidth: 120, minHeight: 44)
         }
-        .padding(24).frame(maxWidth: .infinity, maxHeight: .infinity).background(Color.zestNavy)
+        .padding(24).frame(maxWidth: 460).frame(maxWidth: .infinity, maxHeight: .infinity).background(Color.zestNavy)
     }
 }
 
@@ -74,12 +83,13 @@ struct LibraryView: View {
                 if let p = model.problem { ProblemLabel(text: p).listRowBackground(Color.clear) }
                 ForEach(model.items) { item in
                     Button { playing = item } label: {
-                        HStack {
-                            Image(systemName: "play.circle.fill").font(.title2).foregroundStyle(Color.zestOrange)
-                            VStack(alignment: .leading) {
+                        HStack(spacing: 16) {
+                            VStack(alignment: .leading, spacing: 2) {
                                 Text(verbatim: item.title).font(.zest(18, .headline).weight(.medium)).foregroundStyle(Color.zestInk)
-                                if !item.folder.isEmpty { Text(verbatim: item.folder).font(.caption).foregroundStyle(Color.zestDim) }
+                                if !item.folder.isEmpty { Text(verbatim: item.folder).font(.subheadline).foregroundStyle(Color.zestDim) }
                             }
+                            Spacer(minLength: 0)
+                            Image(systemName: "play.fill").foregroundStyle(Color.zestOrange).accessibilityHidden(true)
                         }
                     }
                     .listRowBackground(Color.zestRaised).accessibilityIdentifier("item")
@@ -88,14 +98,14 @@ struct LibraryView: View {
             .scrollContentBackground(.hidden).background(Color.zestNavy)
             .overlay {
                 if model.items.isEmpty, model.problem == nil {
-                    if model.loading { ProgressView() } else { ContentUnavailableView("No videos yet", systemImage: "film", description: Text("Add MP4 or MOV files to your server's media folder.")) }
+                    if model.loading { ProgressView() } else { ContentUnavailableView("No videos yet", systemImage: "film", description: Text("Add a library in your server’s web admin. MP4 and MOV videos will appear here.")) }
                 }
             }
             .navigationTitle("Library").refreshable { await model.refresh() }.task { await model.refresh() }
-            .toolbar { Button("Forget server", systemImage: "rectangle.portrait.and.arrow.right") { confirming = true } }
+            .toolbar { Menu("Server options", systemImage: "ellipsis") { Button("Forget server", systemImage: "trash", role: .destructive) { confirming = true } } }
             .confirmationDialog("Forget this server?", isPresented: $confirming, titleVisibility: .visible) {
                 Button("Forget server", role: .destructive) { model.forget() }
-            } message: { Text("You'll need the email and private code to pair again.") }
+            } message: { Text("You’ll need your email and private code to pair again.") }
         }
         .fullScreenCover(item: $playing) { item in if let c = model.client { PlayerScreen(client: c, item: item) } }
     }
@@ -123,7 +133,7 @@ struct PlayerScreen: View {
                 player = p
                 p.play()
                 while !Task.isCancelled {
-                    if p.currentItem?.status == .failed { problem = "This video can't be played on this device yet."; player = nil; break }
+                    if p.currentItem?.status == .failed { problem = "Zest can’t play this video on this device yet."; player = nil; break }
                     try await Task.sleep(for: .milliseconds(500))
                 }
             } catch is CancellationError {} catch { problem = AppModel.describe(error) }

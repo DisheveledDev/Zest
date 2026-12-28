@@ -150,7 +150,7 @@ void session(Shared& s, Conn& c) {
 
 #ifndef ZEST_NO_DISCOVERY
 void DNSSD_API registered(DNSServiceRef, DNSServiceFlags, DNSServiceErrorType e, const char*, const char*, const char*, void*) {
-  if (e) std::cerr << "Local discovery failed (" << e << ")\n";
+  if (e) std::cerr << "Devices cannot find this server automatically (Bonjour error " << e << "). They can still connect if you enter its address.\n";
 }
 #endif
 }  // namespace
@@ -184,7 +184,7 @@ int serve(State& state, Catalog& catalog, uint16_t port, bool loopbackOnly, bool
   DNSServiceRef ref = nullptr;
   if (discovery) {
     auto name = "Zest-" + hex(randomBytes(4));  // new random name on every start
-    if (auto e = DNSServiceRegister(&ref, 0, 0, name.c_str(), "_zest._tcp", nullptr, nullptr, htons(port), 0, nullptr, registered, nullptr)) std::cerr << "Local discovery failed (" << e << ")\n";
+    if (auto e = DNSServiceRegister(&ref, 0, 0, name.c_str(), "_zest._tcp", nullptr, nullptr, htons(port), 0, nullptr, registered, nullptr)) std::cerr << "Devices cannot find this server automatically (Bonjour error " << e << "). They can still connect if you enter its address.\n";
     else std::thread([ref] { while (DNSServiceProcessResult(ref) == kDNSServiceErr_NoError) {} }).detach();
   }
 #else

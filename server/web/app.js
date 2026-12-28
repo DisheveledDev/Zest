@@ -24,7 +24,7 @@ async function api(path, body) {
 const notice = () => el('p', { className: 'notice', hidden: true, role: 'alert' });
 const tell = (n, e) => { n.textContent = '⚠ ' + e.message; n.hidden = false; };
 const field = (label, input, help) => el('label', {}, el('span', {}, label), input, help && el('small', {}, help));
-const hero = title => el('div', { className: 'hero' }, el('img', { src: '/logo.png', alt: '' }), el('h1', {}, 'Zest'), el('p', { className: 'dim' }, t('by')), el('h2', {}, title));
+const hero = title => [el('div', { className: 'hero' }, el('img', { src: '/logo.png', alt: '' }), el('span', { className: 'name' }, 'Zest'), el('span', { className: 'dim' }, t('by'))), title && el('h1', {}, title)];
 function form(submit, label, ...kids) {
   const n = notice(), b = el('button', { className: 'primary wide' }, label);
   const f = el('form', { className: 'card', onsubmit: async e => { e.preventDefault(); n.hidden = true; b.disabled = true; try { await submit(); } catch (x) { tell(n, x); } b.disabled = false; } }, n, kids, b);
@@ -66,19 +66,19 @@ function details(setupCode, hasCode) {
   const own = el('input', { autocomplete: 'off', spellcheck: false, id: 'own' }), shown = el('p', { className: 'code' });
   const style = el('select', { id: 'style' }, ['words', 'number', 'own'].map(v => el('option', { value: v }, t(v))));
   let made = '';
-  const made_ = el('div', {}, shown, el('p', {}, t('writeDown')), el('button', { type: 'button', onclick: () => make() }, t('again')));
-  const own_ = el('div', { hidden: true }, field(t('ownCode'), own), meter(own, 'code', setupCode));
+  const made_ = el('div', { className: 'made' }, shown, el('p', {}, t('writeDown')), el('button', { type: 'button', onclick: () => make() }, t('again')));
+  const own_ = el('div', { className: 'own', hidden: true }, field(t('ownCode'), own), meter(own, 'code', setupCode));
   async function make() {
     const mine = style.value === 'own';
     made_.hidden = mine; own_.hidden = !mine;
     if (!mine) { made = (await api('generate', { setup_code: setupCode, style: style.value })).code; shown.textContent = made; }
   }
   style.addEventListener('change', make);
-  const account = hasCode ? [el('p', { className: 'dim' }, t('passwordOnly'))] : [el('h3', {}, t('accountTitle')), el('p', { className: 'dim' }, t('accountHelp')), field(t('email'), email), field(t('codeStyle'), style), made_, own_, el('br')];
+  const account = hasCode ? [el('p', { className: 'dim' }, t('passwordOnly'))] : [el('h2', {}, t('accountTitle')), el('p', { className: 'dim' }, t('accountHelp')), field(t('email'), email), field(t('codeStyle'), style), made_, own_];
   show(true, hero(t('setupTitle')), form(async () => {
     await api('setup', { setup_code: setupCode, password: password.value, email: email.value, code: style.value === 'own' ? own.value : made });
     await start();
-  }, t('finish'), account, el('h3', {}, t('passwordTitle')), field(t('password'), password, t('passwordHelp')), meter(password, 'password', setupCode), el('br')));
+  }, t('finish'), account, el('h2', {}, t('passwordTitle')), field(t('password'), password, t('passwordHelp')), meter(password, 'password', setupCode)));
   if (!hasCode) make().catch(() => {});
 }
 function login() {
@@ -88,48 +88,62 @@ function login() {
 }
 
 let refresh, view = 0;
-function open(name) {
-  clearTimeout(refresh); ++view;
-  for (const b of top_.querySelectorAll('[data-page]')) b.toggleAttribute('aria-current', false), b.dataset.page === name && b.setAttribute('aria-current', 'page');
-  return { libraries, devices }[name]();
+// The page is kept in the address, so Back and reload work: #libraries, #devices or #library-3.
+async function route() {
+  clearTimeout(refresh); const mine = ++view;
+  const page = location.hash.slice(1), id = /^library-(\d+)$/.exec(page)?.[1];
+  for (const a of top_.querySelectorAll('[data-page]')) if (a.dataset.page === (page === 'devices' ? 'devices' : 'libraries')) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+  try {
+    if (page === 'devices') return await devices();
+    const l = id && (await api('libraries')).libraries.find(l => String(l.id) === id);
+    if (mine === view) await (l ? items(l) : libraries());
+  } catch (e) { if (mine === view) { const n = notice(); show(false, n); tell(n, e); } }
 }
+window.addEventListener('hashchange', () => { if (top_.childElementCount) route(); });
 const count = n => n === 1 ? t('video') : t('videos', { n: n.toLocaleString() });
 async function libraries() {
   const list = el('div'), n = notice(), scan = el('button', { onclick: async () => { try { await api('scan', {}); setTimeout(draw, 150); } catch (e) { tell(n, e); } } }, t('scan'));
   const name = el('input', { required: true, maxLength: 100, id: 'name' }), type = el('select', { id: 'type' }, ['films', 'tv', 'home'].map(v => el('option', { value: v }, t(v)))), folders = el('textarea', { rows: 2, required: true, spellcheck: false, id: 'folders' });
-  const add = form(async () => { await api('libraries', { name: name.value.trim(), type: type.value, folders: folders.value.split('\n').map(s => s.trim()).filter(Boolean) }); name.value = folders.value = ''; setTimeout(draw, 150); },
-    t('add'), el('h3', {}, t('addLibrary')), field(t('name'), name), field(t('type'), type), field(t('folders'), folders, t('readOnly')));
-  show(false, el('div', { className: 'row' }, el('h1', { className: 'grow' }, t('libraries')), scan), n, list, add);
+  const none = el('p', { className: 'dim', hidden: true }, t('noLibraries'));
+  let adding = false;
+  const opener = el('button', { onclick: () => { adding = !adding; toggle(); if (adding) name.focus(); } }, t('addLibrary'));
+  const add = form(async () => { await api('libraries', { name: name.value.trim(), type: type.value, folders: folders.value.split('\n').map(s => s.trim()).filter(Boolean) }); name.value = folders.value = ''; adding = false; setTimeout(draw, 150); },
+    t('add'), el('h2', {}, t('addLibrary')), none, field(t('name'), name), field(t('type'), type), field(t('folders'), folders, t('readOnly')));
+  const toggle = () => { add.hidden = !adding && !opener.hidden; opener.textContent = t(adding ? 'cancel' : 'addLibrary'); opener.setAttribute('aria-expanded', String(adding)); };
+  toggle();
+  show(false, el('div', { className: 'row title' }, el('h1', { className: 'grow' }, t('libraries')), scan, opener), n, add, list);
   const mine = view;
   async function draw() {
     clearTimeout(refresh);
     let r; try { r = await api('libraries'); } catch (e) { if (mine === view) tell(n, e); return; }
     if (mine !== view) return;
     scan.disabled = r.scanning; scan.textContent = t(r.scanning ? 'scanning' : 'scan');
-    list.replaceChildren(...(r.libraries.length ? r.libraries.map(l => el('section', { className: 'card' }, el('div', { className: 'row' },
-      el('div', { className: 'grow' }, el('h3', {}, l.name), el('div', { className: 'dim' }, `${t(l.type)} · ${count(l.count)}`),
-        l.unplayable > 0 && el('small', {}, t('unplayable', { n: l.unplayable })), l.folders.map(f => el('div', {}, el('small', {}, f.path), !f.available && el('div', {}, '⚠ ' + t('unavailable')))),
+    const empty = !r.libraries.length;
+    none.hidden = !empty; scan.hidden = opener.hidden = empty; toggle();
+    list.replaceChildren(...r.libraries.map(l => el('section', { className: 'library' },
+      el('div', {}, el('h2', {}, l.name), el('p', {}, l.name === t(l.type) ? count(l.count) : `${t(l.type)}, ${count(l.count)}`),
+        l.folders.map(f => el('div', { className: 'folder' }, el('small', {}, f.path), !f.available && el('p', { className: 'notice' }, '⚠ ' + t('unavailable')))), l.unplayable > 0 && el('small', {}, l.unplayable === 1 ? t('unplayableOne') : t('unplayable', { n: l.unplayable.toLocaleString() })),
         r.lookups && l.type !== 'home' && el('label', { className: 'check' }, el('input', { type: 'checkbox', checked: l.online, onchange: async e => { try { await api('libraries/online', { id: l.id, online: e.target.checked }); } catch (x) { tell(n, x); } draw(); } }), el('span', {}, t('online')), el('small', {}, t('onlineHelp')))),
-      el('button', { onclick: () => items(l) }, t('view')),
-      el('button', { onclick: async () => { if (confirm(t('confirmRemove', { name: l.name }))) { try { await api('libraries/remove', { id: l.id }); draw(); } catch (e) { tell(n, e); } } } }, t('remove'))))) : [el('p', { className: 'dim' }, t('noLibraries'))]));
+      el('div', { className: 'row' }, el('a', { className: 'button', href: '#library-' + l.id, ariaLabel: `${t('view')}: ${l.name}` }, t('view')),
+      el('button', { className: 'quiet', ariaLabel: `${t('remove')}: ${l.name}`, onclick: async () => { if (confirm(t('confirmRemove', { name: l.name }))) { try { await api('libraries/remove', { id: l.id }); draw(); } catch (e) { tell(n, e); } } } }, t('remove'))))));
     if (r.scanning) refresh = setTimeout(draw, 1000);
   }
   await draw();
 }
 async function items(l) {
-  clearTimeout(refresh); const mine = ++view;
+  const mine = view;
   const r = await api('items?' + l.id);
   if (mine !== view) return;
-  show(false, el('div', { className: 'row' }, el('h1', { className: 'grow' }, l.name), el('button', { onclick: () => open('libraries') }, t('back'))), el('div', { className: 'grid' }, r.items.map(i => el('article', {},
-    i.artwork ? el('img', { className: 'poster', src: '/api/art?' + i.id, alt: '', loading: 'lazy' }) : el('div', { className: 'poster' }, i.show || i.title),
-    el('strong', {}, i.title), el('div', {}, el('small', {}, [i.show, i.episode ? t('episode', { s: i.season, e: i.episode }) : '', i.year || '', i.certificate, i.rating ? '★ ' + i.rating.toFixed(1) : ''].filter(Boolean).join(' · '))),
+  show(false, el('a', { className: 'back', href: '#libraries' }, t('back')), el('div', { className: 'row title' }, el('h1', { className: 'grow' }, l.name), el('span', { className: 'dim' }, count(r.items.length))), !r.items.length && el('p', { className: 'dim' }, t('emptyLibrary')), el('div', { className: 'grid' }, r.items.map(i => el('article', {},
+    i.artwork ? el('img', { className: 'poster', src: '/api/art?' + i.id, alt: '', loading: 'lazy' }) : el('div', { className: 'poster blank', ariaHidden: 'true' }, [...(i.show || i.title)][0]),
+    el('strong', {}, i.title), el('div', {}, el('small', {}, [i.show, i.episode ? t('episode', { s: i.season, e: i.episode }) : '', i.year || '', i.certificate, i.rating ? '★ ' + i.rating.toFixed(1) : ''].filter(Boolean).join(', '))),
     i.genres.length > 0 && el('div', {}, el('small', {}, i.genres.join(', '))), i.subtitles.length > 0 && el('div', {}, el('small', {}, t('subtitles', { list: i.subtitles.join(', ') }))),
-    l.type === 'films' && l.online && el('button', { onclick: async () => { const v = prompt(t('fixPrompt'), i.imdb || ''); if (v === null) return; try { await api('items/match', { id: i.id, imdb: v.trim() }); setTimeout(() => items(l), 4000); } catch (e) { alert(e.message); } } }, t('fixMatch'))))),
+    l.type === 'films' && l.online && el('button', { className: 'quiet', ariaLabel: `${t('fixMatch')}: ${i.title}`, onclick: async () => { const v = prompt(t('fixPrompt'), i.imdb || ''); if (v === null) return; try { await api('items/match', { id: i.id, imdb: v.trim() }); setTimeout(() => { if (mine === view) items(l); }, 4000); } catch (e) { alert(e.message); } } }, t('fixMatch'))))),
     l.online && el('p', {}, el('small', {}, t('credit'))));
 }
 async function devices() {
   const list = el('div'), n = notice(), mine = view;
-  show(false, el('h1', {}, t('devices')), n, list);
+  show(false, el('div', { className: 'row title' }, el('h1', {}, t('devices'))), n, list);
   const act = (path, body) => async () => { try { await api('devices/' + path, body); n.hidden = true; } catch (e) { tell(n, e); } draw(); };
   let last = '';
   async function draw() {
@@ -139,11 +153,11 @@ async function devices() {
       if (mine !== view) return;
       if (JSON.stringify(ds) !== last) {  // leave the page alone, and the keyboard focus with it, unless something changed
         last = JSON.stringify(ds);
-        list.replaceChildren(...(ds.length ? ds.sort((a, b) => b.status.localeCompare(a.status)).map(d => el('section', { className: 'card row' },
-          el('div', { className: 'grow' }, el('h3', {}, d.name), el('div', { className: 'dim' }, t(d.status === 'pending' ? 'waiting' : 'approved')),
-            d.status === 'pending' && el('div', {}, el('div', { className: 'number' }, d.number.slice(0, 3) + ' ' + d.number.slice(3)), t('compare'))),
-          d.status === 'pending' && el('button', { className: 'primary', onclick: act('approve', { id: d.id, number: d.number }) }, t('approve')),
-          el('button', { onclick: () => (d.status === 'pending' || confirm(t('confirmRevoke', { name: d.name }))) && act('revoke', { id: d.id })() }, t(d.status === 'pending' ? 'reject' : 'revoke')))) : [el('p', { className: 'dim' }, t('noDevices'))]));
+        list.replaceChildren(...(ds.length ? ds.sort((a, b) => b.status.localeCompare(a.status)).map(d => d.status === 'pending'
+          ? el('section', { className: 'card pending' }, el('h2', {}, t('isMatch', { name: d.name })), el('p', { className: 'number' }, d.number.slice(0, 3) + ' ' + d.number.slice(3)), el('p', { className: 'dim' }, t('compare')),
+            el('div', { className: 'row' }, el('button', { className: 'primary', onclick: act('approve', { id: d.id, number: d.number }) }, t('approve')), el('button', { onclick: act('revoke', { id: d.id }) }, t('reject'))))
+          : el('section', { className: 'device row' }, el('div', { className: 'grow' }, el('h2', {}, d.name), el('small', {}, t('approved'))),
+            el('button', { className: 'quiet', ariaLabel: `${t('revoke')}: ${d.name}`, onclick: () => confirm(t('confirmRevoke', { name: d.name })) && act('revoke', { id: d.id })() }, t('revoke')))) : [el('p', { className: 'dim' }, t('noDevices'))]));
       }
     } catch (e) { if (mine !== view) return; tell(n, e); }
     refresh = setTimeout(draw, 2000);
@@ -156,8 +170,8 @@ async function start() {
   let s; try { s = await api('state'); } catch (e) { const n = notice(); show(true, hero(''), n); tell(n, e); return; }
   if (s.phase === 'setup') return setup(s.has_code);
   if (s.phase === 'login') return login();
-  top_.append(el('div', { className: 'brand' }, el('img', { src: '/logo.png', alt: '' }), 'Zest'), ...['libraries', 'devices'].map(p => el('button', { 'data-page': p, onclick: () => open(p) }, t(p))),
-    el('button', { onclick: async () => { try { await api('logout', {}); } catch {} start(); } }, t('signOut')));
-  await open('libraries');
+  top_.append(el('div', { className: 'brand' }, el('img', { src: '/logo.png', alt: '' }), 'Zest'), el('nav', {}, ['libraries', 'devices'].map(p => el('a', { 'data-page': p, href: '#' + p }, t(p)))),
+    el('button', { className: 'quiet', onclick: async () => { try { await api('logout', {}); } catch {} start(); } }, t('signOut')));
+  await route();
 }
 start();

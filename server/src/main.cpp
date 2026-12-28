@@ -23,7 +23,7 @@ const char* kUsage =
     "  new-code [--style words|number]            replace a lost private code; paired devices keep working\n";
 fs::path defaultDir() {
   const char* home = std::getenv("HOME");
-  if (!home) throw Error("HOME is not set; use --data-dir");
+  if (!home) throw Error("cannot find your home folder; choose where Zest keeps its data with --data-dir");
 #ifdef __APPLE__
   return fs::path(home) / "Library/Application Support/Zest";
 #else
@@ -40,10 +40,10 @@ std::string ask(const char* prompt, bool hidden = false) {
 }
 AccountKeys makeAccount(const std::string& style) {
   auto email = ask("Account email (used here to make keys, never stored or sent): ");
-  if (normaliseEmail(email).find('@') == std::string::npos) throw Error("that is not an email address");
+  if (normaliseEmail(email).find('@') == std::string::npos) throw Error("that is not an email address, such as name@example.com");
   auto code = generateCode(style);
   auto k = deriveAccount(email, code);
-  std::cout << "\nPrivate code: " << code << "\n\nWrite it down now. Zest does not keep a copy and cannot show it again.\n";
+  std::cout << "\nPrivate code: " << code << "\n\nWrite it down now. Zest does not keep a copy, so it cannot show it again.\n";
   return k;
 }
 }  // namespace
@@ -60,11 +60,11 @@ int main(int argc, char** argv) try {
   }
   if (pos.empty()) { std::cerr << kUsage; return 2; }
   auto get = [&](const char* k, const char* d) { return opt.count(k) ? opt[k] : std::string(d); };
-  auto port = [&](const char* k, const char* d) { int p = std::stoi(get(k, d)); if (p < 1 || p > 65535) throw Error("bad port"); return uint16_t(p); };
+  auto port = [&](const char* k, const char* d) { int p = std::stoi(get(k, d)); if (p < 1 || p > 65535) throw Error("a port must be a number from 1 to 65535"); return uint16_t(p); };
   State state(opt.count("--data-dir") ? fs::path(opt["--data-dir"]) : defaultDir());
   auto& cmd = pos[0];
   if (cmd == "setup") {
-    if (state.exists()) throw Error("already set up");
+    if (state.exists()) throw Error("this server is already set up");
     if (!fs::is_directory(opt["--media"])) throw Error("--media must be an existing folder");
     Catalog catalog(state.dir() / "library.db");
     auto k = makeAccount(get("--style", "words"));
@@ -95,7 +95,7 @@ int main(int argc, char** argv) try {
     if (estimate(p).bits < kMinPasswordBits) throw Error("that password is too easy to guess; try a longer one");
     if (::isatty(0) && ask("Again: ", true) != p) throw Error("the passwords do not match");
     state.setPassword(p);
-    std::cout << "\nPassword set. Anyone signed in has been signed out.\n";
+    std::cout << "\nPassword changed. Anyone who was signed in to the web admin has been signed out.\n";
   } else if (cmd == "new-code") {
     state.load();
     state.setAccount(makeAccount(get("--style", "words")));
@@ -111,7 +111,7 @@ int main(int argc, char** argv) try {
     std::string m;
     bool good = cmd == "approve" ? state.approve(pos[1], m) : state.remove(pos[1], m);
     if (!good) throw Error(m);
-    std::cout << (cmd == "approve" ? "Approved.\n" : "Revoked.\n");
+    std::cout << (cmd == "approve" ? "Approved.\n" : "Access removed. The device will have to pair again.\n");
   } else { std::cerr << kUsage; return 2; }
   return 0;
 } catch (const std::exception& e) { std::cerr << "zestd: " << e.what() << "\n"; return 1; }
