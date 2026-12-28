@@ -43,6 +43,23 @@ import XCTest
         app.buttons["See all in My videos"].firstMatch.tap()
         sleep(1)
         shot("5-films")
+        // A film with its cover and subtitles stored inside it
+        app.buttons.matching(NSPredicate(format: "identifier == 'item' AND label CONTAINS 'Copper Hill'")).firstMatch.tap()
+        XCTAssert(app.buttons["subtitles"].waitForExistence(timeout: 10))
+        app.buttons["subtitles"].tap()
+        app.buttons["English"].firstMatch.tap()
+        sleep(1)
+        shot("14-inside")
+        app.buttons["play"].tap()
+        XCTAssert(app.staticTexts["subtitle"].waitForExistence(timeout: 15))
+        XCTAssertEqual(app.staticTexts["subtitle"].label, "This line is stored inside the film.")
+        sleep(4)  // until the controls fade
+        shot("15-inside-playing")
+        let shut = app.buttons["Close"].firstMatch
+        for _ in 0..<3 where !shut.isHittable { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap(); sleep(1) }
+        shut.tap()
+        XCTAssert(app.buttons["play"].waitForExistence(timeout: 10))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
         app.buttons.matching(NSPredicate(format: "identifier == 'item' AND label CONTAINS 'Test Card'")).firstMatch.tap()
         XCTAssert(app.buttons["subtitles"].waitForExistence(timeout: 10))
         if !app.buttons["subtitles"].label.contains("English") {

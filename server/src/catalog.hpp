@@ -104,6 +104,7 @@ class Catalog {
   void settleShows(int64_t library);
   void setShowMatch(int64_t library, const std::string& show, const std::string& imdb);
   void hashFiles();
+  void lookInsideFiles();
   void applyIdentity(const std::string& item);
   static Json unidentified(const Json& items);
   static std::string unsure(const Json& item, bool dated, bool named, bool settled);

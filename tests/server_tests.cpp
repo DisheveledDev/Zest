@@ -10,6 +10,7 @@
 #include <functional>
 #include <iostream>
 #include "catalog.hpp"
+#include "embedded.hpp"
 #include "server.hpp"
 #include "strength.hpp"
 using namespace zest;
@@ -180,10 +181,78 @@ int main() {
   {  // a library made before series had their own year
     { Catalog old(dir / "old.db"); old.addLibrary("TV", "tv", {(dir / "tv2").string()}); old.scan(); }
     sqlite3* db; sqlite3_open((dir / "old.db").c_str(), &db);
-    CHECK(sqlite3_exec(db, "ALTER TABLE item DROP COLUMN hash; ALTER TABLE item DROP COLUMN kind; ALTER TABLE item DROP COLUMN named; DROP TABLE file; DROP TABLE identity; ALTER TABLE item DROP COLUMN found_show; ALTER TABLE item DROP COLUMN found_year; ALTER TABLE item DROP COLUMN imdb; ALTER TABLE item DROP COLUMN last; ALTER TABLE subtitle DROP COLUMN kind; DROP TABLE progress; DROP TABLE profile_library; DROP TABLE profile; DROP TABLE show_match; ALTER TABLE item DROP COLUMN show_year; PRAGMA user_version = 2;", nullptr, nullptr, nullptr) == SQLITE_OK); sqlite3_close(db);
+    CHECK(sqlite3_exec(db, "ALTER TABLE item DROP COLUMN cover; ALTER TABLE item DROP COLUMN hash; ALTER TABLE item DROP COLUMN kind; ALTER TABLE item DROP COLUMN named; DROP TABLE file; DROP TABLE identity; ALTER TABLE item DROP COLUMN found_show; ALTER TABLE item DROP COLUMN found_year; ALTER TABLE item DROP COLUMN imdb; ALTER TABLE item DROP COLUMN last; ALTER TABLE subtitle DROP COLUMN kind; DROP TABLE progress; DROP TABLE profile_library; DROP TABLE profile; DROP TABLE show_match; ALTER TABLE item DROP COLUMN show_year; PRAGMA user_version = 2;", nullptr, nullptr, nullptr) == SQLITE_OK); sqlite3_close(db);
     Catalog now(dir / "old.db"); CHECK(now.items(std::nullopt, true).size() == 4); now.scan();
     int years = 0; for (auto& i : now.items(std::nullopt, true)) years += i["show_year"] == 2002;
     CHECK(years == 3);
+  }
+  {  // covers and subtitles inside the file
+    using S = std::string;
+    auto n4 = [](uint64_t v) { S s; for (int i = 3; i >= 0; --i) s += char(v >> (8 * i)); return s; };
+    auto n2 = [](unsigned v) { return S{char(v >> 8), char(v)}; };
+    auto box = [&](const char* name, const S& in) { return n4(in.size() + 8) + name + in; };
+    const S jpeg = S("\xff\xd8\xff\xe0", 4) + "picture inside", z4(4, 0);
+    struct T { unsigned id; S lang, title; unsigned flags; std::vector<std::pair<unsigned, S>> lines; const char* format = "tx3g"; S edit = "", role = ""; };  // lines: length in ms, text
+    auto mp4 = [&](const std::vector<T>& tracks, const S& cover, unsigned chapters = 0, bool wide = false, const char* brand = "isom") {
+      S data, traks, start = box("ftyp", brand);
+      for (auto& t : tracks) {
+        S sizes, times, offs; auto count = n4(t.lines.size());
+        for (auto& [ms, text] : t.lines) { auto s = S(t.format) != "wvtt" ? n2(unsigned(text.size())) + text : text; sizes += n4(s.size()); times += n4(1) + n4(ms); offs += (wide ? z4 : "") + n4(start.size() + 8 + data.size()); data += s; }
+        unsigned lang = 0; for (char c : t.lang) lang = lang << 5 | unsigned(c - 0x60);
+        auto stbl = box("stbl", box("stsd", z4 + n4(1) + box(t.format, S(8, 0) + n4(t.flags) + S(30, 0))) + box("stts", z4 + count + times) + box("stsc", z4 + n4(1) + n4(1) + n4(1) + n4(1)) + box("stsz", z4 + z4 + count + sizes) + box(wide ? "co64" : "stco", z4 + count + offs));
+        traks += box("trak", box("tkhd", S(12, 0) + n4(t.id) + S(68, 0)) + t.edit + box("mdia", box("mdhd", S(12, 0) + n4(1000) + z4 + n2(lang) + n2(0)) + box("hdlr", S(8, 0) + "sbtl" + S(12, 0) + S("Handler\0", 8)) + box("minf", stbl)) + (t.title.empty() && t.role.empty() ? "" : box("udta", (t.title.empty() ? "" : box("name", t.title)) + box("kind", z4 + "urn:mpeg:dash:role:2011" + z4.substr(3) + t.role + z4.substr(3)))));
+      }
+      if (chapters) traks += box("trak", box("tref", box("chap", n4(chapters))));
+      auto udta = cover.empty() ? "" : box("udta", box("meta", z4 + box("hdlr", S(24, 0)) + box("ilst", box("covr", box("data", n4(13) + z4 + cover)))));
+      return start + box("mdat", data) + box("moov", box("mvhd", S(12, 0) + n4(600) + S(84, 0)) + traks + udta);
+    };
+    auto el = [&](S id, const S& in) { return id + char(0x10) + n4(in.size()).substr(1) + in; };
+    auto file = [&](const S& name, const S& type, const S& data) { return el("\x61\xA7", el("\x46\x6E", name) + el("\x46\x60", type) + el("\x46\x5C", data)); };
+    auto mkv = [&](const S& files, bool last) {
+      auto a = el("\x19\x41\xA4\x69", files), film = el("\x1F\x43\xB6\x75", S(5000, 'v'));
+      auto index = [&](size_t at) { return el("\x11\x4D\x9B\x74", el("\x4D\xBB", el("\x53\xAB", "\x19\x41\xA4\x69") + el("\x53\xAC", n4(at)))); };
+      return el("\x1A\x45\xDF\xA3", "head") + el("\x18\x53\x80\x67", last ? index(index(0).size() + film.size()) + film + a : a + film);
+    };
+    auto v = dir / "inside"; auto text = [&](const fs::path& p, unsigned t) { auto b = embeddedSubtitle(p, t); return b ? str(*b) : S("none"); };
+    put(v / "a.mp4", mp4({{3, "eng", "", 0, {{1000, ""}, {1500, "Fish & <chips>\n\nplease"}, {500, ""}, {2000, "Bye"}}}, {4, "fra", "Forced", 0, {{1000, "Oui"}}}, {5, "eng", "English SDH", 0, {{1000, "[door]"}}}, {6, "deu", "", 0x80000000, {{1000, "Ja"}}}, {7, "eng", "", 0, {{9000, "Chapter 1"}}}}, jpeg, 7));
+    auto a = lookInside(v / "a.mp4"); CHECK(a && a->cover && a->subtitles.size() == 4 && str(*embeddedCover(v / "a.mp4")) == jpeg);  // chapter names are not subtitles
+    if (a && a->subtitles.size() == 4) CHECK(a->subtitles[0].name.language == "en" && a->subtitles[0].name.kind == "" && a->subtitles[1].name.language == "fr" && a->subtitles[1].name.kind == "forced" && a->subtitles[2].name.kind == "sdh" && a->subtitles[3].name.language == "de" && a->subtitles[3].name.kind == "forced");
+    CHECK(text(v / "a.mp4", 3) == "WEBVTT\n\n00:00:01.000 --> 00:00:02.500\nFish &amp; &lt;chips&gt;\nplease\n\n00:00:03.000 --> 00:00:05.000\nBye\n\n" && text(v / "a.mp4", 7) == "none" && text(v / "a.mp4", 99) == "none");
+    // Long offsets, a track that starts 2 seconds late, UTF-16, and WebVTT
+    put(v / "b.mov", mp4({{1, "und", "Italiano", 0, {{1000, S("\xfe\xff\x00\x43\x00\xec\xd8\x3d\xde\x00", 10)}}, "tx3g", box("edts", box("elst", z4 + n4(2) + n4(1200) + n4(0xffffffff) + n4(0x10000) + n4(600) + n4(0) + n4(0x10000)))}, {2, "spa", "", 0, {{1000, box("vttc", box("payl", "<i>Hola</i>"))}}, "wvtt"}}, "", 0, true));
+    CHECK(text(v / "b.mov", 1) == "WEBVTT\n\n00:00:02.000 --> 00:00:03.000\nC\u00ec\U0001F600\n\n" && text(v / "b.mov", 2) == "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\n<i>Hola</i>\n\n");
+    auto b = lookInside(v / "b.mov"); CHECK(b && !b->cover && b->subtitles.size() == 2 && b->subtitles[0].name.language == "it");
+    std::vector<T> plain{{1, "eng", "", 0, {{1000, "One"}}, "text", "", "forced-subtitle"}, {2, "eng", "", 0, {{1000, "Two"}}, "text", "", "caption"}, {3, "eng", "", 0, {{1000, "Chapter"}}, "text"}};
+    put(v / "g.mov", mp4(plain, "", 3, false, "qt  ")); put(v / "g.mp4", mp4(plain, "", 3));
+    auto g = lookInside(v / "g.mov"); CHECK(g && g->subtitles.size() == 2 && g->subtitles[0].name.kind == "forced" && g->subtitles[1].name.kind == "sdh" && text(v / "g.mov", 2).find("Two") != S::npos && lookInside(v / "g.mp4")->subtitles.empty());
+    auto files = file("font.ttf", "font/ttf", "font") + file("small_cover.jpg", "image/jpeg", jpeg + " small") + file("cover.jpg", "image/jpeg", jpeg) + file("back.jpg", "image/jpeg", jpeg + " back");
+    put(v / "c.mkv", mkv(files, false)); put(v / "d.mkv", mkv(files, true)); put(v / "e.mkv", mkv(file("cover.jpg", "image/jpeg", "<html>not a picture"), true));
+    CHECK(str(embeddedCover(v / "c.mkv").value_or(Bytes{})) == jpeg && str(embeddedCover(v / "d.mkv").value_or(Bytes{})) == jpeg && !embeddedCover(v / "e.mkv") && !lookInside(v / "missing.mp4") && !lookInside(v / "e.mkv")->cover);
+    put(v / "f.mp4", mp4({}, "<svg>not a picture")); CHECK(!lookInside(v / "f.mp4")->cover);
+    // Damaged files: whatever is in them, this must return, and quickly
+    auto t0 = std::chrono::steady_clock::now(); unsigned rnd = 12345; auto next = [&] { return rnd = rnd * 1103515245 + 12345, rnd >> 8; };
+    for (auto name : {"a.mp4", "b.mov", "d.mkv"}) {
+      std::ifstream in(v / name, std::ios::binary); S good((std::istreambuf_iterator<char>(in)), {});
+      auto broken = v / (S("broken") + fs::path(name).extension().string());
+      for (int i = 0; i < 700; ++i) {
+        auto s = good; for (unsigned k = next() % 4 + 1; k; --k) { auto at = next() % s.size(); s[at] = next() % 3 ? char(next()) : next() % 2 ? '\xff' : '\0'; }
+        if (i % 5 == 0) s.resize(next() % s.size());
+        put(broken, s); auto e = lookInside(broken); embeddedCover(broken); if (e) for (auto& t : e->subtitles) embeddedSubtitle(broken, t.id);
+      }
+      fs::remove(broken);
+    }
+    CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(60));
+    // In a library: files beside the video come first, and a series without a poster borrows an episode's cover
+    auto l = dir / "inside films"; auto one = mp4({{3, "eng", "", 0, {{1000, "Inside"}}}}, jpeg);
+    put(l / "Heat (1995).mp4", one); put(l / "Ronin (1998).mp4", one); put(l / "Ronin (1998).en.srt", "beside"); put(l / "Ronin (1998).jpg", S("\xff\xd8\xff\xe0", 4) + "beside");
+    auto s = dir / "inside tv"; put(s / "Lost/Lost S01E02.mp4", one); put(s / "Lost/Lost S01E01.mp4", mp4({}, ""));
+    Catalog c(dir / "inside.db"); auto lib = c.addLibrary("F", "films", {l.string()}); auto tvl = c.addLibrary("T", "tv", {s.string()}); c.scan();
+    auto it = c.items(lib, true); S heat = it[0]["id"], ronin = it[1]["id"], ep = c.items(tvl, true)[0]["id"];
+    CHECK(it[0]["artwork"] == true && it[0]["subtitles"] == Json({"en"}) && str(c.artwork(heat)->second) == jpeg && c.artwork(heat)->first == "image/jpeg");
+    CHECK(str(*c.subtitle(heat, 0)).find("Inside") != S::npos && c.details(heat)->at("subtitles")[0]["format"] == "vtt" && !c.subtitle(heat, 1));
+    CHECK(str(c.artwork(ronin)->second).ends_with("beside") && str(*c.subtitle(ronin, 0)) == "beside" && str(*c.subtitle(ronin, 1)).find("Inside") != S::npos);
+    CHECK(c.items(tvl, true)[0]["artwork"] == false && !c.artwork(ep) && str(c.artwork(ep, true)->second) == jpeg);
+    put(l / "Heat (1995).mp4", mp4({}, "") + box("free", "changed")); c.scan(); CHECK(c.items(lib, true)[0]["artwork"] == false && c.items(lib, true)[0]["subtitles"].empty());  // looked at again when it changes
   }
   {  // watching: nothing here waits for the 15-minute rescan
     auto w = dir / "watched"; put(w / "First.mp4", "x");

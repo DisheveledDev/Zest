@@ -24,6 +24,9 @@ wait $B; wait $S; wait $F
 cp "$W/card.mp4" "$T/Test Card (2024).mp4"
 for n in "Harbour Lights S01E03 The Lighthouse" "VID_2041" "Copper Hill (1987)" "Low Tide (2003)" "Nine Doors (2015)" "The Long and Winding Title of a Very Patient Film (1999)"; do ln "$W/card.mp4" "$W/media/Films/$n.mp4"; done
 for n in "Season 1/S01E01 First Light" "Season 1/S01E02 The Crossing" "Season 2/S02E01 Home Again"; do ln "$W/card.mp4" "$W/tv/Paper Lanterns/$n.mp4"; done
+# One film with its cover and subtitles stored inside it
+art "$W/cover.jpg" 0x3b1c5a 0xf08a5d; printf '1\n00:00:00,000 --> 00:00:58,000\nThis line is stored inside the film.\n' > "$W/in.srt"
+rm "$W/media/Films/Copper Hill (1987).mp4"; ffmpeg -v error -i "$W/card.mp4" -i "$W/in.srt" -i "$W/cover.jpg" -map 0 -map 1 -map 2 -c copy -c:s mov_text -metadata:s:s:0 language=eng -disposition:v:1 attached_pic -movflags +faststart "$W/media/Films/Copper Hill (1987).mp4"
 ln "$W/card.mp4" "$W/home/Summer/Beach day.mp4"; ln "$W/card.mp4" "$W/home/Birthday.mp4"
 Z() { ./build/zestd --data-dir "$W/data" "$@"; }
 CODE=$(echo tester@example.com | Z setup --type films --media "$W/media/Films" | sed -n 's/.*Private code: //p')

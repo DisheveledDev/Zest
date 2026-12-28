@@ -33,6 +33,10 @@ struct PlayerScreen: View {
                     } catch is CancellationError { return } catch { noSubtitles = true }
                 }
                 let p = AVPlayer(url: try await s.start())
+                if subtitles != nil {  // the file may hold the same subtitles, which iOS would show as well
+                    p.appliesMediaSelectionCriteriaAutomatically = false
+                    if let i = p.currentItem, let g = try? await i.asset.loadMediaSelectionGroup(for: .legible) { i.select(nil, in: g) }
+                }
                 player = p
                 if from > 0 {
                     while p.currentItem?.status == .unknown { try await Task.sleep(for: .milliseconds(50)) }  // seeking works only once it is ready

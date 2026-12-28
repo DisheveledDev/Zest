@@ -284,6 +284,9 @@ Trailers, samples and folders such as `Extras` and `Featurettes` inside a film's
 - Film posters: the video's name with `-poster`, `-cover`, `-thumb` or nothing added. If the folder holds one video, also `poster`, `folder`, `cover`, `movie` or the folder's name. JPEG and PNG.
 - Series posters: `poster`, `folder`, `cover` or `show` in the series folder, then in a season folder, in any of the library's folders.
 - Subtitles: the video's name followed by a language, such as `Film.en.srt` or `Film.English.forced.srt`. Also in a `Subs` or `Subtitles` folder, and in a folder in there named after the video. If the folder holds one video, `English.srt` is enough.
+- Inside the video: a JPEG or PNG cover in MP4, M4V, MOV and MKV, and text subtitles in MP4, M4V and MOV. Files beside the video are used first. A series with no poster of its own uses the first episode that has a cover.
+- Subtitles inside MKV files wait for conversion (milestone 4), because the app cannot play MKV before then. Subtitles stored as pictures are not read.
+- Videos can come from anywhere, so the reader checks every length and limits the work for each file. Nothing is copied out of the video or kept.
 - A subtitle goes to the video whose name matches most of it. Full subtitles are listed before forced ones and those with sounds described.
 
 ### Metadata and subtitles [decided]
@@ -406,6 +409,7 @@ Status, 2026-12-28, first part built:
 - Online film and TV details through the central cache, off by default, and fixing a wrong film or series match. Film, series, season and ID lookups were checked against the real OMDb on 2026-12-28
 - Watching folders for changes on macOS and Linux. Scans start after 3 quiet seconds, or within 2 minutes if changes keep coming. Drives are checked every 30 seconds, and everything is rescanned every 15 minutes, because network drives do not always report changes
 - Activity and log pages in the web admin
+- Covers and subtitles stored inside video files
 
 Still to do: subtitles from OpenSubtitles and online posters.
 

@@ -79,7 +79,7 @@ Requests are `{id, method, params}`; replies are `{id, result}` or `{id, error: 
 | `item.get` | `item` | `summary, show_summary, certificate, rating, genres, cast, subtitles: [{language, format, kind}], credit`. `credit` is true when OMDb details are included |
 | `media.read` | `item, offset, length` (up to 1 MiB) | A media frame |
 | `artwork.read` | `item, offset`, and `show: true` for a series poster | A media frame of up to 1 MiB. A shorter or empty one is the last |
-| `subtitle.read` | `item, index, offset` | As `artwork.read`: the original subtitle file |
+| `subtitle.read` | `item, index, offset` | As `artwork.read`: the original subtitle file, or WebVTT made from one stored inside the video |
 
 Every method except the first two answers `choose_profile` until a profile is chosen, unless there is only one and it has no PIN.
 What a profile may not see is `not_found`, as if it did not exist. `profile.use` can answer `wrong_pin`, or `too_many` after 5 wrong tries in 5 minutes.

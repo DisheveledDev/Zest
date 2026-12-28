@@ -1,5 +1,6 @@
 #include "catalog.hpp"
 #include "activity.hpp"
+#include "embedded.hpp"
 #include "sql.hpp"
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -77,7 +78,7 @@ Catalog::Catalog(const fs::path& file) {
   sqlite3_busy_timeout(db_, 5000);
   exec(db_, "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;");
   int64_t v; { Stmt q(db_, "PRAGMA user_version"); q.step(); v = q.num(0); }
-  if (v > 5) throw Error("this library was made by a newer version of Zest");
+  if (v > 6) throw Error("this library was made by a newer version of Zest");
   if (v == 0) {
     Transaction t(db_);
     exec(db_, R"(
@@ -145,6 +146,13 @@ Catalog::Catalog(const fs::path& file) {
         season INTEGER NOT NULL DEFAULT 0, episode INTEGER NOT NULL DEFAULT 0, last INTEGER NOT NULL DEFAULT 0);
       UPDATE item SET stamp = '';
       PRAGMA user_version = 5;)");
+    t.commit();
+  }
+  if (v < 6) {
+    Transaction t(db_);
+    // cover: whether the file has a picture inside, or -1 before looking.
+    // A subtitle inside the file has "/", its track number and ".vtt" as its rel. A real one never starts with "/".
+    exec(db_, "ALTER TABLE item ADD COLUMN cover INTEGER NOT NULL DEFAULT -1; PRAGMA user_version = 6;");
     t.commit();
   }
 }
@@ -224,7 +232,7 @@ std::string seasonIdKey(const std::string& imdb, int64_t season) { return "idsea
 Json Catalog::items(std::optional<int64_t> library, bool playableOnly, const std::string& item) {
   std::lock_guard l(m_);
   Json out = Json::array();
-  Stmt q(db_, "SELECT id, library, rel, size, playable, title, show, year, season, episode, summary, certificate, rating, art <> '', show_year, last, imdb, kind, named, id IN (SELECT item FROM identity) FROM item "
+  Stmt q(db_, "SELECT id, library, rel, size, playable, title, show, year, season, episode, summary, certificate, rating, art <> '' OR cover > 0, show_year, last, imdb, kind, named, id IN (SELECT item FROM identity) FROM item "
               "WHERE (?1 = 0 OR library = ?1) AND (?2 = 0 OR playable) AND (?3 = '' OR id = ?3) ORDER BY library, show COLLATE NOCASE, season, episode, title COLLATE NOCASE, rel");
   q << library.value_or(0) << int64_t(playableOnly) << item;
   auto names = [&](const char* sql, const std::string& id) { Json a = Json::array(); Stmt s(db_, sql); s << id; while (s.step()) a.push_back(s.text(0)); return a; };
@@ -284,7 +292,7 @@ Json Catalog::items(std::optional<int64_t> library, bool playableOnly, const std
     out.push_back({{"id", id}, {"library", q.num(1)}, {"folder", rel.parent_path().string()}, {"type", ext.substr(1)}, {"size", q.num(3)}, {"playable", q.num(4) != 0},
       {"title", q.text(5)}, {"show", q.text(6)}, {"year", q.num(7)}, {"season", q.num(8)}, {"episode", q.num(9)}, {"summary", q.text(10)}, {"certificate", q.text(11)}, {"rating", q.real(12)},
       {"artwork", q.num(13) != 0}, {"kind", q.text(17).empty() ? types[q.num(1)] : q.text(17)}, {"library_kind", types[q.num(1)]}, {"file", rel.filename().string()}, {"show_year", q.num(14)}, {"last", q.num(15)}, {"tag", q.text(16)}, {"genres", names("SELECT name FROM genre WHERE item = ? ORDER BY name", id)}, {"cast", names("SELECT name FROM person WHERE item = ? ORDER BY position", id)},
-      {"subtitles", names("SELECT language FROM subtitle WHERE item = ? ORDER BY kind = 'forced', kind = 'sdh', rel", id)}});
+      {"subtitles", names("SELECT language FROM subtitle WHERE item = ? ORDER BY kind = 'forced', kind = 'sdh', rel LIKE '/%', rel", id)}});
     merge(out.back());
     out.back()["unsure"] = unsure(out.back(), q.num(7) != 0, q.num(18) != 0, q.num(19) != 0);
   }
@@ -319,7 +327,7 @@ std::optional<Json> Catalog::details(const std::string& item, const Profile* who
   auto found = visible(who, item);
   if (found.empty()) return std::nullopt;
   Json subs = Json::array(), o = Json::object();
-  Stmt q(db_, "SELECT language, rel, kind FROM subtitle WHERE item = ? ORDER BY kind = 'forced', kind = 'sdh', rel");
+  Stmt q(db_, "SELECT language, rel, kind FROM subtitle WHERE item = ? ORDER BY kind = 'forced', kind = 'sdh', rel LIKE '/%', rel");
   q << item;
   while (q.step()) subs.push_back({{"language", q.text(0)}, {"format", lower(fs::path(q.text(1)).extension().string()).substr(1)}, {"kind", q.text(2)}});
   for (auto k : {"summary", "certificate", "rating", "genres", "cast"}) o[k] = found[0][k];
@@ -402,6 +410,7 @@ void Catalog::scan() {
   std::vector<F> todo;
   { std::lock_guard l(m_); Stmt q(db_, "SELECT folder.library, library.type, folder.path FROM folder JOIN library ON library.id = folder.library"); while (q.step()) todo.push_back({q.num(0), q.text(1), q.text(2)}); }
   for (auto& f : todo) scanFolder(f.library, f.type, f.path);
+  lookInsideFiles();
   hashFiles();
 }
 void Catalog::scanFolder(int64_t library, const std::string& type, const std::string& folder) {
@@ -505,7 +514,7 @@ void Catalog::scanFolder(int64_t library, const std::string& type, const std::st
     std::string oldShow;
     { Stmt q(db_, "SELECT show FROM item WHERE id = ?"); q << id; if (q.step()) oldShow = q.text(0); }
     { Stmt q(db_, "DELETE FROM item WHERE id = ?"); q << id; q.step(); }
-    Stmt q(db_, "INSERT INTO item VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'','',?)");
+    Stmt q(db_, "INSERT INTO item VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'','',?,-1)");
     q << id << library << folder << f.rel.string() << int64_t(f.size) << f.stamp << int64_t(kPlayable.count(lower(f.rel.extension().string()))) << p.title << oldShow << int64_t(p.year)
       << int64_t(p.season) << int64_t(p.episode) << n.plot << n.certificate << n.rating << f.art << int64_t(showYear) << p.show << int64_t(showYear) << p.imdb << int64_t(p.last) << int64_t(!n.title.empty());
     q.step();
@@ -560,7 +569,7 @@ std::optional<fs::path> Catalog::safePath(const std::string& column, const std::
   {
     std::lock_guard l(m_);
     Stmt q(db_, column == "art" ? "SELECT root, art FROM item WHERE id = ?1 LIMIT 1 OFFSET ?2" : column == "subtitle" ?
-      "SELECT item.root, subtitle.rel FROM subtitle JOIN item ON item.id = subtitle.item WHERE item.id = ?1 ORDER BY subtitle.kind = 'forced', subtitle.kind = 'sdh', subtitle.rel LIMIT 1 OFFSET ?2" : "SELECT root, rel FROM item WHERE id = ?1 LIMIT 1 OFFSET ?2");
+      "SELECT item.root, subtitle.rel FROM subtitle JOIN item ON item.id = subtitle.item WHERE item.id = ?1 ORDER BY subtitle.kind = 'forced', subtitle.kind = 'sdh', subtitle.rel LIKE '/%', subtitle.rel LIMIT 1 OFFSET ?2" : "SELECT root, rel FROM item WHERE id = ?1 LIMIT 1 OFFSET ?2");
     q << item << int64_t(std::min<size_t>(index, 10000));
     if (!q.step() || q.text(1).empty()) return std::nullopt;
     root = q.text(0); rel = q.text(1);
@@ -606,13 +615,23 @@ Bytes Catalog::read(const std::string& item, uint64_t offset, size_t length) {
   return b;
 }
 std::optional<Bytes> Catalog::subtitle(const std::string& item, size_t index) {
+  std::string rel;
+  { std::lock_guard l(m_); Stmt q(db_, "SELECT rel FROM subtitle WHERE item = ? ORDER BY kind = 'forced', kind = 'sdh', rel LIKE '/%', rel LIMIT 1 OFFSET ?"); q << item << int64_t(std::min<size_t>(index, 10000)); if (q.step()) rel = q.text(0); }
+  if (rel.starts_with("/")) { auto v = safePath("rel", item); return v ? embeddedSubtitle(*v, uint32_t(std::stoul(rel.substr(1)))) : std::nullopt; }
   auto p = safePath("subtitle", item, index);
   return p ? readSmall(*p, 4 << 20) : std::nullopt;
 }
 std::optional<std::pair<std::string, Bytes>> Catalog::artwork(const std::string& item, bool show) {
   auto p = safePath(show ? "show" : "art", item);
-  if (!p) return std::nullopt;
-  auto b = readSmall(*p, 10 << 20);
+  std::optional<Bytes> b;
+  if (p) b = readSmall(*p, 10 << 20);
+  else {  // nothing beside the file, so look inside it. A series uses its first episode with a cover.
+    std::string from;
+    { std::lock_guard l(m_);
+      Stmt q(db_, show ? "SELECT b.id FROM item a JOIN item b ON b.library = a.library AND b.show = a.show WHERE a.id = ? AND a.show <> '' AND b.cover > 0 ORDER BY b.season = 0, b.season, b.episode, b.rel LIMIT 1" : "SELECT id FROM item WHERE id = ? AND cover > 0");
+      q << item; if (q.step()) from = q.text(0); }
+    if (auto v = from.empty() ? std::nullopt : safePath("rel", from)) b = embeddedCover(*v);
+  }
   if (!b) return std::nullopt;
   if (b->size() > 8 && (*b)[0] == 0xff && (*b)[1] == 0xd8) return {{"image/jpeg", *b}};
   if (b->size() > 8 && (*b)[0] == 0x89 && (*b)[1] == 'P') return {{"image/png", *b}};
