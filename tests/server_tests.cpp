@@ -1,3 +1,4 @@
+#include <set>
 #include <unistd.h>
 #include <fstream>
 #include <functional>
@@ -79,6 +80,27 @@ int main() {
   CHECK(str(c.read(mid, 2, 3)) == "234");
   CHECK(throws([&] { c.read(mid, 10, 1); }) && throws([&] { c.read("../notes.txt", 0, 1); }));
   CHECK(c.artwork(mid) && c.artwork(mid)->first == "image/jpeg");
+  {
+    auto d = c.details(mid);
+    CHECK(d && (*d)["summary"] == "Neo." && (*d)["subtitles"][0]["language"] == "en" && (*d)["credit"] == false && !c.details("") && !c.details("nope"));
+    CHECK(c.subtitle(mid, 0) && !c.subtitle(mid, 99) && !c.subtitle("nope", 0));
+    auto page = c.page(0);
+    CHECK(page["next"].is_null() && page["items"].size() == c.items(std::nullopt, true).size() && c.page(100000)["items"].empty());
+    CHECK(!page["items"][0].contains("summary") && page.dump().find(films.string()) == std::string::npos);  // brief, and no server folders
+  }
+  {
+    put(shows / "Show/poster.jpg", std::string("\xff\xd8\xff\xe0", 4) + "show poster");
+    auto ep = c.page(0)["items"].back()["id"].get<std::string>();
+    CHECK(c.artwork(ep, true) && !c.artwork(ep) && !c.artwork("nope", true));
+    fs::remove(shows / "Show/poster.jpg"); put(dir / "private.jpg", std::string("\xff\xd8\xff\xe0", 4) + "private");
+    fs::create_symlink(dir / "private.jpg", shows / "Show/poster.jpg");
+    CHECK(!c.artwork(ep, true));  // a link out of the library is not followed
+    for (int i = 0; i < 1500; ++i) put(dir / "many" / ("A film with quite a long name, so pages fill up sooner " + std::to_string(i) + ".mp4"), "x");
+    Catalog big(dir / "big.db"); big.addLibrary("Many", "films", {(dir / "many").string()}); big.scan();
+    std::set<std::string> seen; size_t at = 0; int pages = 0;
+    for (;; ++pages) { auto g = big.page(at); CHECK(g.dump().size() < 300000); for (auto& i : g["items"]) seen.insert(i["id"]); if (g["next"].is_null()) break; at = g["next"]; }
+    CHECK(pages >= 1 && seen.size() == 1500);
+  }
   CHECK(c.wanted(10).empty() && c.setOnline(id, true));                                          // off until chosen
   for (auto& w : c.wanted(10)) for (auto& [k, v] : w.request.items()) CHECK(k == "type" || k == "title" || k == "year");
   CHECK(c.wanted(10).size() == 2 && c.setOnline(id, false) && c.wanted(10).empty());

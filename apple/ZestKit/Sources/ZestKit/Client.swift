@@ -109,7 +109,13 @@ public actor ZestClient {
             return try await f(connect())  // the connection dropped: try once more
         }
     }
-    public func list() async throws -> [MediaItem] { try await retrying { try await $0.list() } }
+    public func list() async throws -> (libraries: [Library], items: [MediaItem]) { try await retrying { try await $0.list() } }
+    public func details(_ item: String) async throws -> MediaDetails { try await retrying { try await $0.details(item) } }
+    /// The original image file. `show` asks for the whole series' poster.
+    public func artwork(_ item: String, show: Bool = false) async throws -> Data { try await retrying { try await $0.artwork(item, show: show) } }
+    public func subtitles(_ item: String, index: Int, format: String) async throws -> Subtitles {
+        Subtitles(try await retrying { try await $0.subtitle(item, index: index) }, format: format)
+    }
     public func read(_ item: String, offset: UInt64, length: Int) async throws -> Data {
         try await retrying { try await $0.read(item, offset: offset, length: length) }
     }

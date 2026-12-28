@@ -134,7 +134,20 @@ void session(Shared& s, Conn& c) {
     try {
       rid = r.at("id").get<uint32_t>();
       auto method = r.at("method").get<std::string>();
-      if (method == "library.list") c.send(kApi, ch.sealApi({{"id", rid}, {"result", {{"items", s.lib.items(std::nullopt, true)}}}}));
+      if (method == "library.list") c.send(kApi, ch.sealApi({{"id", rid}, {"result", s.lib.page(r.value("params", Json::object()).value("offset", size_t(0)))}}));
+      else if (method == "item.get") {
+        if (auto d = s.lib.details(r.at("params").at("item"))) c.send(kApi, ch.sealApi({{"id", rid}, {"result", *d}})); else fail("not_found", "not found");
+      } else if (method == "artwork.read" || method == "subtitle.read") {
+        auto& p = r.at("params");
+        auto item = p.at("item").get<std::string>();
+        auto off = p.at("offset").get<uint64_t>();
+        std::optional<Bytes> b;
+        if (method == "subtitle.read") b = s.lib.subtitle(item, p.at("index").get<size_t>());
+        else if (auto a = s.lib.artwork(item, p.value("show", false))) b = std::move(a->second);
+        if (!b || off > b->size()) { fail("not_found", "not found"); continue; }
+        auto end = std::min<uint64_t>(b->size(), off + kMaxRead);  // a short or empty reply means the end
+        c.send(kMedia, ch.sealMedia(rid, off, Bytes(b->begin() + long(off), b->begin() + long(end))));
+      }
       else if (method == "media.read") {
         auto& p = r.at("params");
         auto off = p.at("offset").get<uint64_t>();

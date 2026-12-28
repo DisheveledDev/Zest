@@ -196,6 +196,7 @@ bool Catalog::removeLibrary(int64_t id) {
   q << id; q.step();
   return sqlite3_changes(db_) > 0;
 }
+constexpr size_t kPageSize = 256 << 10;
 Json Catalog::libraries() {
   std::lock_guard l(m_);
   Json out = Json::array();
@@ -214,12 +215,12 @@ std::string filmKey(const std::string& title, int64_t year) { return "film|" + l
 std::string seriesKey(const std::string& show, int64_t year) { return "series|" + lower(show) + "|" + std::to_string(year); }
 std::string seasonKey(const std::string& show, int64_t year, int64_t season) { return "season|" + lower(show) + "|" + std::to_string(year) + "|" + std::to_string(season); }
 }  // namespace
-Json Catalog::items(std::optional<int64_t> library, bool playableOnly) {
+Json Catalog::items(std::optional<int64_t> library, bool playableOnly, const std::string& item) {
   std::lock_guard l(m_);
   Json out = Json::array();
   Stmt q(db_, "SELECT id, library, rel, size, playable, title, show, year, season, episode, summary, certificate, rating, art <> '' FROM item "
-              "WHERE (?1 = 0 OR library = ?1) AND (?2 = 0 OR playable) ORDER BY library, show COLLATE NOCASE, season, episode, title COLLATE NOCASE, rel");
-  q << library.value_or(0) << int64_t(playableOnly);
+              "WHERE (?1 = 0 OR library = ?1) AND (?2 = 0 OR playable) AND (?3 = '' OR id = ?3) ORDER BY library, show COLLATE NOCASE, season, episode, title COLLATE NOCASE, rel");
+  q << library.value_or(0) << int64_t(playableOnly) << item;
   auto names = [&](const char* sql, const std::string& id) { Json a = Json::array(); Stmt s(db_, sql); s << id; while (s.step()) a.push_back(s.text(0)); return a; };
   std::map<std::string, Json> online;
   { Stmt s(db_, "SELECT key, data FROM online WHERE data <> ''"); while (s.step()) online[s.text(0)] = Json::parse(s.text(1), nullptr, false); }
@@ -237,13 +238,15 @@ Json Catalog::items(std::optional<int64_t> library, bool playableOnly) {
       auto m = matches.find(id);
       auto d = look(m == matches.end() ? filmKey(o["title"], year) : "id|" + m->second);
       if (!d) return;
+      o["credit"] = true;
       if (m != matches.end()) { o["title"] = d->value("title", o["title"].get<std::string>()); o["year"] = d->value("year", 0); }  // chosen by hand
       for (auto k : {"summary", "certificate", "rating", "year", "genres", "cast"}) fill(*d, k);
       o["imdb"] = d->value("imdb", "");
     } else if (type == "tv") {
       std::string show = o["show"];
-      if (auto d = look(seriesKey(show, year))) { o["show_summary"] = d->value("summary", ""); for (auto k : {"certificate", "genres", "cast"}) fill(*d, k); }
+      if (auto d = look(seriesKey(show, year))) { o["credit"] = true; o["show_summary"] = d->value("summary", ""); for (auto k : {"certificate", "genres", "cast"}) fill(*d, k); }
       if (auto d = look(seasonKey(show, year, o["season"]))) for (auto& e : d->value("episodes", Json::array())) if (e.value("episode", 0) == o["episode"]) {
+        o["credit"] = true;
         if (o["title"] == "Episode " + std::to_string(o["episode"].get<int>())) o["title"] = e.value("title", o["title"].get<std::string>());
         fill(e, "rating");
       }
@@ -260,6 +263,35 @@ Json Catalog::items(std::optional<int64_t> library, bool playableOnly) {
     merge(out.back());
   }
   return out;
+}
+
+Json Catalog::page(size_t offset) {
+  std::lock_guard l(m_);
+  Json libs = Json::array(), out = Json::array(), next;
+  { Stmt q(db_, "SELECT id, name, type FROM library ORDER BY id"); while (q.step()) libs.push_back({{"id", q.num(0)}, {"name", q.text(1)}, {"type", q.text(2)}}); }
+  auto all = items(std::nullopt, true);
+  size_t size = 0;
+  for (size_t i = offset; i < all.size(); ++i) {
+    Json o = Json::object();
+    for (auto k : {"id", "library", "folder", "type", "size", "title", "show", "year", "season", "episode", "artwork"}) o[k] = all[i][k];
+    size += o.dump(-1, ' ', false, Json::error_handler_t::replace).size();
+    if (size > kPageSize && !out.empty()) { next = i; break; }
+    out.push_back(std::move(o));
+  }
+  return {{"libraries", libs}, {"items", out}, {"next", next}};
+}
+std::optional<Json> Catalog::details(const std::string& item) {
+  std::lock_guard l(m_);
+  if (item.empty()) return std::nullopt;
+  auto found = items(std::nullopt, true, item);
+  if (found.empty()) return std::nullopt;
+  Json subs = Json::array(), o = Json::object();
+  Stmt q(db_, "SELECT language, rel FROM subtitle WHERE item = ? ORDER BY rel");
+  q << item;
+  while (q.step()) subs.push_back({{"language", q.text(0)}, {"format", lower(fs::path(q.text(1)).extension().string()).substr(1)}});
+  for (auto k : {"summary", "certificate", "rating", "genres", "cast"}) o[k] = found[0][k];
+  o["show_summary"] = found[0].value("show_summary", ""); o["credit"] = found[0].value("credit", false); o["subtitles"] = subs;
+  return o;
 }
 
 bool Catalog::setOnline(int64_t id, bool on) {
@@ -393,14 +425,23 @@ void Catalog::scanFolder(int64_t library, const std::string& type, const std::st
 
 // Clients only ever name an item by ID. The real path must still be inside its library folder,
 // in case a folder has since been swapped for a link to somewhere else.
-std::optional<fs::path> Catalog::safePath(const std::string& column, const std::string& item) {
+std::optional<fs::path> Catalog::safePath(const std::string& column, const std::string& item, size_t index) {
   fs::path root, rel;
   {
     std::lock_guard l(m_);
-    Stmt q(db_, column == "art" ? "SELECT root, art FROM item WHERE id = ?" : "SELECT root, rel FROM item WHERE id = ?");
-    q << item;
+    Stmt q(db_, column == "art" ? "SELECT root, art FROM item WHERE id = ?1 LIMIT 1 OFFSET ?2" : column == "subtitle" ?
+      "SELECT item.root, subtitle.rel FROM subtitle JOIN item ON item.id = subtitle.item WHERE item.id = ?1 ORDER BY subtitle.rel LIMIT 1 OFFSET ?2" : "SELECT root, rel FROM item WHERE id = ?1 LIMIT 1 OFFSET ?2");
+    q << item << int64_t(std::min<size_t>(index, 10000));
     if (!q.step() || q.text(1).empty()) return std::nullopt;
     root = q.text(0); rel = q.text(1);
+  }
+  if (column == "show") {  // a poster in the series folder, or failing that in the season folder
+    std::vector<fs::path> dirs;
+    for (auto d = rel.parent_path(); !d.empty(); d = d.parent_path()) dirs.insert(dirs.begin(), d);
+    rel.clear();
+    std::error_code e;
+    for (auto& d : dirs) for (auto n : {"poster.jpg", "poster.jpeg", "poster.png", "folder.jpg", "folder.jpeg", "folder.png"}) if (rel.empty() && fs::is_regular_file(root / d / n, e)) rel = d / n;
+    if (rel.empty()) return std::nullopt;
   }
   std::error_code ec;
   auto real = fs::canonical(root / rel, ec);
@@ -421,8 +462,12 @@ Bytes Catalog::read(const std::string& item, uint64_t offset, size_t length) {
   b.resize(size_t(n));
   return b;
 }
-std::optional<std::pair<std::string, Bytes>> Catalog::artwork(const std::string& item) {
-  auto p = safePath("art", item);
+std::optional<Bytes> Catalog::subtitle(const std::string& item, size_t index) {
+  auto p = safePath("subtitle", item, index);
+  return p ? readSmall(*p, 4 << 20) : std::nullopt;
+}
+std::optional<std::pair<std::string, Bytes>> Catalog::artwork(const std::string& item, bool show) {
+  auto p = safePath(show ? "show" : "art", item);
   if (!p) return std::nullopt;
   auto b = readSmall(*p, 10 << 20);
   if (!b) return std::nullopt;

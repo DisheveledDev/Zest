@@ -64,7 +64,14 @@ The server's first message is `{"event":"session","status":...}`: `pending`, `ap
 A `pending` connection stays open until a decision. `approved` after pairing includes `access_key`.
 
 Requests are `{id, method, params}`; replies are `{id, result}` or `{id, error: {code, message}}`.
-Methods: `library.list`; `media.read {item, offset, length}` (up to 1 MiB, answered by a media frame).
+
+| Method | Parameters | Result |
+|---|---|---|
+| `library.list` | `offset` | `libraries`, `items`, and `next`: the offset of the next page, or null |
+| `item.get` | `item` | `summary, show_summary, certificate, rating, genres, cast, subtitles: [{language, format}], credit`. `credit` is true when OMDb details are included |
+| `media.read` | `item, offset, length` (up to 1 MiB) | A media frame |
+| `artwork.read` | `item, offset`, and `show: true` for a series poster | A media frame of up to 1 MiB. A shorter or empty one is the last |
+| `subtitle.read` | `item, index, offset` | As `artwork.read`: the original subtitle file |
 
 ## Known limits
 

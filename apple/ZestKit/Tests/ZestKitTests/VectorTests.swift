@@ -52,6 +52,23 @@ private let root = URL(filePath: #filePath).appending(path: "../../../../..").st
     for bad in ["bytes=10-", "bytes=3-2", "bytes=0-1,4-5", "bytes=-0", "x"] { #expect(PlaybackServer.parse(bad, size: 10) == nil) }
 }
 
+@Test func subtitles() {
+    func S(_ s: String, _ f: String = "srt") -> Subtitles { Subtitles(Data(s.utf8), format: f) }
+    let srt = S("\u{feff}1\r\n00:00:01,000 --> 00:00:03,500\r\n<i>Hello</i> {\\an8}there\r\nsecond line\r\n\r\n2\r\n00:00:03,000 --> 00:00:04,000\r\n5 < 6 & more\r\n\r\nrubbish\r\n99:xx --> 1\r\nno\r\n")
+    #expect(srt.cues.count == 2 && srt.text(at: 0.9) == nil && srt.text(at: 1) == "Hello there\nsecond line")
+    #expect(srt.text(at: 3.2) == "Hello there\nsecond line\n5 < 6 & more" && srt.text(at: 3.5) == "5 < 6 & more" && srt.text(at: 4) == nil)
+    let vtt = S("WEBVTT\n\nNOTE a comment\n\nid\n00:01.000 --> 00:02.000 align:start position:10%\n<v Neo>Tom &amp; Jerry</v>\n\n01:00:00.000 --> 01:00:01.000\nLate", "vtt")
+    #expect(vtt.text(at: 1.5) == "Tom & Jerry" && vtt.text(at: 3600.5) == "Late")
+    let ass = S("[Script Info]\nTitle: x\n[Events]\nFormat: Layer, Start, End, Style, Text\nDialogue: 0,0:00:01.00,0:00:02.00,Default,{\\b1}One, two\\Nthree\nComment: 0,0:00:01.00,0:00:02.00,Default,no\nDialogue: 0,0:00:05.00,0:00:06.00,Default,{\\p1}m 0 0 l 1 1", "ass")
+    #expect(ass.cues == [.init(start: 1, end: 2, text: "One, two\nthree")])
+    #expect(Subtitles(Data([0x31, 0x0a]) + Data("00:00:01,000 --> 00:00:02,000\ncaf".utf8) + [0xe9], format: "srt").text(at: 1) == "café")
+    #expect(Subtitles("1\n00:00:01,000 --> 00:00:02,000\nŌkami".data(using: .utf16)!, format: "srt").text(at: 1) == "Ōkami")
+    for bad in ["", "-->", "00:00:02,000 --> 00:00:01,000\nbackwards", String(repeating: "\n", count: 1000)] { #expect(S(bad).cues.isEmpty && S(bad, "ass").cues.isEmpty) }
+    // a long line that is still showing must be found behind many short ones
+    let long = S("00:00:00,000 --> 01:00:00,000\nlong\n\n" + (1...500).map { "00:00:\(String(format: "%02d", $0 % 60)),000 --> 00:00:\(String(format: "%02d", $0 % 60)),500\nx\n\n" }.joined())
+    #expect(long.text(at: 1800) == "long")
+}
+
 #if os(macOS)
 /// Relays TCP and records every byte, as someone on the network would see it.
 private final class Tap: Sendable {
@@ -90,6 +107,10 @@ private final class Tap: Sendable {
     let film = randomData(3_000_001)
     try film.write(to: media.appending(path: "Film.mp4"))
     try Data("secret".utf8).write(to: media.appending(path: "notes.txt"))
+    let poster = Data([0xff, 0xd8, 0xff, 0xe0]) + randomData(1_500_000)  // needs two messages
+    try poster.write(to: media.appending(path: "Film.jpg"))
+    try Data("1\n00:00:01,000 --> 00:00:02,000\nA spoken line".utf8).write(to: media.appending(path: "Film.en.srt"))
+    try Data("<movie><title>Film</title><plot>A quiet summary.</plot></movie>".utf8).write(to: media.appending(path: "Film.nfo"))
     let port = Int.random(in: 45000...55000)
     @Sendable func run(_ args: [String], input: String? = nil, wait: Bool = true) throws -> (Process, String) {
         let p = Process(), out = Pipe(), inp = Pipe()
@@ -120,9 +141,16 @@ private final class Tap: Sendable {
         _ = try? run(["approve", String(list?.prefix(8) ?? "")])
     }
     let client = ZestClient(paired)
-    let items = try await client.list()
+    let (libraries, items) = try await client.list()
+    #expect(libraries.count == 1)
     #expect(items.map(\.title) == ["Film"])
     let item = try #require(items.first)
+    let details = try await client.details(item.id)
+    #expect(item.artwork && details.summary == "A quiet summary." && details.subtitles == [.init(language: "en", format: "srt")])
+    #expect(try await client.artwork(item.id) == poster)
+    #expect(try await client.subtitles(item.id, index: 0, format: "srt").text(at: 1.5) == "A spoken line")
+    await #expect(throws: ZestError.notFound) { _ = try await client.artwork("../notes.txt") }
+    await #expect(throws: ZestError.notFound) { _ = try await client.subtitles(item.id, index: 1, format: "srt") }
     let play = try PlaybackServer(client: client, item: item)
     let url = try await play.start()
     #expect(try await URLSession.shared.data(from: url).0 == film)
@@ -141,7 +169,7 @@ private final class Tap: Sendable {
     let seen = tap.recorded
     #expect(seen.count > film.count)  // the recording really does include the video
     let plainCode = code.filter(\.isNumber)
-    var secrets: [(String, Data)] = ["me@example.com", "example.com", code, plainCode, "Film", "Test phone", item.id, "library.list", "media.read", "access_key"].map { ($0, Data($0.utf8)) }
+    var secrets: [(String, Data)] = ["me@example.com", "example.com", code, plainCode, "Film", "Test phone", item.id, "library.list", "media.read", "A spoken line", "A quiet summary", "access_key"].map { ($0, Data($0.utf8)) }
     let me = try Identity(edSeed: paired.edSeed, mldsaSeed: paired.mldsaSeed)
     for (n, k) in [("server id", paired.serverFingerprint), ("device id", me.fingerprint), ("device key", me.ed.publicKey.rawRepresentation), ("access key", paired.accessKey),
                    ("lookup", paired.keys.lookup), ("pairing key", paired.keys.pairing), ("email hash", Data(SHA256.hash(data: Data("me@example.com".utf8)))), ("video", film[1_500_000..<1_500_032])] {

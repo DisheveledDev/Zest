@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 SIM="${1:-iPhone 17}"; OUT="${2:-build/e2e-ios}"; W=$(mktemp -d)
-rm -rf "$OUT"; mkdir -p "$OUT" "$W/media/Films"
+rm -rf "$OUT"; mkdir -p "$OUT" "$W/media/Films/Test Card (2024)" "$W/tv/Paper Lanterns/Season 1" "$W/tv/Paper Lanterns/Season 2" "$W/home/Summer"
 trap 'kill ${SERVER:-} ${APPROVER:-} 2>/dev/null || true; rm -rf "$W"' EXIT
 BUILD=(-quiet -project apple/App/Zest.xcodeproj -scheme Zest -destination "platform=iOS Simulator,name=$SIM,OS=latest" -derivedDataPath build/DerivedData)
 xcodegen -q -s apple/App/project.yml
@@ -13,11 +13,26 @@ xcodegen -q -s apple/App/project.yml
 xcodebuild build-for-testing "${BUILD[@]}" & B=$!
 ( xcrun simctl boot "$SIM" 2>/dev/null || true ) & S=$!
 ffmpeg -v error -f lavfi -i testsrc2=size=1280x720:rate=30:duration=60 -f lavfi -i sine=frequency=440:duration=60 \
-  -c:v h264_videotoolbox -b:v 3M -c:a aac -movflags +faststart "$W/media/Films/Test Card.mp4" & F=$!
+  -c:v h264_videotoolbox -b:v 3M -c:a aac -movflags +faststart "$W/card.mp4" & F=$!
+# Sample libraries: every other title shares the test video. Posters are plain gradients.
+art() { ffmpeg -v error -f lavfi -i "gradients=s=600x900:c0=$2:c1=$3:x0=0:y0=0:x1=600:y1=900:d=1" -frames:v 1 "$1"; }
+T="$W/media/Films/Test Card (2024)"
+printf '1\n00:00:00,000 --> 00:00:58,000\nThis line comes from a subtitle file.\n' > "$T/Test Card (2024).en.srt"
+echo '<movie><title>Test Card</title><year>2024</year><plot>A short summary from a file beside the film.</plot><mpaa>PG</mpaa><rating>7.4</rating><genre>Documentary</genre><genre>Short</genre><actor><name>Ada Example</name></actor><actor><name>Sam Sample</name></actor></movie>' > "$T/Test Card (2024).nfo"
+art "$T/poster.jpg" 0x1d5c63 0xedb458; art "$W/tv/Paper Lanterns/poster.jpg" 0x7a1f3d 0xf2a65a
 wait $B; wait $S; wait $F
+cp "$W/card.mp4" "$T/Test Card (2024).mp4"
+for n in "Copper Hill (1987)" "Low Tide (2003)" "Nine Doors (2015)" "The Long and Winding Title of a Very Patient Film (1999)"; do ln "$W/card.mp4" "$W/media/Films/$n.mp4"; done
+for n in "Season 1/S01E01 First Light" "Season 1/S01E02 The Crossing" "Season 2/S02E01 Home Again"; do ln "$W/card.mp4" "$W/tv/Paper Lanterns/$n.mp4"; done
+ln "$W/card.mp4" "$W/home/Summer/Beach day.mp4"; ln "$W/card.mp4" "$W/home/Birthday.mp4"
 Z() { ./build/zestd --data-dir "$W/data" "$@"; }
-CODE=$(echo tester@example.com | Z setup --media "$W/media" | sed -n 's/.*Private code: //p')
-./build/zestd --data-dir "$W/data" run --port 42429 --no-admin > "$OUT/server.log" 2>&1 & SERVER=$!
+CODE=$(echo tester@example.com | Z setup --type films --media "$W/media/Films" | sed -n 's/.*Private code: //p')
+./build/zestd --data-dir "$W/data" run --port 42429 --admin-port 42428 --admin-local-only > "$OUT/server.log" 2>&1 & SERVER=$!
+# Adds the other libraries through the web admin, which only this machine can reach.
+sleep 1.5; PW="lantern harbour $RANDOM velvet"; echo "$PW" | Z set-password > /dev/null
+api() { curl -sSf -k -b "$W/jar" -c "$W/jar" -H 'Content-Type: application/json' -H 'X-Zest: 1' -d "$2" "https://127.0.0.1:42428/api/$1" > /dev/null; }
+api login "{\"password\":\"$PW\"}"
+api libraries "{\"name\":\"Series\",\"type\":\"tv\",\"folders\":[\"$W/tv\"]}"; api libraries "{\"name\":\"Family videos\",\"type\":\"home\",\"folders\":[\"$W/home\"]}"
 ( while sleep 0.5; do ID=$(Z devices | awk '$2=="pending"{print $1}' | head -1); if [ -n "$ID" ]; then sleep 3; Z devices >> "$OUT/server.log"; Z approve "$ID" >> "$OUT/server.log"; fi; done ) & APPROVER=$!
 TEST_RUNNER_ZEST_CODE="$CODE" TEST_RUNNER_ZEST_EMAIL=tester@example.com xcodebuild test-without-building "${BUILD[@]}" -resultBundlePath "$OUT/result.xcresult"
 xcrun xcresulttool export attachments --path "$OUT/result.xcresult" --output-path "$OUT/shots" >/dev/null

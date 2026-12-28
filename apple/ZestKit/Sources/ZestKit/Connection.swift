@@ -2,8 +2,25 @@ import Foundation
 import Network
 
 public struct MediaItem: Codable, Sendable, Identifiable, Hashable {
-    public let id, title, folder, type: String
+    public let id, title, show, folder, type: String
+    public let library, year, season, episode: Int
     public let size: UInt64
+    public let artwork: Bool
+}
+public struct Library: Codable, Sendable, Identifiable, Hashable {
+    public enum Kind: String, Codable, Sendable { case films, tv, home }
+    public let id: Int
+    public let name: String
+    public let type: Kind
+}
+public struct MediaDetails: Codable, Sendable, Hashable {
+    public struct Subtitle: Codable, Sendable, Hashable { public let language, format: String }
+    public let summary, show_summary, certificate: String
+    public let rating: Double
+    public let genres, cast: [String]
+    public let subtitles: [Subtitle]
+    /// OMDb details are included and must be credited.
+    public let credit: Bool
 }
 
 /// One encrypted connection to a server.
@@ -109,10 +126,43 @@ actor Connection {
         guard let r = a.result else { throw ZestError.badMessage }
         return r
     }
-    func list() async throws -> [MediaItem] {
-        struct R: Decodable { let items: [MediaItem] }
-        guard case .api(let d) = try await call("library.list", None()) else { throw ZestError.badMessage }
-        return try check(d, R.self).items
+    func list() async throws -> ([Library], [MediaItem]) {
+        struct P: Encodable { let offset: Int }
+        struct R: Decodable { let libraries: [Library]; let items: [MediaItem]; let next: Int? }
+        var items: [MediaItem] = [], seen = Set<String>(), offset = 0
+        while true {
+            guard case .api(let d) = try await call("library.list", P(offset: offset)) else { throw ZestError.badMessage }
+            let r = try check(d, R.self)
+            items += r.items.filter { seen.insert($0.id).inserted }  // a scan between pages can move things along
+            guard let next = r.next else { return (r.libraries, items) }
+            guard next > offset else { throw ZestError.badMessage }
+            offset = next
+        }
+    }
+    func details(_ item: String) async throws -> MediaDetails {
+        struct P: Encodable { let item: String }
+        guard case .api(let d) = try await call("item.get", P(item: item)) else { throw ZestError.badMessage }
+        return try check(d, MediaDetails.self)
+    }
+    func artwork(_ item: String, show: Bool) async throws -> Data {
+        struct P: Encodable { let item: String; let show: Bool; let offset: Int }
+        return try await whole("artwork.read", limit: 10 << 20) { P(item: item, show: show, offset: $0) }
+    }
+    func subtitle(_ item: String, index: Int) async throws -> Data {
+        struct P: Encodable { let item: String; let index, offset: Int }
+        return try await whole("subtitle.read", limit: 4 << 20) { P(item: item, index: index, offset: $0) }
+    }
+    private func whole<P: Encodable>(_ method: String, limit: Int, _ params: (Int) -> P) async throws -> Data {
+        var out = Data()
+        while true {
+            switch try await call(method, params(out.count)) {
+            case .api(let d): _ = try check(d, None.self); throw ZestError.badMessage
+            case .media(let d):
+                out += d
+                guard out.count <= limit else { throw ZestError.badMessage }
+                if d.count < 1 << 20 { return out }
+            }
+        }
     }
     func read(_ item: String, offset: UInt64, length: Int) async throws -> Data {
         struct P: Encodable { let item: String; let offset: UInt64; let length: Int }

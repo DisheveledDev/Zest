@@ -20,10 +20,11 @@ import ZestKit
 @MainActor @Observable final class AppModel {
     enum Stage: Equatable { case setup, waiting(String?), library }
     private(set) var stage = Stage.setup
-    private(set) var items: [MediaItem] = []
+    private(set) var shelves: [Shelf] = []
     private(set) var loading = false
     var problem: LocalizedStringResource?
     private(set) var client: ZestClient?
+    let posters = PosterStore()
     private var pairing: Task<Void, Never>?
 
     init() {
@@ -51,9 +52,13 @@ import ZestKit
         guard let client else { return }
         loading = true
         defer { loading = false }
-        do { items = try await client.list(); problem = nil } catch is CancellationError {} catch { items = []; problem = Self.describe(error) }
+        do {
+            let (libraries, items) = try await client.list()
+            shelves = Shelf.make(libraries, items)
+            problem = nil
+        } catch is CancellationError {} catch { if !Task.isCancelled { shelves = []; problem = Self.describe(error) } }
     }
-    func forget() { SecretStore.clear(); client = nil; items = []; problem = nil; stage = .setup }
+    func forget() { SecretStore.clear(); posters.clear(); client = nil; shelves = []; problem = nil; stage = .setup }
 
     static func describe(_ e: Error) -> LocalizedStringResource {
         switch e as? ZestError {

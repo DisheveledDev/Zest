@@ -323,9 +323,10 @@ Status, 2026-12-28, first part built:
 - Web admin: first-time setup, sign-in, libraries, devices and approvals
 - Choosing your own private code, with the strength checker
 - Resetting the password (`zestd set-password`) or private code (`zestd new-code`) on the server machine
+- Posters, details, series pages and subtitles in the iPhone and iPad app. Subtitle files (SRT, WebVTT, ASS) are drawn by the app and chosen before playing, so they do not appear over AirPlay or in picture in picture. Posters are kept in memory only
 - Online film and TV details through the central cache, off by default, and fixing a wrong film match. Tested against a stand-in for OMDb, not the real service.
 
-Still to do: subtitles from OpenSubtitles, online posters, correcting TV matches, watching folders for changes (they are rescanned every 15 minutes), details for whole TV shows, sending artwork and subtitles to the app, and the remaining admin pages.
+Still to do: subtitles from OpenSubtitles, online posters, correcting TV matches, watching folders for changes (they are rescanned every 15 minutes), and the remaining admin pages.
 
 ### 3. Full client
 Layouts, profiles, search, continue watching, iPadOS and tvOS.
