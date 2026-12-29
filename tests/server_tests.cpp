@@ -552,10 +552,9 @@ int main() {
     CHECK(!old.remote().on && !old.remote().listed);
     old.create({randomBytes(32), randomBytes(32), randomBytes(32), randomBytes(32), randomBytes(32), randomBytes(32), ""});
     Remote r(old, Remote::Options{"https://127.0.0.1:1", "", "", 42420, "", false});
-    old.setRemote(true); r.change(); CHECK(old.remote().on && old.load().strong == -1 && !r.on() && r.places().empty());  // the code was never checked
-    old.setStrong(); r.change(); CHECK(old.load().strong == 1 && r.on());
+    old.setRemote(true); r.change(); CHECK(old.remote().on && old.load().strong == -1 && r.on() && r.places().empty());
     old.setListed(true); old.setRemote(false); r.change(); CHECK(old.remote().listed && !r.on());
-    old.setRemote(true); old.setAccount(deriveAccount("a@example.com", "1234"), false); r.change(); CHECK(!r.on() && old.load().strong == 0);  // an easy code switches it off
+    old.setRemote(true); old.setAccount(deriveAccount("a@example.com", "1234"), false); r.change(); CHECK(r.on() && old.load().strong == 0);  // an easy code is the person's own choice
     Remote none(old, std::nullopt); none.change(); CHECK(!none.available() && !none.on());
     for (auto a : {"", "nonsense"}) { auto x = askRouter(a, 42420, 60); CHECK(!x.answered && !x.port && x.address.empty()); }
     for (auto& a : homeAddresses("")) CHECK(a != "127.0.0.1" && a != "::1");

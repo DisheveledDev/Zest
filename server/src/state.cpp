@@ -67,12 +67,6 @@ void State::setAccount(const AccountKeys& k, bool strong) {
   j["lookup_id"] = b64(k.lookup); j["record_key"] = b64(k.record); j["pairing_key"] = b64(k.pairing); j["strong"] = int(strong);
   writePrivate(dir_ / "server.json", j);
 }
-void State::setStrong() {
-  Lock l(dir_);
-  auto j = read(dir_ / "server.json");
-  j["strong"] = 1;
-  writePrivate(dir_ / "server.json", j);
-}
 RemoteSetting State::remote() const {
   if (!fs::exists(dir_ / "remote.json")) return {};
   auto j = read(dir_ / "remote.json");

@@ -5,7 +5,7 @@
 
 namespace zest {
 namespace fs = std::filesystem;
-// strong: whether the private code is hard enough to guess for remote access. 1 yes, 0 no, -1 if it was chosen before Zest kept note.
+// strong: whether the private code is hard to guess, for the warnings in the web admin. 1 yes, 0 no, -1 if it was chosen before Zest kept note.
 struct Config { Bytes edSeed, mldsaSeed, access, lookup, record, pairing; std::string media; int strong = -1; };
 struct RemoteSetting { bool on = false, listed = false; uint64_t time = 0; };  // listed: an address may be registered. time: of the last registration
 struct Device { std::string id, name, status, number; int64_t requested = 0; bool alone = false; };  // status: pending or approved. alone: approved by nobody
@@ -18,7 +18,6 @@ class State {
   bool exists() const { return fs::exists(dir_ / "server.json"); }
   void create(const Config& c);
   void setAccount(const AccountKeys& k, bool strong);  // replaces the private code; paired devices keep working
-  void setStrong();                              // the code in use has been checked
   RemoteSetting remote() const;
   void setRemote(bool on);
   void setListed(bool listed);

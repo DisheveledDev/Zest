@@ -92,7 +92,7 @@ The `identify` methods answer `not_allowed` to a profile with an age limit or re
 ## Known limits
 
 - An observer sees `mode`, so can tell pairing from normal use. Media sizes and timing are visible.
-- Someone who actively starts a pairing can test code guesses offline against the reply. This is why weak codes are blocked.
+- Someone who actively starts a pairing can test code guesses offline against the reply. This is why the web admin warns about weak codes. Whoever finds one still has to be approved, unless that is automatic.
   Passive recordings do not allow it.
 
 # Registration service

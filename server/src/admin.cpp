@@ -66,7 +66,6 @@ class Admin {
       std::lock_guard one(slow_);
       confirm(r, in);
       auto [k, strong] = account(in);
-      if (!strong && state_.remote().on) throw Refuse{400, "weak_remote_on"};
       state_.setAccount(k, strong);
       offered_.clear();
       remote_.change();
@@ -96,7 +95,7 @@ class Admin {
     }
     if (p == "GET /api/remote") {
       auto j = remote_.status();
-      j["wanted"] = state_.remote().on; j["known"] = state_.load().strong == 1; j["let_in"] = state_.letIn();
+      j["wanted"] = state_.remote().on; j["easy_code"] = state_.load().strong == 0; j["let_in"] = state_.letIn();
       return json(j);
     }
     if (p == "POST /api/remote") {
@@ -104,12 +103,6 @@ class Admin {
       std::lock_guard one(slow_);
       confirm(r, in);
       if (!remote_.available()) throw Refuse{409, "no_remote"};
-      if (auto now = state_.load(); now.strong != 1) {  // the code itself is not kept, so it has to be typed in once to be judged
-        std::string email = in.value("email", ""), code = in.value("code", "");
-        if (email.empty() || code.empty() || email.size() > 320 || code.size() > 1024 || !equal(deriveAccount(email, code).lookup, now.lookup)) throw Refuse{403, "wrong_code"};
-        if (!strongCode(code)) throw Refuse{400, "weak_remote"};
-        state_.setStrong();
-      }
       state_.setRemote(true); remote_.change();
       activity().record("remote_on", from(r));
       return json(Json::object());

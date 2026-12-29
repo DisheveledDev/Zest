@@ -94,7 +94,7 @@ try:
 
     # Off by default
     x, c, text = begin("one", port, admin, email, code, extra=("--router", f"127.0.0.1:{rport}"))
-    r = state(admin, c, "off"); ok(r["available"] and not r["on"] and not r["wanted"] and r["known"], "off at first"); ok(refused(), "strangers are turned away"); ok("outside_refused" in log(admin, c), "and it is logged")
+    r = state(admin, c, "off"); ok(r["available"] and not r["on"] and not r["wanted"] and not r["easy_code"], "off at first"); ok(refused(), "strangers are turned away"); ok("outside_refused" in log(admin, c), "and it is logged")
     ok(where(email, code) is None and router["asked"] == [], "nothing is registered and the router is not asked")
     for path, body in (("/api/remote", {"on": True, "current": PW}), ("/api/remote/check", {})): ok(call(admin, "POST", path, body)[0] == 401, "signed in only")
     ok(call(admin, "GET", "/api/remote")[0] == 401, "status too"); ok(call(admin, "POST", "/api/remote", {"on": True, "current": "wrong"}, c)[1]["error"] == "wrong_password", "the password is needed"); ok(refused(), "still off")
@@ -105,7 +105,7 @@ try:
     w = where(email, code); ok(w[0] == {"host": "127.0.0.1", "port": outside} and all(p["port"] == port and p["host"] != "127.0.0.1" for p in w[1:]) and len(w) <= 6, w)
     ok(where(email, "8246 1957 3068 4719 5284") is None and where("other@example.com", code) is None, "only with the right email and code"); ok(not refused(), "visitors are heard"); ok("remote_on" in log(admin, c) and "remote_ready" in log(admin, c), "logged")
     db = (root / "central.db").read_bytes() + b"".join(f.read_bytes() for f in root.glob("central.db-*")); ok(email.encode() not in db and str(outside).encode() not in db, "the service cannot read it")
-    ok(call(admin, "POST", "/api/code", {"current": PW, "email": email, "code": "1234", "weak": True}, c)[1]["error"] == "weak_remote_on", "no easy code while it is on")
+    change = lambda new, **k: call(admin, "POST", "/api/code", {"current": PW, "email": email, "code": new, **k}, c); ok(change("1234")[1]["error"] == "weak_code" and change("1234", weak=True)[0] == 200, "an easy code while it is on, on purpose"); ok(state(admin, c, "ready")["easy_code"] and where(email, "1234")[0]["port"] == outside, "stays on")
 
     # Strangers cannot use up the places meant for the household, and are cut off soon
     crowd = [socket.create_connection(("127.0.0.1", outside), 3) for _ in range(40)]; time.sleep(.5); began = time.time()
@@ -130,16 +130,13 @@ try:
         time.sleep(.1)
     ok(where(email, code2) == [] and (port, 0, 0) in router["asked"], "nothing is left behind"); x.terminate(); x.wait()
 
-    # A code chosen before Zest noted how strong it was has to be typed in once
+    # Any code will do. One chosen before Zest noted how strong it was needs nothing extra, and it is still on after a restart
     f = root / "one-data" / "server.json"; j = json.loads(f.read_text()); del j["strong"]; f.write_text(json.dumps(j))
     x, _, _ = begin("one", port, admin, email, code2, extra=("--router", f"127.0.0.1:{rport}")); c = call(admin, "POST", "/api/login", {"password": PW})[2]
-    ask = lambda **k: call(admin, "POST", "/api/remote", {"on": True, "current": PW, **k}, c)
-    ok(not state(admin, c, "off")["known"], "not known"); ok(ask()[1]["error"] == "wrong_code", "asked for"); ok(ask(email=email, code=code)[1]["error"] == "wrong_code", "the old code"); ok(refused(), "still off")
-    ok(ask(email=email, code=code2)[0] == 200, "checked"); state(admin, c, "ready"); ok(json.loads(f.read_text())["strong"] == 1 and email not in f.read_text(), "only the answer is kept"); x.terminate(); x.wait()
+    ok(state(admin, c, "off")["easy_code"] is False and call(admin, "POST", "/api/remote", {"on": True, "current": PW}, c)[0] == 200, "turned on"); state(admin, c, "ready"); x.terminate(); x.wait()
     x, _, _ = begin("one", port, admin, email, code2, extra=("--router", f"127.0.0.1:{rport}")); c = call(admin, "POST", "/api/login", {"password": PW})[2]; state(admin, c, "ready"); ok(True, "still on after a restart"); x.terminate(); x.wait()
-
-    # An easy code
-    x, c, _ = begin("easy", port, admin, email, "1234", True, ("--router", f"127.0.0.1:{rport}")); ok(ask(email=email, code="1234")[1]["error"] == "weak_remote", "an easy code is refused"); ok(refused() and state(admin, c, "off")["on"] is False, "and it stays off")
+    x, c, _ = begin("easy", port, admin, email, "wxyz", True, ("--router", f"127.0.0.1:{rport}")); ok(state(admin, c, "off")["easy_code"] is True, "an easy code is noted, for the warning")
+    ok(call(admin, "POST", "/api/remote", {"on": True, "current": PW}, c)[0] == 200 and state(admin, c, "ready")["on"], "but is allowed"); ok(where(email, "wxyz")[0]["port"] == outside and not refused(), "and devices outside get through")
     x.terminate(); x.wait()
     print(f"{checks}/{checks} checks passed")
 finally:

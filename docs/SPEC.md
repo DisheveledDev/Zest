@@ -47,7 +47,7 @@ Zest is a privacy-focused, self-hosted media system with three parts:
 
 - Three styles **[decided]**: number, multiple words, or password.
 - Codes below the minimum strength are refused unless the person ticks "Use this code anyway" **[decided]**. The page says why it is a bad idea. Even then a code needs 4 letters or numbers.
-- An easy code weakens the directory record too: someone who knows the email could work out the lookup ID. Remote access (section 8) must therefore refuse to switch on with a code below the minimum.
+- An easy code weakens the directory record too: someone who knows the email could work out the lookup ID and read the address. How strong the code is remains the person's own choice, with remote access as well **[decided]**. The web admin warns, and never refuses or switches anything off.
 - Minimum is about 64 bits **[decided]**: 20 random digits (66 bits) or 5 random words from a 7,776-word list (65 bits).
 - Setup generates a passing code by default.
 - User-written codes are rated by an estimator that checks common passwords, patterns, dates and repeated characters. Length alone is not sufficient.
@@ -241,7 +241,7 @@ Licence, read 2026-12-28: OMDb's home page licenses its content under CC BY-NC 4
 
 ## 8. Remote access
 
-- Off by default. Switching it on needs the admin password, and a private code of at least the minimum strength. A code set before Zest recorded its strength has to be typed in once more. If the code is later replaced with an easy one, remote access stops.
+- Off by default. Switching it on needs the admin password. Any private code will do, even one of 4 characters **[decided]**. The page warns if the code is easy to guess, and says more if new devices are also approved automatically.
 - Direct connections only **[decided]**: IPv6, NAT-PMP, or manual port forwarding. UPnP is not built yet, so a router that offers only UPnP needs the port forwarded by hand.
 - The server registers its public address, then its home addresses, in the encrypted record. It asks the router every 5 minutes, so a new address is registered within minutes. If the router doesn't say what its address is, the server asks the registration service every 10 minutes instead.
 - The admin page says whether devices can connect. The registration service tests this by connecting back to the address that asked, and to no other.

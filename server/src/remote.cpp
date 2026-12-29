@@ -144,8 +144,7 @@ Remote::Remote(State& s, std::optional<Options> o) : state_(s), o_(std::move(o))
   if (o_) central_ = std::make_unique<CentralClient>(o_->url, Fetch{o_->ca, o_->proxy});
   on_ = wanted();
 }
-// A code that is easy to guess must never be all that keeps strangers out.
-bool Remote::wanted() const { return o_ && state_.exists() && state_.remote().on && state_.load().strong == 1; }
+bool Remote::wanted() const { return o_ && state_.exists() && state_.remote().on; }
 Json Remote::places() const { std::lock_guard l(m_); return on_ ? places_ : Json::array(); }
 Json Remote::status() const { std::lock_guard l(m_); auto j = status_; j["available"] = available(); j["on"] = bool(on_); return j; }
 void Remote::say(const std::string& state, Json more) {

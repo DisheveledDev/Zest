@@ -85,7 +85,7 @@ Because the keys come from the code, someone who can guess the code can ask to j
 - Zest offers to make the code for you: five random words, or twenty digits. Either would take many lifetimes to guess.
 - It checks the codes people make up against common passwords, dates and patterns, and warns about easy ones.
 - Turning the code into keys is slow on purpose. It takes 64 MB of memory for every guess (Argon2id).
-- Remote access can't be turned on with an easy code.
+- How strong the code is stays your choice. Zest warns you about an easy one, and works with it.
 
 ### Letting a device in
 
@@ -143,7 +143,7 @@ The install script checks checksums but not this statement. It trusts GitHub to 
 
 - **Someone who controls your server or your unlocked phone.** They can see what you can.
 - **Being seen to use it.** Your internet provider can see that two addresses are talking, when, and how much. It can't see what.
-- **An easy private code**, if you choose to use one anyway. Someone on your network could guess it.
+- **An easy private code**, if you choose to use one anyway. Someone on your network could guess it, or anyone who knows your email if remote access is on. They could then find your home's internet address and ask to join. They still can't get in unless you approve their device, so leave automatic approval off with an easy code.
 - **A backup in the wrong hands.** The library and its keys aren't encrypted on the server's disk. Use FileVault or full-disk encryption if that matters to you.
 
 [The specification](docs/SPEC.md) lists the smaller limits we know about.

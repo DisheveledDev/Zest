@@ -363,21 +363,21 @@ async function settings() {
     started.replaceChildren(el('section', { className: 'device' }, el('h2', {}, t('started')), el('p', { className: 'dim' }, t('startedHelp')), el('dl', {}, rows.map(([k, x]) => [el('dt', {}, t(k)), el('dd', {}, String(x))]))));
   }
 
-  let known = false, look;
+  let now = {}, look;
   const send = (path, body) => async () => { try { await api(path, body); n.hidden = true; } catch (e) { tell(n, e); } look(); };
   function open() {
     const close = () => { ask.replaceChildren(); box.hidden = false; look(); };
-    const old = password('remote-password'), email = el('input', { type: 'email', autocomplete: 'off', required: true, id: 'remote-email' }), code = el('input', { type: 'password', autocomplete: 'off', required: true, id: 'remote-code' });
-    const f = form(async () => { await api('remote', { on: true, current: old.value, ...(known ? {} : { email: email.value, code: code.value }) }); close(); }, t('remoteOn'), el('h2', {}, t('remoteOnTitle')),
-      !known && [el('p', { className: 'dim' }, t('remoteCheckCode')), field(t('email'), email), field(t('codeStyle'), code)], field(t('currentPassword'), old));
+    const old = password('remote-password');
+    const f = form(async () => { await api('remote', { on: true, current: old.value }); close(); }, t('remoteOn'), el('h2', {}, t('remoteOnTitle')),
+      now.easy_code && el('p', { className: 'notice' }, '⚠ ' + t(now.let_in ? 'remoteEasyAlone' : 'remoteEasy')), field(t('currentPassword'), old));
     f.append(el('button', { type: 'button', className: 'quiet wide', onclick: close }, t('cancel')));
     box.hidden = true; ask.replaceChildren(f); f.querySelector('input').focus();
   }
   await general();
   if (mine === view) look = await live('remote', 2000, n, r => {
-    known = r.known;
+    now = r;
     const v = { outside: r.outside, port: r.port, home: r.home, address: r.address ? `${r.address}:${r.outside}` : '' };
-    const state = !r.available ? 'none' : r.wanted && !r.on ? 'weak' : r.state, good = state === 'ready';
+    const state = !r.available ? 'none' : r.state, good = state === 'ready';
     // How to open the port by hand, when the router would not do it for us.
     const steps = state === 'closed' && el('ol', { className: 'todo' }, (r.router === 'refused' ? ['remoteAllow', 'remoteForward'] : ['remoteForward']).map(k => el('li', {}, t(k, v))));
     const help = good && r.let_in ? 'remote_ready_alone' : `remote_${state}_help`;
