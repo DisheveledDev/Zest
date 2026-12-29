@@ -130,6 +130,14 @@ class Admin {
       activity().record(what + (on ? "_on" : "_off"), {{"library", libraryName(in.at("id").get<int64_t>())}});
       return json(Json::object());
     }
+    if (p == "POST /api/libraries/convert") {
+      bool on = in.at("on");
+      if (!catalog_.setConvert(in.at("id").get<int64_t>(), on)) throw Refuse{404, "not_found"};
+      activity().record(on ? "convert_on" : "convert_off", {{"library", libraryName(in.at("id").get<int64_t>())}});
+      return json(Json::object());
+    }
+    if (p == "GET /api/conversions") return json(catalog_.conversions());
+    if (p == "POST /api/conversions/retry") { if (!catalog_.retryConversion(in.at("id"))) throw Refuse{404, "not_found"}; return json(Json::object()); }
     if (p == "POST /api/items/match") {
       std::string imdb = in.at("imdb");
       if (!imdb.empty() && (!imdb.starts_with("tt") || imdb.size() < 9 || imdb.size() > 12 || imdb.find_first_not_of("0123456789", 2) != imdb.npos)) throw Refuse{400, "bad_imdb"};

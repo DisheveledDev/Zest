@@ -18,7 +18,7 @@ RestartSec=5
 Nice=5
 IOWeight=50
 
-# Media is only ever read, and nothing outside its own folder can be written.
+# Media is only ever read here, and nothing outside its own folder can be written. Converting is a service of its own, with no network.
 ProtectSystem=strict
 ProtectHome=read-only
 PrivateTmp=yes

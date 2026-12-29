@@ -177,7 +177,7 @@ How it works:
 
 - A request holds only type, title, year, season or IMDb ID, or for a search, whether it is for a film or a series. The cache refuses anything else, so a later mistake cannot send it private data.
 - Free sources fill what OMDb lacks **[decided]**: TVmaze for series, seasons, every episode's name and summary, and posters; Wikipedia and Wikidata for films; Wikimedia Commons for film posters. They work without an OMDb key. The service keeps within what each asks for: 20 requests in 10 seconds for TVmaze, and for all Wikimedia sites together 200 a minute, three at once. Wikimedia allows only 10 a minute unless the service names a contact page, which is the `ZEST_CONTACT` setting. If one cannot be reached, the answer is marked as partial and the home server asks again the next day.
-- Posters are fetched by the service, stored in its database in base64, and sent to home servers in encrypted messages. A home server can only ask for a picture the service has offered, by reference, so the service cannot be made to fetch any other address.
+- Posters are fetched by the service, stored in its `posters` table in base64, and sent to home servers in encrypted messages. A server that loses its copies gets them again from there. A home server can only ask for a picture the service has offered, by reference, so the service cannot be made to fetch any other address.
 - Titles travel in the encrypted body, never the address. The cache logs nothing about requests, and holds IP addresses only in memory for rate limiting.
 - Every request and reply is encrypted to the service itself with X25519 + ML-KEM-768, inside ordinary HTTPS. The web server in front sees only that an IP address sent a message, not its contents or kind. The service's keys are held in memory and replaced daily.
 - Each server uses a new connection per title, in random order with pauses, so a library is not one recognisable list.
@@ -193,7 +193,7 @@ How it works:
 - A daily limit protects the key, with a smaller limit per visitor. An IPv6 visitor counts by network (/56), because one home has more addresses than anyone could count.
 - One visitor can have 12 questions waiting on other services, and everyone together 60, so nobody can take up every connection.
 - Each film, series and episode also has a row of its own under its IMDb number **[decided]**, with its details and the hashes of its files. See "Titles and their files" below.
-- The cache is tidied every hour. Titles not found go after 30 days, and only the newest 4,000 pictures and 500,000 free pages stay. OMDb and AI answers, and pictures people have chosen, are never dropped.
+- The cache is tidied every hour. Titles not found go after 30 days, and only 4,000 pictures and the newest 500,000 free pages stay. Titles' own posters are the last pictures to go. OMDb and AI answers, and pictures people have chosen, are never dropped.
 
 ### Titles and their files [decided]
 
@@ -206,6 +206,9 @@ The database can be searched by IMDb number or by file hash. A view called `meta
 | `file_hashes` | `abc123\|bcd321\|bbb411` |
 | `data` | Everything else known about it, as JSON, with where it came from |
 | `added`, `waiting` | `OMDb\|TVmaze`, `poster`. The sources that have given something, and those still to be asked |
+| `poster` | The picture's `ref` in the `posters` table |
+
+The `posters` table has one row for each picture: `ref`, the `imdb` number and `title` it belongs to, the `address` it came from, its `type`, the `picture` in base64 and when it was `updated`. A picture that was offered as a choice, and is not a title's own poster, has no number or title.
 
 - Only choices people make by hand add a hash **[decided]**. Automatic matches do not: they would tell the service about far more of each library, and every server would make the same mistake.
 - The hashes come from people's corrections, one row for each in the `shared` table, and the list is made from those when it is read. So two people adding a hash at once cannot lose one, and taking back a correction removes its hash.
@@ -213,7 +216,7 @@ The database can be searched by IMDb number or by file hash. A view called `meta
 - The details come from lookups. An answer that lacks a source for the moment never replaces a whole one, nor does one without OMDb replace one that has it.
 - A number that people have used but nobody has looked up yet has a row with no title. It is filled at the first lookup.
 - Up to 500,000 rows with neither OMDb details nor a file are kept, newest first. The others are never dropped.
-- When nobody has asked anything for 20 seconds, the service goes back to a title that is still waiting for a free source or a poster, at most once an hour for each. It leaves OMDb for when someone asks, to save its key.
+- When nobody has asked anything for 20 seconds, the service goes back to a title that is still waiting for a free source or a poster, at most once an hour for each. It leaves OMDb for when someone asks, to save its key. It also downloads one poster at a time for titles that name one, until it holds 4,000.
 - When a home server asks what a file is, the title now comes with the answer. Before, it had to ask about the IMDb number next, which hinted at which file it had.
 
 ### AI reading [decided]
@@ -267,7 +270,7 @@ C++20, CMake, SQLite, OpenSSL and Asio. FFmpeg runs as a separate process, which
 - A series can be split between folders and drives. Zest shows it as one, even when the spelling differs or only one of the folders gives the year.
 - Folder watching plus scheduled rescans.
 - Home video libraries are never looked up online **[decided]**.
-- Media folders are treated as read-only.
+- Media folders are only ever read, unless converting is switched on for a library **[decided]**. Files are never moved.
 
 ### Working out titles
 
@@ -345,7 +348,7 @@ Built, but not for public release until the privacy page describes it.
 - Series posters: `poster`, `folder`, `cover` or `show` in the series folder, then in a season folder, in any of the library's folders.
 - Subtitles: the video's name followed by a language, such as `Film.en.srt` or `Film.English.forced.srt`. Also in a `Subs` or `Subtitles` folder, and in a folder in there named after the video. If the folder holds one video, `English.srt` is enough.
 - Inside the video: a JPEG or PNG cover in MP4, M4V, MOV and MKV, and text subtitles in MP4, M4V and MOV. Files beside the video are used first. A series with no poster of its own uses the first episode that has a cover.
-- Subtitles inside MKV files wait for conversion (milestone 4), because the app cannot play MKV before then. Subtitles stored as pictures are not read.
+- Text subtitles inside MKV files are in the player's own menu, with the sound tracks. Subtitles stored as pictures are not shown.
 - Videos can come from anywhere, so the reader checks every length and limits the work for each file. Nothing is copied out of the video or kept.
 - An MP4 or MOV file can tell the player to fetch another address, which would show whoever made it when and where it is played. The server does not list these, and the app checks again before playing.
 - Pictures larger than 50 megapixels are not shown, because a small file can unpack to gigabytes.
@@ -362,12 +365,32 @@ Built, but not for public release until the privacy page describes it.
 
 In order of preference:
 
-1. Direct play
-2. Repackage without re-encoding
-3. Convert audio only
-4. Full transcode, using VideoToolbox, VAAPI or NVENC where available
+1. Play the file as it is: MP4, M4V and MOV
+2. Rewrap it in the app, for MKV
+3. Convert it on the server beforehand, for the rest
 
-The admin can limit simultaneous transcodes and remote quality.
+**MKV in the app [decided].** Apple's player cannot open MKV, but it can play what most MKV files hold. The app reads the file in pieces from the server and hands them to the player, inside the phone or tablet, in a form it accepts (HLS with fragmented MP4). The picture and sound are not touched, so there is no loss and almost no work.
+
+| | Plays | Needs converting |
+|---|---|---|
+| Picture | H.264 (8-bit), HEVC (8 and 10-bit) | AV1, VP9, MPEG-2, MPEG-4 and 10-bit H.264 |
+| Sound | AAC, AC-3, E-AC-3, FLAC, ALAC | DTS, TrueHD, Opus, Vorbis, MP3 and PCM |
+| Subtitles | SRT, ASS, SSA and WebVTT, as plain text | None. Pictures are left out |
+
+If the main sound cannot be played but another in the same language can, and it is not a commentary, the file plays with that one. The server applies the same rules when it reads a file, so the app lists only what it can play.
+
+**Converting on the server [decided].** For each library, off until someone switches it on, because the original is deleted. The web admin says so before it starts.
+
+- What already plays is copied exactly. A picture that does not becomes H.264, or HEVC if it is 10-bit. Sound becomes E-AC-3 for surround (at most 5.1) or AAC for stereo.
+- The new file is an MKV with every sound track, subtitle, chapter, attachment and description the old one had. It keeps the name, owner, permissions and date, and goes in the same folder. Other kinds of file, such as AVI, get the same name ending in `.mkv`, unless there is one already.
+- It is made under a hidden name, then read back from start to finish. The original goes only if the new file has the same tracks, each ending when it did before, with nothing missing from what was copied, reads without an error, and is something the app can play, and only if the original has not changed since. Otherwise the original stays and the web admin says why.
+- Damaged files are left alone, and so are HDR pictures that would need making again, because the details for each scene would be lost.
+- Sound-only jobs come first, then the smallest files. One runs at a time, on half the processors and only when nothing else wants them.
+- A correction, a chosen poster and the place someone had reached stay with the video.
+- It runs as a service of its own (`zest-convert`) with no network, so the part of Zest that talks to phones still cannot change a video. FFmpeg gets two open files and none of the service's rights.
+- Other programs that use the same files, such as Plex, see them as changed.
+
+Converting while someone watches is not planned. It would be needed for slow connections with remote access.
 
 ## 11. Web admin on port 42421
 
@@ -379,7 +402,7 @@ The admin can limit simultaneous transcodes and remote quality.
 - A password is mandatory, login attempts are rate-limited, and HTTPS uses a certificate generated by the server.
 - Host header checks and CSRF protection guard against malicious websites targeting the local network.
 
-Pages: setup, libraries, metadata matching, devices and approvals, profiles, activity and log. Layout (milestone 3), transcoding (milestone 4) and remote access (milestone 5) get their pages when the features exist.
+Pages: setup, libraries, metadata matching, devices and approvals, profiles, activity and log. Converting is on the libraries page. Layout (milestone 3) and remote access (milestone 5) get their pages when the features exist.
 
 - Activity shows connected devices and the video each is being sent now. It does not show profiles' watched marks or resume points.
 - The log holds the latest 500 events since the server started, in memory only. It never names videos. It does show device names, folder paths and the home network addresses of admin sign-ins.
@@ -457,7 +480,6 @@ Simplifications to revisit:
 
 - Server secrets are in an owner-only file on macOS too, not yet the Keychain.
 - The server uses one thread per connection rather than Asio.
-- Only MP4, M4V and MOV files are listed, played directly rather than as HLS.
 
 ### 2. Library
 Scanning, database, metadata, subtitles, web admin.
@@ -484,7 +506,9 @@ Layouts, profiles, search, continue watching, iPadOS and tvOS.
 Status, 2026-12-28: profiles, continue watching, libraries spread over several folders, identifying videos in the app, and search are built. Search ignores capitals, accents, punctuation and "the" at the start. A series opens to its seasons, then episodes. Still to do: layouts, preferred languages and tvOS.
 
 ### 4. Conversion
-Repackaging, transcoding, hardware acceleration.
+Playing MKV in the app, and converting the rest on the server.
+
+Status, 2026-12-29: both are built. MKV playback was tested in Apple's player on a Mac with generated films, comparing every frame with the original, and not yet on an iPhone, over AirPlay or in picture in picture. Hardware encoding is not used, because it gives a worse picture for the size.
 
 ### 5. Remote access
 Registering servers automatically, finding them from the app, port mapping, reachability test. The registration service itself is already built.

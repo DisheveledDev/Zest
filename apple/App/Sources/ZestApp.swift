@@ -126,6 +126,7 @@ import ZestKit
         case .tooManyPins: "Too many wrong PINs. Wait five minutes, then try again."
         case .notConfirmed: "The numbers didn’t match, so nothing was saved. Remove this device in your server’s web admin, then try again. If it happens twice, change your private code."
         case .missing: "That video isn’t on the server any more, or this profile can’t see it. Pull down on the library to refresh it."
+        case .unplayable: "This video needs converting before Zest can play it."
         case .unsafeVideo: "This file tries to fetch video from another address, or can’t be read, so Zest won’t play it."
         case .remote: "The server couldn’t do that. Check what you entered and try again."
         case .timedOut: "Your server is taking too long to answer. Try again in a moment."

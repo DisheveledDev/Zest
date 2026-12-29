@@ -207,6 +207,11 @@ private final class Tap: Sendable {
     let stranger = try await URLSession.shared.data(from: url.deletingLastPathComponent().appending(path: "other")).1
     #expect((stranger as? HTTPURLResponse)?.statusCode == 404)
     await #expect(throws: ZestError.missing) { _ = try await client.read("../notes.txt", offset: 0, length: 10) }
+    // An MKV added while it is running is found, listed because the server knows it will play, and played.
+    try small.write(to: media.appending(path: "Reel (2001).mkv"))
+    var reel: MediaItem?
+    for _ in 0..<150 where reel == nil { try await Task.sleep(for: .milliseconds(100)); reel = try await client.list().items.first { $0.title.hasPrefix("Reel") } }
+    #expect(try await inApplesPlayer(PlaybackServer(client: client, item: #require(reel))).contains("plays, 14."))
 
     _ = try run(["revoke", String(try run(["devices"]).1.prefix(8))])
     await #expect(throws: ZestError.denied) { _ = try await client.list() }            // already connected

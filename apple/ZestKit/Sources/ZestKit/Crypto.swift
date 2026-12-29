@@ -3,7 +3,7 @@ import CryptoKit
 import Foundation
 
 public enum ZestError: Error, Equatable {
-    case badMessage, wrongDetails, wrongServer, denied, closed, timedOut, notFound, missing, chooseProfile, wrongPin, tooManyPins, notAllowed, notConfirmed, unsafeVideo
+    case badMessage, wrongDetails, wrongServer, denied, closed, timedOut, notFound, missing, chooseProfile, wrongPin, tooManyPins, notAllowed, notConfirmed, unsafeVideo, unplayable
     case remote(String)
 }
 

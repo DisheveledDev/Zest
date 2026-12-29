@@ -1,17 +1,23 @@
 import Foundation
 import Network
+import Synchronization
 
 /// Hands decrypted media to AVPlayer over loopback HTTP. Reachable only from this device, and the
 /// address includes a random token so other apps on the device cannot use it.
 public final class PlaybackServer: Sendable {
     private let listener: NWListener
-    private let client: ZestClient
-    private let item: MediaItem
-    private let path: String
+    private let read: Matroska.Read
+    private let size: UInt64, type: String
+    private let folder: String  // a random token, then the names of what is served
+    private let film = Mutex<Matroska?>(nil)
+    private var name: String { type == "mkv" ? Matroska.list : type == "mov" ? "video.mov" : "video.mp4" }
 
-    public init(client: ZestClient, item: MediaItem) throws {
-        self.client = client; self.item = item
-        path = "/" + randomData(24).map { String(format: "%02x", $0) }.joined() + "/video." + (item.type == "mov" ? "mov" : "mp4")
+    public convenience init(client: ZestClient, item: MediaItem) throws {
+        try self.init(size: item.size, type: item.type) { try await client.read(item.id, offset: $0, length: $1) }
+    }
+    init(size: UInt64, type: String, read: @escaping Matroska.Read) throws {
+        self.size = size; self.type = type; self.read = read
+        folder = "/" + randomData(24).map { String(format: "%02x", $0) }.joined() + "/"
         let p = NWParameters.tcp
         p.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         listener = try NWListener(using: p)
@@ -19,7 +25,9 @@ public final class PlaybackServer: Sendable {
     deinit { listener.cancel() }
     public func stop() { listener.cancel() }
 
+    /// Makes the file ready and returns the address to play. Throws `unplayable` for a file Apple’s player would not manage.
     public func start() async throws -> URL {
+        if type == "mkv" { let m = try await Matroska(size: size, read: read); film.withLock { $0 = m } }
         listener.newConnectionHandler = { [weak self] c in
             guard let self else { return c.cancel() }
             c.start(queue: .global(qos: .userInitiated))
@@ -28,7 +36,7 @@ public final class PlaybackServer: Sendable {
         let states = AsyncStream<NWListener.State> { s in listener.stateUpdateHandler = { s.yield($0) } }
         listener.start(queue: .global(qos: .userInitiated))
         for await s in states {
-            if case .ready = s, let port = listener.port { return URL(string: "http://127.0.0.1:\(port.rawValue)\(path)")! }
+            if case .ready = s, let port = listener.port { return URL(string: "http://127.0.0.1:\(port.rawValue)\(folder)\(name)")! }
             if case .failed(let e) = s { throw e }
             if case .cancelled = s { break }
         }
@@ -39,19 +47,20 @@ public final class PlaybackServer: Sendable {
     /// see this device and when it is used. The player follows it whatever restrictions it is given, so it has to be found first.
     /// The player only looks at the first `moov`. A compressed one (`cmov`) could hide it.
     public func leadsElsewhere() async throws -> Bool {
+        if type == "mkv" { return false }  // the player only ever sees what is written here
         var reads = 0
         func atom(_ at: UInt64, _ end: UInt64) async throws -> (type: Data, body: UInt64, next: UInt64)? {
             guard at < end, end - at >= 8 else { return nil }
             reads += 1
             guard reads < 4000 else { throw ZestError.unsafeVideo }
-            let h = try await client.read(item.id, offset: at, length: Int(min(16, end - at)))
+            let h = try await read(at, Int(min(16, end - at)))
             guard h.count >= 8 else { return nil }
             var size = h.prefix(4).beValue, head: UInt64 = 8
             if size == 1 { guard h.count >= 16 else { return nil }; size = h.dropFirst(8).prefix(8).beValue; head = 16 } else if size == 0 { size = end - at }
             return size >= head ? (Data(h.dropFirst(4).prefix(4)), at + min(head, end - at), at + min(size, end - at)) : nil
         }
         var at: UInt64 = 0
-        while let a = try await atom(at, item.size) {
+        while let a = try await atom(at, size) {
             if a.type == Data("moov".utf8) {
                 var i = a.body
                 while let b = try await atom(i, a.next) { if b.type == Data("rmra".utf8) || b.type == Data("cmov".utf8) { return true }; i = b.next }
@@ -70,20 +79,30 @@ public final class PlaybackServer: Sendable {
         }
         let lines = String(decoding: head, as: UTF8.self).components(separatedBy: "\r\n")
         let req = lines[0].split(separator: " ")
-        guard req.count == 3, req[0] == "GET" || req[0] == "HEAD", req[1] == path else { return await reply(c, "404 Not Found", []) }
-        let range = lines.first { $0.lowercased().hasPrefix("range:") }.map { $0.dropFirst(6).trimmingCharacters(in: .whitespaces) }
-        guard item.size > 0, item.size < 1 << 50, let r = Self.parse(range, size: item.size) else {
-            return await reply(c, "416 Range Not Satisfiable", ["Content-Range: bytes */\(item.size)"])
+        guard req.count == 3, req[0] == "GET" || req[0] == "HEAD", req[1].hasPrefix(folder) else { return await reply(c, "404 Not Found", []) }
+        let asked = String(req[1].dropFirst(folder.count))
+        if let film = film.withLock({ $0 }) {
+            do {
+                guard let r = try await film.resource(asked) else { return await reply(c, "404 Not Found", []) }
+                try await send(c, header("200 OK", ["Content-Type: \(r.type)", "Content-Length: \(r.data.count)"]))
+                if req[0] == "GET" { try await send(c, r.data) }
+            } catch { await reply(c, "503 Service Unavailable", []) }  // the player asks again
+            return
         }
-        let type = item.type == "mov" ? "video/quicktime" : "video/mp4"
+        guard asked == name else { return await reply(c, "404 Not Found", []) }
+        let range = lines.first { $0.lowercased().hasPrefix("range:") }.map { $0.dropFirst(6).trimmingCharacters(in: .whitespaces) }
+        guard size > 0, size < 1 << 50, let r = Self.parse(range, size: size) else {
+            return await reply(c, "416 Range Not Satisfiable", ["Content-Range: bytes */\(size)"])
+        }
+        let type = type == "mov" ? "video/quicktime" : "video/mp4"
         var h = ["Content-Type: \(type)", "Accept-Ranges: bytes", "Content-Length: \(r.upperBound - r.lowerBound)"]
-        if range != nil { h.append("Content-Range: bytes \(r.lowerBound)-\(r.upperBound - 1)/\(item.size)") }
+        if range != nil { h.append("Content-Range: bytes \(r.lowerBound)-\(r.upperBound - 1)/\(size)") }
         do {
             try await send(c, header(range == nil ? "200 OK" : "206 Partial Content", h))
             guard req[0] == "GET" else { return }
             var at = r.lowerBound
             while at < r.upperBound {
-                let want = Int(min(512 << 10, r.upperBound - at)), d = try await client.read(item.id, offset: at, length: want)
+                let want = Int(min(512 << 10, r.upperBound - at)), d = try await read(at, want)
                 guard !d.isEmpty, d.count <= want else { throw ZestError.badMessage }
                 try await send(c, d)  // waits for the player, so nothing piles up in memory
                 at += UInt64(d.count)

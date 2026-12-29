@@ -41,4 +41,12 @@ use "$@" || { cat "$W/use"; fail "registering"; }; ok
 kill -0 $Z || fail "the service stopped when the database did"; ok
 start; sleep 2.1; use "$@" || { cat "$W/use"; fail "registering after a restart"; }; ok
 ! grep -qF "$PW" "$W/z.log" || fail "the password was printed"; ok
+# A database from before posters had a table of their own
+A=$(printf 'a%.0s' $(seq 32)); Q second "INSERT INTO entry VALUES('web|image|$A', 77, '{\"picture\":\"iVBORw0KGgo=\"}'), ('offer|$A', 5, 'https://static.tvmaze.com/a.png'), ('web|image|none', 5, ''); INSERT INTO titles(imdb, season, episode, kind, title, year, data, updated) VALUES('tt0000002', 0, 0, 'tv', 'Three', 2001, '{\"title\":\"Three\",\"image\":\"$A\"}', 0)" >/dev/null
+for _ in 1 2; do  # and again, when there is nothing left to do
+kill $Z; wait $Z 2>/dev/null || true; PGSSLMODE=verify-ca PGSSLROOTCERT="$W/db/server.crt" "$R" --port $H --cert "$W/c.pem" --key "$W/k.pem" > "$W/z.log" 2>&1 & Z=$!
+for _ in $(seq 100); do grep -q listening "$W/z.log" && break; sleep .05; done
+[ "$(Q second "SELECT p.imdb, p.title, p.type, p.address, p.picture, p.updated, m.title FROM posters p JOIN metadata m ON m.poster = p.ref; SELECT count(*) FROM entry WHERE key LIKE 'web|image|%' AND data <> ''")" = "tt0000002|Three|image/png|https://static.tvmaze.com/a.png|iVBORw0KGgo=|77|Three
+0" ] || fail "posters did not move to their own table"; ok
+done
 echo "$N checks passed on PostgreSQL${NO_PYTHON:+, without the Python tests}"

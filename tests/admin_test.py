@@ -59,6 +59,10 @@ try:
         if l["libraries"][0]["count"] == 2: break
         time.sleep(.1)
     lib = l["libraries"][0]; ok(lib["count"] == 2, "scanned"); ok({i["title"] for i in call("GET", f"/api/items?{lib['id']}", cookie=C)[1]["items"]} == {"A Film", "<img src=x onerror=alert(1)>"}, "items")
+    # converting deletes originals, so it is off until someone asks
+    ok(not lib["convert"] and lib["unreadable"] == 0 and call("POST", "/api/libraries/convert", {"id": lib["id"], "on": True})[0] == 401 and call("GET", "/api/conversions")[0] == 401, "converting is off, and needs a password"); ok(call("POST", "/api/libraries/convert", {"id": 999, "on": True}, C)[0] == 404 and call("POST", "/api/libraries/convert", {"id": lib["id"]}, C)[0] == 400 and call("POST", "/api/conversions/retry", {"id": ""}, C)[0] == 404, "bad requests")
+    for on in (True, False): ok(call("POST", "/api/libraries/convert", {"id": lib["id"], "on": on}, C)[0] == 200 and call("GET", "/api/libraries", cookie=C)[1]["libraries"][0]["convert"] is on, "switched")
+    ok(call("GET", "/api/conversions", cookie=C)[1] == {"running": False, "trouble": "", "waiting": {}, "working": [], "failed": [], "unreadable": []}, "nothing is converting")
     # activity and log
     a = call("GET", "/api/activity", cookie=C)[1]; ok(a == {"devices": [], "scanning": False, "lookups": 0}, f"activity {a}")
     def events(): return call("GET", "/api/log", cookie=C)[1]["events"]

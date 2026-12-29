@@ -6,6 +6,7 @@
 #include <sstream>
 #include <thread>
 #include "assets.hpp"
+#include "convert.hpp"
 #include "server.hpp"
 #include "strength.hpp"
 using namespace zest;
@@ -19,6 +20,9 @@ const char* kUsage =
     "  setup --media DIR [--type films|tv|home] [--style words|number]\n"
     "                                             set up without the web admin\n"
     "  devices | approve ID | revoke ID           ID is the start of a device's ID\n"
+    "  convert [--ffmpeg FILE] [--ffprobe FILE] [--threads N]\n"
+    "                                             convert videos that cannot be played, for libraries where that is on.\n"
+    "                                             'run --convert' does this too, without a second program\n"
     "  set-password                               set or reset the web admin password\n"
     "  new-code [--style words|number]            replace a lost private code; paired devices keep working\n";
 fs::path defaultDir() {
@@ -54,8 +58,8 @@ int main(int argc, char** argv) try {
   for (size_t i = 0; i < args.size(); ++i) {
     auto& a = args[i];
     if (!a.starts_with("--")) { pos.push_back(a); continue; }
-    if (a == "--local-only" || a == "--no-discovery" || a == "--no-admin" || a == "--admin-local-only") opt[a] = "1";
-    else if ((a == "--data-dir" || a == "--media" || a == "--style" || a == "--type" || a == "--port" || a == "--admin-port" || a == "--metadata-url" || a == "--metadata-ca" || a == "--proxy" || a == "--metadata-pause") && i + 1 < args.size()) { opt[a] = args[i + 1]; ++i; }
+    if (a == "--local-only" || a == "--no-discovery" || a == "--no-admin" || a == "--admin-local-only" || a == "--convert") opt[a] = "1";
+    else if ((a == "--data-dir" || a == "--media" || a == "--style" || a == "--type" || a == "--port" || a == "--admin-port" || a == "--metadata-url" || a == "--metadata-ca" || a == "--proxy" || a == "--metadata-pause" || a == "--ffmpeg" || a == "--ffprobe" || a == "--threads" || a == "--convert-pause") && i + 1 < args.size()) { opt[a] = args[i + 1]; ++i; }
     else { std::cerr << kUsage; return 2; }
   }
   if (pos.empty()) { std::cerr << kUsage; return 2; }
@@ -63,6 +67,8 @@ int main(int argc, char** argv) try {
   auto port = [&](const char* k, const char* d) { int p = std::stoi(get(k, d)); if (p < 1 || p > 65535) throw Error("a port must be a number from 1 to 65535"); return uint16_t(p); };
   State state(opt.count("--data-dir") ? fs::path(opt["--data-dir"]) : defaultDir());
   auto& cmd = pos[0];
+  ConvertOptions convert{state.dir() / "library.db", get("--ffmpeg", "ffmpeg"), get("--ffprobe", "ffprobe"), std::stoi(get("--convert-pause", "15000")), 900, std::stoi(get("--threads", "0"))};
+  if (convert.pauseMs < 1 || convert.threads < 0 || convert.threads > 256) throw Error("--threads must be a number from 0 to 256");
   if (cmd == "setup") {
     if (state.exists()) throw Error("this server is already set up");
     if (!fs::is_directory(opt["--media"])) throw Error("--media must be an existing folder");
@@ -80,6 +86,7 @@ int main(int argc, char** argv) try {
     auto& scanner = *new Scanner(catalog);  // runs until the program ends
     std::thread([&scanner] { scanner.run(); }).detach();
     if (!opt.count("--no-admin")) serveAdmin(state, catalog, scanner, port("--admin-port", "42421"), local || opt.count("--admin-local-only"), opt.count("--metadata-url"));
+    if (opt.count("--convert")) std::thread([convert] { convertLoop(convert); }).detach();
     std::optional<LookupOptions> lookups;
     if (opt.count("--metadata-url")) {
       LookupOptions o{opt["--metadata-url"], opt["--metadata-ca"], opt["--proxy"], std::stoi(get("--metadata-pause", "3000"))};
@@ -93,6 +100,9 @@ int main(int argc, char** argv) try {
       while (!state.exists()) std::this_thread::sleep_for(std::chrono::milliseconds(300));
     }
     return serve(state, catalog, port("--port", "42420"), local, !opt.count("--no-discovery"), lookups, [&scanner] { scanner.soon(); });
+  } else if (cmd == "convert") {
+    std::signal(SIGPIPE, SIG_IGN);
+    convertLoop(convert);
   } else if (cmd == "set-password") {
     auto p = ask("New web admin password: ", true);
     if (estimate(p).bits < kMinPasswordBits) throw Error("that password is too easy to guess; try a longer one");

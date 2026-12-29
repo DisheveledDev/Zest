@@ -49,7 +49,7 @@ struct Profile {
 };
 std::optional<int> certificateAge(const std::string& certificate);  // nothing if the rating is not one we know
 
-// The library database. Media folders are only ever read.
+// The library database. Media folders are only ever read here. Only the converter (convert.hpp) changes them, and only when asked to.
 class Catalog {
  public:
   explicit Catalog(const fs::path& file);
@@ -99,6 +99,10 @@ class Catalog {
   bool forgetIdentity(const std::string& item);  // takes effect at the next scan
   bool setOnline(int64_t library, bool on);  // home videos are always refused
   bool answer(int64_t library, bool on);     // to being asked about all of it at once: turns everything on, or leaves it as it is
+  // Letting the converter replace what cannot be played with something that can.
+  bool setConvert(int64_t library, bool on);
+  Json conversions();                        // {running, trouble, waiting, working, failed, unreadable}
+  bool retryConversion(const std::string& item);
   // One thing to look up. Holds everything that leaves this machine, and nothing else.
   struct Lookup { std::string key; Json request; };
   std::vector<Lookup> wanted(size_t limit, const std::set<std::string>& except = {});  // corrections first, then in random order

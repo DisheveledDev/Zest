@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <climits>
 #include <cstring>
+#include <ctime>
 #include <functional>
 #include <map>
 #include <regex>
@@ -131,7 +132,7 @@ Catalog::Catalog(const fs::path& file) {
   sqlite3_busy_timeout(db_, 5000);
   exec(db_, "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;");
   int64_t v; { Stmt q(db_, "PRAGMA user_version"); q.step(); v = q.num(0); }
-  if (v > 7) throw Error("this library was made by a newer version of Zest");
+  if (v > 8) throw Error("this library was made by a newer version of Zest");
   if (v == 0) {
     Transaction t(db_);
     exec(db_, R"(
@@ -235,6 +236,18 @@ Catalog::Catalog(const fs::path& file) {
       PRAGMA user_version = 7;)");
     t.commit();
   }
+  if (v < 8) {
+    Transaction t(db_);
+    // needs: what stops Apple's player managing it (see embedded.hpp). convert: whether the converter may replace this library's files.
+    // conversion: how far each has got. The row with no item says when the converter was last there. All but MP4 is looked into again.
+    exec(db_, R"(
+      ALTER TABLE item ADD COLUMN needs TEXT NOT NULL DEFAULT '';
+      ALTER TABLE library ADD COLUMN convert INTEGER NOT NULL DEFAULT 0;
+      CREATE TABLE conversion(item TEXT PRIMARY KEY, stamp TEXT NOT NULL, state TEXT NOT NULL, progress REAL NOT NULL, why TEXT NOT NULL, updated INTEGER NOT NULL);
+      UPDATE item SET cover = -1 WHERE NOT playable;
+      PRAGMA user_version = 8;)");
+    t.commit();
+  }
 }
 Catalog::~Catalog() { sqlite3_close(db_); }
 
@@ -297,13 +310,13 @@ std::vector<std::string> Catalog::folders() {
 Json Catalog::libraries() {
   std::lock_guard l(m_);
   Json out = Json::array();
-  Stmt q(db_, "SELECT id, name, type, (SELECT count(*) FROM item WHERE library = library.id), (SELECT count(*) FROM item WHERE library = library.id AND NOT playable), online, suggest, contribute, ai, asked FROM library ORDER BY id");
+  Stmt q(db_, "SELECT id, name, type, (SELECT count(*) FROM item WHERE library = library.id), (SELECT count(*) FROM item WHERE library = library.id AND NOT playable), online, suggest, contribute, ai, asked, convert, (SELECT count(*) FROM item WHERE library = library.id AND needs = 'unreadable') FROM library ORDER BY id");
   while (q.step()) {
     Json folders = Json::array();
     Stmt f(db_, "SELECT path, available FROM folder WHERE library = ? ORDER BY path");
     f << q.num(0);
     while (f.step()) folders.push_back({{"path", f.text(0)}, {"available", f.num(1) != 0}});
-    out.push_back({{"id", q.num(0)}, {"name", q.text(1)}, {"type", q.text(2)}, {"count", q.num(3)}, {"unplayable", q.num(4)}, {"online", q.num(5) != 0}, {"suggest", q.num(6) != 0}, {"contribute", q.num(7) != 0}, {"ai", q.num(8) != 0}, {"asked", q.num(9) != 0}, {"folders", folders}});
+    out.push_back({{"id", q.num(0)}, {"name", q.text(1)}, {"type", q.text(2)}, {"count", q.num(3)}, {"unplayable", q.num(4)}, {"online", q.num(5) != 0}, {"suggest", q.num(6) != 0}, {"contribute", q.num(7) != 0}, {"ai", q.num(8) != 0}, {"asked", q.num(9) != 0}, {"convert", q.num(10) != 0}, {"unreadable", q.num(11)}, {"folders", folders}});
   }
   return out;
 }
@@ -317,7 +330,7 @@ std::string seasonIdKey(const std::string& imdb, int64_t season) { return "idsea
 Json Catalog::items(std::optional<int64_t> library, bool playableOnly, const std::string& item) {
   std::lock_guard l(m_);
   Json out = Json::array();
-  Stmt q(db_, "SELECT id, library, rel, size, playable, title, show, year, season, episode, summary, certificate, rating, art <> '' OR cover > 0, show_year, last, imdb, kind, named, id IN (SELECT item FROM identity), tags, cover, art <> '' FROM item "
+  Stmt q(db_, "SELECT id, library, rel, size, playable, title, show, year, season, episode, summary, certificate, rating, art <> '' OR cover > 0, show_year, last, imdb, kind, named, id IN (SELECT item FROM identity), tags, cover, art <> '', needs FROM item "
               "WHERE (?1 = 0 OR library = ?1) AND (?2 = 0 OR playable) AND (?3 = '' OR id = ?3) ORDER BY library, show COLLATE NOCASE, season, episode, title COLLATE NOCASE, rel");
   q << library.value_or(0) << int64_t(playableOnly) << item;
   auto names = [&](const char* sql, const std::string& id) { Json a = Json::array(); Stmt s(db_, sql); s << id; while (s.step()) a.push_back(s.text(0)); return a; };
@@ -414,6 +427,7 @@ Json Catalog::items(std::optional<int64_t> library, bool playableOnly, const std
       {"artwork", q.num(13) != 0}, {"kind", q.text(17).empty() ? types[q.num(1)] : q.text(17)}, {"library_kind", types[q.num(1)]}, {"file", rel.filename().string()}, {"show_year", q.num(14)}, {"last", q.num(15)}, {"tag", q.text(16)}, {"genres", names("SELECT name FROM genre WHERE item = ? ORDER BY name", id)}, {"cast", names("SELECT name FROM person WHERE item = ? ORDER BY position", id)},
       {"subtitles", names("SELECT language FROM subtitle WHERE item = ? ORDER BY kind = 'forced', kind = 'sdh', rel LIKE '/%', rel", id)}});
     auto& o = out.back();
+    o["needs"] = q.text(23);
     o["show_key"] = lower(o["show"]);
     o["image"] = ""; o["picked"] = false; o["read"] = false; o["runtime"] = 0; o["director"] = ""; o["sources"] = Json::array();
     o["steps"] = {{"file", q.num(21) < 0 ? "waiting" : q.num(21) > 0 || !q.text(20).empty() ? "added" : "none"}};
@@ -603,6 +617,26 @@ bool Catalog::setMatch(const std::string& item, const std::string& imdb) {
   return true;
 }
 
+bool Catalog::setConvert(int64_t library, bool on) {
+  std::lock_guard l(m_);
+  Stmt q(db_, "UPDATE library SET convert = ? WHERE id = ?"); q << int64_t(on) << library; q.step();
+  return sqlite3_changes(db_) > 0;
+}
+Json Catalog::conversions() {
+  std::lock_guard l(m_);
+  Json out{{"running", false}, {"trouble", ""}, {"waiting", Json::object()}, {"working", Json::array()}, {"failed", Json::array()}, {"unreadable", Json::array()}};
+  { Stmt q(db_, "SELECT why, updated FROM conversion WHERE item = ''"); if (q.step()) { out["running"] = q.num(1) > int64_t(::time(nullptr)) - 180; out["trouble"] = q.text(0); } }
+  { Stmt q(db_, "SELECT item.library, count(*) FROM item JOIN library ON library.id = item.library WHERE library.convert AND item.needs NOT IN ('', 'unreadable') AND NOT EXISTS (SELECT 1 FROM conversion c WHERE c.item = item.id AND c.stamp = item.stamp) GROUP BY item.library"); while (q.step()) out["waiting"][q.text(0)] = q.num(1); }
+  { Stmt q(db_, "SELECT library, rel FROM item WHERE needs = 'unreadable' ORDER BY rel LIMIT 500"); while (q.step()) out["unreadable"].push_back({{"library", q.num(0)}, {"file", q.text(1)}}); }
+  Stmt q(db_, "SELECT item.id, item.title, item.show, item.season, item.episode, c.state, c.progress, c.why, item.library FROM conversion c JOIN item ON item.id = c.item AND item.stamp = c.stamp WHERE c.state IN ('working', 'failed') ORDER BY item.show, item.season, item.episode, item.title LIMIT 500");
+  while (q.step()) out[q.text(5)].push_back({{"id", q.text(0)}, {"title", q.text(1)}, {"show", q.text(2)}, {"season", q.num(3)}, {"episode", q.num(4)}, {"progress", q.real(6)}, {"why", q.text(7)}, {"library", q.num(8)}});
+  return out;
+}
+bool Catalog::retryConversion(const std::string& item) {
+  std::lock_guard l(m_);
+  Stmt q(db_, "DELETE FROM conversion WHERE item = ? AND item <> '' AND state = 'failed'"); q << item; q.step();
+  return sqlite3_changes(db_) > 0;
+}
 void Catalog::setShowMatch(int64_t library, const std::string& show, const std::string& imdb) {
   Stmt q(db_, imdb.empty() ? "DELETE FROM show_match WHERE library = ?1 AND show = ?2" : "INSERT INTO show_match VALUES(?1, ?2, ?3) ON CONFLICT(library, show) DO UPDATE SET imdb = excluded.imdb");
   q << library << show; if (!imdb.empty()) q << imdb;
@@ -736,7 +770,7 @@ void Catalog::scanFolder(int64_t library, const std::string& type, const std::st
     std::string oldShow;
     { Stmt q(db_, "SELECT show FROM item WHERE id = ?"); q << id; if (q.step()) oldShow = q.text(0); }
     { Stmt q(db_, "DELETE FROM item WHERE id = ?"); q << id; q.step(); }
-    Stmt q(db_, "INSERT INTO item VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'',?,?,-1,'')");
+    Stmt q(db_, "INSERT INTO item VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'',?,?,-1,'','')");
     q << id << library << folder << f.rel.string() << int64_t(f.size) << f.stamp << int64_t(kPlayable.count(lower(f.rel.extension().string()))) << p.title << oldShow << int64_t(p.year)
       << int64_t(p.season) << int64_t(p.episode) << n.plot << n.certificate << n.rating << f.art << int64_t(showYear) << p.show << int64_t(showYear) << p.imdb << int64_t(p.last) << (kind == type ? "" : kind) << int64_t(!n.title.empty());
     q.step();

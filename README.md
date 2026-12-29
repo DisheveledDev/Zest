@@ -22,6 +22,8 @@ The admin page is available to your home network; add `--admin-local-only` to li
 To install it on an Ubuntu 24.04 machine as a service that starts by itself, run `deploy/install-home.sh root@HOST`. Run it again to update; your library and paired devices are kept.
 There, commands need Zest's own account: `sudo -u zest /opt/zest/zestd --data-dir /var/lib/zest devices`.
 
+The app plays most MKV files as they are. For the rest, install FFmpeg and switch on converting for a library in the web admin. **This deletes each original** once its new copy has been checked. The Ubuntu installer sets it up as a separate service; elsewhere, add `--convert` to `zestd run`.
+
 Everything also works from the command line: run `./build/zestd` for the list. `set-password` and `new-code` replace a lost password or private code.
 
 ## Registration service
@@ -43,7 +45,7 @@ Needs Xcode 27 and XcodeGen. Run `xcodegen -s apple/App/project.yml`, then open 
 
 ## Tests
 
-    ctest --test-dir build                                         # core, server, web admin and registration service
+    ctest --test-dir build                                         # core, server, converter (needs ffmpeg), web admin and registration service
     cd apple/ZestKit && ZESTD=$PWD/../../build/zestd swift test    # Swift against the real server
     cmake -S . -B build -DPQ_ROOT=/path/to/postgresql              # adds a test on a throwaway PostgreSQL server
     scripts/e2e-ios.sh                                             # the app in the simulator (needs ffmpeg)

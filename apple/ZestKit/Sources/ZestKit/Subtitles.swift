@@ -62,7 +62,7 @@ public struct Subtitles: Sendable, Equatable {
         return out
     }
     private static let most = 20_000  // more lines than any film has
-    private static func clean(_ long: some StringProtocol) -> String {
+    static func clean(_ long: some StringProtocol) -> String {
         let s = String(long.prefix(1000))
         // Each part stops at the next bracket, so text full of unfinished tags takes no longer than any other.
         var t = s.replacingOccurrences(of: #"\{\\[^{}]*\}|</?[a-zA-Z][^<>]*>|<[0-9:.]+>"#, with: "", options: .regularExpression)

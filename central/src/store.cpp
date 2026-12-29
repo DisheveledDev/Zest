@@ -137,20 +137,60 @@ Store::Store(std::unique_ptr<Database> db) : db_(std::move(db)) {
   db_->run("CREATE TABLE IF NOT EXISTS titles(imdb TEXT NOT NULL, season BIGINT NOT NULL, episode BIGINT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, year BIGINT NOT NULL, data TEXT NOT NULL, updated BIGINT NOT NULL, PRIMARY KEY(imdb, season, episode))");
   db_->run("CREATE INDEX IF NOT EXISTS shared_imdb ON shared(imdb, season, episode)");
   const bool postgres = db_->name() == "PostgreSQL";
-  for (std::string column : {"added TEXT NOT NULL DEFAULT ''", "waiting TEXT NOT NULL DEFAULT ''", "tried BIGINT NOT NULL DEFAULT 0"}) {
+  for (std::string column : {"added TEXT NOT NULL DEFAULT ''", "waiting TEXT NOT NULL DEFAULT ''", "tried BIGINT NOT NULL DEFAULT 0", "poster TEXT NOT NULL DEFAULT ''"}) {
     bool there = false;
     if (!postgres) db_->run("SELECT 1 FROM pragma_table_info('titles') WHERE name = $1", {column.substr(0, column.find(' '))}, [&](auto&) { there = true; });
     if (!there) db_->run("ALTER TABLE titles ADD COLUMN " + std::string(postgres ? "IF NOT EXISTS " : "") + column);
   }
+  db_->run("CREATE TABLE IF NOT EXISTS posters(ref TEXT PRIMARY KEY, imdb TEXT NOT NULL, title TEXT NOT NULL, address TEXT NOT NULL, type TEXT NOT NULL, picture TEXT NOT NULL, updated BIGINT NOT NULL)");
+  db_->run("CREATE INDEX IF NOT EXISTS titles_poster ON titles(poster) WHERE poster <> ''");
   if (!postgres) db_->run("DROP VIEW IF EXISTS metadata");  // it may be from before it showed those
   const std::string view = postgres ? "CREATE OR REPLACE VIEW " : "CREATE VIEW IF NOT EXISTS ";
   // A file belongs to whatever most people say it is.
   db_->run(view + "files AS SELECT hash, kind, imdb, season, episode, last, servers FROM (SELECT hash, kind, imdb, season, episode, last, count(*) AS servers, "
            "row_number() OVER (PARTITION BY hash ORDER BY count(*) DESC, imdb, season, episode, last, kind) AS place FROM shared GROUP BY hash, kind, imdb, season, episode, last) AS votes WHERE place = 1");
-  db_->run(view + "metadata AS SELECT t.imdb, t.season, t.episode, t.kind, t.title, t.year, coalesce(" + (postgres ? "string_agg(f.hash, '|' ORDER BY f.hash)" : "group_concat(f.hash, '|')") + ", '') AS file_hashes, t.data, t.updated, t.added, t.waiting "
+  db_->run(view + "metadata AS SELECT t.imdb, t.season, t.episode, t.kind, t.title, t.year, coalesce(" + (postgres ? "string_agg(f.hash, '|' ORDER BY f.hash)" : "group_concat(f.hash, '|')") + ", '') AS file_hashes, t.data, t.updated, t.added, t.waiting, t.poster "
            "FROM titles t LEFT JOIN files f ON f.imdb = t.imdb AND f.season = t.season AND t.episode BETWEEN f.episode AND (CASE WHEN f.last > f.episode THEN f.last ELSE f.episode END) GROUP BY t.imdb, t.season, t.episode");
   fillTitles();
+  fillPosters();
 }
+// For a database from when pictures were kept among the other answers, and titles did not say which was theirs. Each step can be
+// repeated, so it does not matter if it is interrupted.
+void Store::fillPosters() {
+  std::vector<std::vector<std::string>> named;
+  db_->run("SELECT imdb, season, episode, data FROM titles WHERE poster = '' AND data LIKE '%\"image\":\"%' LIMIT 100000", {}, [&](auto& r) {
+    auto d = Json::parse(r[3], nullptr, false);
+    if (d.is_object() && d.contains("image") && d["image"].is_string() && d["image"] != "") named.push_back({r[0], r[1], r[2], d["image"]});
+  });
+  for (auto& r : named) db_->run("UPDATE titles SET poster = $1 WHERE imdb = $2 AND season = " + r[1] + " AND episode = " + r[2], {r[3], r[0]});
+  static const std::string old = "web|image|";
+  std::vector<std::string> keys;
+  db_->run("SELECT key FROM entry WHERE substr(key, 1, 10) = 'web|image|' AND data <> ''", {}, [&](auto& r) { keys.push_back(r[0]); });
+  for (auto& k : keys) {
+    auto ref = k.substr(old.size());
+    std::string picture, address, fetched;
+    db_->run("SELECT data, fetched FROM entry WHERE key = $1", {k}, [&](auto& r) { auto d = Json::parse(r[0], nullptr, false); if (d.is_object() && d.contains("picture") && d["picture"].is_string()) picture = d["picture"]; fetched = r[1]; });
+    db_->run("SELECT data FROM entry WHERE key = $1", {"offer|" + ref}, [&](auto& r) { address = r[0]; });
+    if (!picture.empty()) { putPoster(ref, address, picture.starts_with("iVBOR") ? "image/png" : "image/jpeg", picture); db_->run("UPDATE posters SET updated = " + std::to_string(std::stoll(fetched)) + " WHERE ref = $1", {ref}); }
+    forget(k);
+  }
+}
+std::string Store::poster(const std::string& ref) {
+  std::string p;
+  db_->run("SELECT picture FROM posters WHERE ref = $1", {ref}, [&](auto& r) { p = r[0]; });
+  return p;
+}
+void Store::putPoster(const std::string& ref, const std::string& address, const std::string& type, const std::string& picture) {
+  std::string imdb, title;
+  db_->run("SELECT imdb, title FROM titles WHERE poster = $1 AND poster <> '' AND season = 0 AND episode = 0 ORDER BY imdb LIMIT 1", {ref}, [&](auto& r) { imdb = r[0]; title = r[1]; });
+  db_->run("INSERT INTO posters VALUES($1, $2, $3, $4, $5, $6, " + now() + ") ON CONFLICT(ref) DO UPDATE SET imdb = excluded.imdb, title = excluded.title, address = excluded.address, type = excluded.type, picture = excluded.picture, updated = excluded.updated", {ref, imdb, title, address, type, picture});
+}
+std::vector<std::string> Store::missingPosters() {
+  std::vector<std::string> out;
+  db_->run("SELECT DISTINCT poster FROM titles t WHERE poster <> '' AND (SELECT count(*) FROM posters) < " + std::to_string(kPictures) + " AND NOT EXISTS (SELECT 1 FROM posters p WHERE p.ref = t.poster) AND NOT EXISTS (SELECT 1 FROM entry e WHERE e.key = 'web|image|' || t.poster) ORDER BY poster LIMIT 200", {}, [&](auto& r) { out.push_back(r[0]); });
+  return out;
+}
+void Store::forget(const std::string& key) { db_->run("DELETE FROM entry WHERE key = $1", {key}); }
 // Once, for a database from before it had titles: from the answers and votes it already holds.
 void Store::fillTitles() {
   bool any = false;
@@ -190,12 +230,14 @@ void Store::keep(const std::vector<Title>& titles, bool partial) {
   for (auto& [_, t] : each) {
     auto n = values.size();
     auto at = [&](size_t i) { return "$" + std::to_string(n + i); };
-    rows += (rows.empty() ? "(" : ", (") + at(1) + ", " + std::to_string(t->season) + ", " + std::to_string(t->episode) + ", " + at(2) + ", " + at(3) + ", " + std::to_string(t->year) + ", " + at(4) + ", " + now() + ", " + at(5) + ", " + at(6) + ")";
-    for (auto& v : {t->imdb, t->kind, t->title, t->data, t->added, t->waiting}) values.push_back(v);
+    rows += (rows.empty() ? "(" : ", (") + at(1) + ", " + std::to_string(t->season) + ", " + std::to_string(t->episode) + ", " + at(2) + ", " + at(3) + ", " + std::to_string(t->year) + ", " + at(4) + ", " + now() + ", " + at(5) + ", " + at(6) + ", " + at(7) + ")";
+    for (auto& v : {t->imdb, t->kind, t->title, t->data, t->added, t->waiting, t->poster}) values.push_back(v);
   }
   // One that still lacks something can replace another that does, or one from before that was marked.
-  db_->run("INSERT INTO titles(imdb, season, episode, kind, title, year, data, updated, added, waiting) VALUES " + rows + " ON CONFLICT(imdb, season, episode) DO UPDATE SET kind = excluded.kind, title = excluded.title, year = excluded.year, data = excluded.data, updated = excluded.updated, added = excluded.added, waiting = excluded.waiting WHERE titles.title = '' OR (" +
+  db_->run("INSERT INTO titles(imdb, season, episode, kind, title, year, data, updated, added, waiting, poster) VALUES " + rows + " ON CONFLICT(imdb, season, episode) DO UPDATE SET kind = excluded.kind, title = excluded.title, year = excluded.year, data = excluded.data, updated = excluded.updated, added = excluded.added, waiting = excluded.waiting, poster = excluded.poster WHERE titles.title = '' OR (" +
            std::string(partial ? "(titles.added = '' OR titles.waiting <> '')" : "titles.data <> excluded.data") + (" AND (titles.data NOT LIKE '%\"OMDb\"%' OR excluded.data LIKE '%\"OMDb\"%'))"), values);
+  // A picture may have come before the title that it belongs to.
+  for (auto& [_, t] : each) if (!t->poster.empty()) db_->run("UPDATE posters SET imdb = $1, title = $2 WHERE ref = $3 AND imdb = ''", {t->imdb, t->title, t->poster});
   std::lock_guard l(m_);
   kept_.insert(marks.begin(), marks.end());
 }
@@ -244,8 +286,13 @@ void Store::tidy(int64_t pictures, int64_t pages) {
   db_->run("DELETE FROM entry WHERE data = '' AND fetched < " + now() + " - " + std::to_string(kExpire));
   std::set<std::string> chosen;
   db_->run("SELECT DISTINCT extra FROM shared WHERE extra LIKE '%\"image\"%'", {}, [&](auto& r) { if (auto e = Json::parse(r[0], nullptr, false); e.is_object() && e.contains("image") && e["image"].is_string()) chosen.insert(e["image"]); });
-  for (auto [kind, keep] : {std::pair<std::string, int64_t>{"web|image|", pictures}, {"offer|", pages}, {"web|", pages}}) {
-    auto these = "substr(key, 1, " + std::to_string(kind.size()) + ") = '" + kind + "'" + (kind == "web|" ? " AND substr(key, 1, 10) <> 'web|image|'" : "");
+  {  // the posters of titles are the last to go
+    std::vector<std::string> old;
+    db_->run("SELECT ref FROM posters ORDER BY (CASE WHEN EXISTS (SELECT 1 FROM titles WHERE titles.poster = posters.ref) THEN 0 ELSE 1 END), updated DESC, ref LIMIT 20000 OFFSET " + std::to_string(pictures), {}, [&](auto& r) { if (!chosen.count(r[0])) old.push_back(r[0]); });
+    for (auto& r : old) db_->run("DELETE FROM posters WHERE ref = $1", {r});
+  }
+  for (auto [kind, keep] : {std::pair<std::string, int64_t>{"offer|", pages}, {"web|", pages}}) {
+    auto these = "substr(key, 1, " + std::to_string(kind.size()) + ") = '" + kind + "'";
     std::vector<std::string> old;
     db_->run("SELECT key FROM entry WHERE " + these + " ORDER BY fetched DESC, key LIMIT 20000 OFFSET " + std::to_string(keep), {}, [&](auto& r) { if (!chosen.count(r[0].substr(kind.size()))) old.push_back(r[0]); });
     for (auto& k : old) db_->run("DELETE FROM entry WHERE key = $1", {k});

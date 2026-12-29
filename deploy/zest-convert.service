@@ -1,0 +1,53 @@
+[Unit]
+Description=Zest video converter
+After=zestd.service
+
+[Service]
+# Does nothing until converting is switched on for a library in the web admin. It then replaces files that cannot be played.
+ExecStart=/opt/zest/zestd --data-dir /var/lib/zest convert
+User=zest
+Group=zest
+StateDirectory=zest
+StateDirectoryMode=0700
+UMask=0077
+LimitCORE=0
+Restart=on-failure
+RestartSec=30
+# Only when nothing else wants the processor or the disk
+Nice=19
+CPUSchedulingPolicy=idle
+IOSchedulingClass=idle
+CPUWeight=5
+MemoryMax=4G
+
+# It may change files that belong to someone else, but FFmpeg, which opens files that could have come from anywhere, may not:
+# it gets two open files and gives up these rights before it starts. Neither can reach the network.
+AmbientCapabilities=CAP_DAC_OVERRIDE CAP_CHOWN CAP_FOWNER
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_CHOWN CAP_FOWNER
+NoNewPrivileges=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+ProtectSystem=full
+ReadOnlyPaths=/opt /var /root
+ReadWritePaths=/var/lib/zest
+InaccessiblePaths=-/root/.ssh -/var/log -/var/spool -/var/backups
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

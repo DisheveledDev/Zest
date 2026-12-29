@@ -133,7 +133,7 @@ async function libraries() {
   async function change(body) { try { await api('libraries/folders', body); setTimeout(draw, 150); } catch (e) { tell(n, e); } }
   async function draw() {
     clearTimeout(refresh);
-    let r; try { r = await api('libraries'); } catch (e) { if (mine === view) tell(n, e); return; }
+    let r, c; try { [r, c] = await Promise.all([api('libraries'), api('conversions')]); } catch (e) { if (mine === view) tell(n, e); return; }
     if (mine !== view) return;
     scan.disabled = r.scanning; scan.textContent = t(r.scanning ? 'scanning' : 'scan');
     lookups = r.lookups; offer();
@@ -146,14 +146,27 @@ async function libraries() {
     list.replaceChildren(...r.libraries.map(l => el('section', { className: 'library' },
       el('div', {}, el('h2', {}, l.name), el('p', {}, l.name === t(l.type) ? count(l.count) : `${t(l.type)}, ${count(l.count)}`),
         l.folders.map(f => el('div', { className: 'folder' }, el('small', {}, f.path), l.folders.length > 1 && el('button', { className: 'quiet small', ariaLabel: `${t('remove')}: ${f.path}`, onclick: () => confirm(t('confirmRemoveFolder', { folder: f.path, name: l.name })) && change({ id: l.id, remove: f.path }) }, t('remove')), !f.available && el('p', { className: 'notice' }, '⚠ ' + t('unavailable')))),
-        el('div', {}, el('button', { className: 'quiet small', ariaLabel: `${t('addFolder')}: ${l.name}`, onclick: () => { const v = prompt(t('addFolderPrompt', { name: l.name }))?.trim(); if (v) change({ id: l.id, add: v }); } }, t('addFolder'))), l.unplayable > 0 && el('small', {}, l.unplayable === 1 ? t('unplayableOne') : t('unplayable', { n: l.unplayable.toLocaleString() })),
+        el('div', {}, el('button', { className: 'quiet small', ariaLabel: `${t('addFolder')}: ${l.name}`, onclick: () => { const v = prompt(t('addFolderPrompt', { name: l.name }))?.trim(); if (v) change({ id: l.id, add: v }); } }, t('addFolder'))), l.unreadable > 0 && el('details', { className: 'more', open: opened.has('bad-' + l.id), ontoggle: e => { opened[e.target.open ? 'add' : 'delete']('bad-' + l.id); } }, el('summary', {}, l.unreadable === 1 ? t('unreadableOne') : t('unreadable', { n: l.unreadable.toLocaleString() })), el('ul', { className: 'failed' }, c.unreadable.filter(i => i.library === l.id).map(i => el('li', {}, el('small', {}, i.file))))), l.unplayable > l.unreadable && el('div', {}, el('small', {}, l.unplayable - l.unreadable === 1 ? t('unplayableOne') : t('unplayable', { n: (l.unplayable - l.unreadable).toLocaleString() }))),
+        (l.convert || l.unplayable > l.unreadable) && el('label', { className: 'check' }, el('input', { type: 'checkbox', checked: l.convert, onchange: async e => { const on = e.target.checked; if (!on || confirm(t('confirmConvert', { name: l.name }))) try { await api('libraries/convert', { id: l.id, on }); } catch (x) { tell(n, x); } draw(); } }), el('span', {}, t('convert')), el('small', {}, t('convertHelp'))),
+        converting(l, c, async id => { try { await api('conversions/retry', { id }); } catch (x) { tell(n, x); } draw(); }),
         r.lookups && l.type !== 'home' && el('label', { className: 'check' }, el('input', { type: 'checkbox', checked: l.online, onchange: async e => { try { await api('libraries/online', { id: l.id, online: e.target.checked }); } catch (x) { tell(n, x); } draw(); } }), el('span', {}, t('online')), el('small', {}, t('onlineHelp'))),
         r.lookups && l.online && el('details', { className: 'more', open: opened.has(l.id), ontoggle: e => { if (e.target.open) opened.add(l.id); else opened.delete(l.id); } }, el('summary', {}, t('onlineMore')), extras.map(what => el('label', { className: 'check' }, el('input', { type: 'checkbox', checked: l[what], onchange: async e => { try { await api('libraries/sharing', { id: l.id, what, on: e.target.checked }); } catch (x) { tell(n, x); } draw(); } }), el('span', {}, t(what)), el('small', {}, t(what + 'Help')))))),
       el('div', { className: 'row' }, el('a', { className: 'button', href: '#library-' + l.id, ariaLabel: `${t('view')}: ${l.name}` }, t('view')),
       el('button', { className: 'quiet', ariaLabel: `${t('remove')}: ${l.name}`, onclick: async () => { if (confirm(t('confirmRemove', { name: l.name }))) { try { await api('libraries/remove', { id: l.id }); draw(); } catch (e) { tell(n, e); } } } }, t('remove'))))));
-    if (r.scanning) refresh = setTimeout(draw, 1000);
+    if (r.scanning) refresh = setTimeout(draw, 1000); else if (r.libraries.some(l => l.convert)) refresh = setTimeout(draw, 5000);
   }
   await draw();
+}
+// How converting is going in one library, or nothing when it has nothing to do.
+function converting(l, c, retry) {
+  if (!l.convert) return null;
+  const name = i => i.show ? `${i.show} ${i.season}×${String(i.episode).padStart(2, '0')}` : i.title, mine = a => a.filter(i => i.library === l.id), failed = mine(c.failed), waiting = c.waiting[l.id] || 0, key = 'convert-' + l.id;
+  const trouble = !c.running ? 'convertAway' : c.trouble ? 'convertNoTools' : '';
+  return el('div', { className: 'converting', role: 'status' }, trouble && (waiting > 0 || mine(c.working).length > 0) && el('p', { className: 'notice' }, '⚠ ' + t(trouble)),
+    !trouble && mine(c.working).map(i => el('p', {}, t('convertNow', { title: name(i), percent: Math.floor(i.progress * 100) }), el('progress', { max: 1, value: i.progress, ariaLabel: name(i) }))),
+    waiting > 0 && el('small', {}, t('convertWaiting', { n: waiting.toLocaleString() })), !waiting && !mine(c.working).length && !failed.length && el('small', {}, t('convertDone')),
+    failed.length > 0 && el('details', { className: 'more', open: opened.has(key), ontoggle: e => { opened[e.target.open ? 'add' : 'delete'](key); } }, el('summary', {}, t('convertFailed', { n: failed.length.toLocaleString() })),
+      el('ul', { className: 'failed' }, failed.map(i => el('li', {}, el('span', {}, el('b', {}, name(i)), el('small', {}, t('why_' + i.why))), el('button', { className: 'quiet small', ariaLabel: `${t('convertRetry')}: ${name(i)}`, onclick: () => retry(i.id) }, t('convertRetry')))))));
 }
 // How an online lookup went, or nothing when there is nothing worth saying.
 function matchText(i, type) {
@@ -187,18 +200,19 @@ async function items(l) {
     if (v === null) return;
     try { await api('items/match', { id: i.id, imdb: v.trim() }); polls = 20; await draw(); } catch (e) { alert(e.message); }
   } }, t('fixMatch'));
+  const lacks = i => i.needs === 'unreadable' ? t('cantRead') : i.needs ? t('needsConverting') : '';
   const poster = (src, name) => {
     const blank = () => el('div', { className: `poster blank ink${[...name].reduce((n, c) => (n * 31 + c.codePointAt(0)) & 0xffff, 0) % 6}`, ariaHidden: 'true' }, el('span', {}, name));
     return src ? el('img', { className: 'poster', src: '/api/art?' + src, alt: '', loading: 'lazy', onerror: e => e.target.replaceWith(blank()) }) : blank();
   };
   const film = i => el('article', {}, poster(i.artwork && i.id, i.title), el('strong', {}, i.title),
-    el('small', {}, about(i.year, i.certificate, rating(i))), i.genres.length > 0 && el('small', {}, i.genres.join(', ')), i.subtitles.length > 0 && el('small', {}, t('subtitles', { list: i.subtitles.join(', ') })),
+    el('small', {}, about(i.year, i.certificate, rating(i))), lacks(i) && el('small', {}, lacks(i)), i.genres.length > 0 && el('small', {}, i.genres.join(', ')), i.subtitles.length > 0 && el('small', {}, t('subtitles', { list: i.subtitles.join(', ') })),
     l.online && matchText(i, l.type) && el('small', {}, matchText(i, l.type)), checklist(i, opened), l.type === 'films' && fix(i, i.title));
   const series = list => {
     const i = list[0], key = i.show.toLowerCase();
     return el('section', { className: 'series' }, poster('show-' + i.id, i.show), el('div', {}, el('h2', {}, i.show), l.online && el('p', { className: 'dim' }, matchText(i, 'tv')), checklist(i, opened), fix(i, i.show),
       el('details', { open: opened.has(key), ontoggle: e => opened[e.target.open ? 'add' : 'delete'](key) }, el('summary', {}, list.length === 1 ? t('oneEpisode') : t('episodes', { n: list.length })),
-        el('ul', {}, list.map(e => el('li', {}, el('span', { className: 'dim' }, e.episode ? t('episode', { s: e.season, e: e.last ? `${e.episode}–${e.last}` : e.episode }) : ''), el('span', {}, e.title), el('small', {}, rating(e))))))));
+        el('ul', {}, list.map(e => el('li', {}, el('span', { className: 'dim' }, e.episode ? t('episode', { s: e.season, e: e.last ? `${e.episode}–${e.last}` : e.episode }) : ''), el('span', {}, e.title), el('small', {}, about(lacks(e), rating(e)))))))));
   };
   async function draw() {
     clearTimeout(refresh);

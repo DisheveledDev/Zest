@@ -252,6 +252,22 @@ class Central {
     if ((a.trouble && a.trouble->code != "no_key") || b.trouble) r["partial"] = true;
     return r;
   }
+  // From the posters table, or else from where it was found, and then it is kept there.
+  Json picture(const std::string& ref, const std::string& peer) {
+    auto mine = [&]() -> Json { auto p = store_.poster(ref); return p.empty() ? Json() : Json{{"picture", std::move(p)}}; };
+    auto data = mine();
+    Part p;
+    if (data.is_null()) if (auto offer = store_.get("offer|" + ref)) {
+      p = web("image|" + ref, peer, [&]() -> Json {  // what is left there says only that it was asked for
+        auto b = sources_.picture(offer->data);
+        if (!b.empty()) store_.putPoster(ref, offer->data, b.starts_with("\x89PNG") ? "image/png" : "image/jpeg", b64(bytes(b)));
+        return nullptr;
+      });
+      data = mine();
+      if (!data.is_null()) { store_.forget("web|image|" + ref); p.trouble.reset(); }
+    }
+    return reply({}, p, data);
+  }
   std::string offer(const std::string& address) {  // stands for a picture this service has found
     auto ref = hex(sha256(bytes(address))).substr(0, 32);
     if (!store_.get("offer|" + ref)) store_.put("offer|" + ref, address);
@@ -264,7 +280,7 @@ class Central {
     auto imdb = text(d, "imdb"), kind = text(d, "kind"), title = text(d, "title");
     if (kind.empty()) kind = asked == "film" ? "movie" : asked;
     if (validId(imdb) && !title.empty() && (kind == "movie" || kind == "series"))
-      try { store_.keep({{imdb, kind == "series" ? "tv" : "films", title, d.dump(-1, ' ', false, Json::error_handler_t::replace), 0, 0, d.value("year", int64_t(0)), marked(d, "added"), marked(d, "waiting")}}, r.contains("partial")); } catch (const std::exception&) { unkept(); }
+      try { store_.keep({{imdb, kind == "series" ? "tv" : "films", title, d.dump(-1, ' ', false, Json::error_handler_t::replace), 0, 0, d.value("year", int64_t(0)), marked(d, "added"), marked(d, "waiting"), text(d, "image")}}, r.contains("partial")); } catch (const std::exception&) { unkept(); }
     return r;
   }
   Json keptEpisodes(Json r, const std::string& imdb, int64_t season) {
@@ -295,10 +311,7 @@ class Central {
       return reply(known, more, all.empty() ? Json() : Json{{"pictures", all}});
     }
     if (q.type == "image") {  // only pictures this service has itself suggested, so it cannot be made to fetch anything else
-      auto offer = store_.get("offer|" + q.title);
-      if (!offer) return {{"found", false}};
-      auto p = web("image|" + q.title, peer, [&]() -> Json { auto b = sources_.picture(offer->data); return b.empty() ? Json() : Json{{"picture", b64(bytes(b))}}; });
-      return reply({}, p, p.data);
+      return picture(q.title, peer);
     }
     if (q.type == "episodes") {
       auto known = q.imdb.empty() ? store_.get("series|" + lower(q.title) + "|" + std::to_string(q.year)) : std::nullopt;
@@ -428,9 +441,22 @@ class Central {
     return reply(a, b, a.data);
   }
  public:
+  // While nobody is asking, collects the posters that titles name, so that they are here when someone wants one.
+  void collect() {
+    if (busy()) return;
+    if (collected_.size() > 5000) collected_.clear();
+    for (auto& ref : store_.missingPosters()) {
+      auto& last = collected_[ref];
+      if (last != Clock::time_point{} && Clock::now() - last < (o_.idle ? std::chrono::seconds(3600) : std::chrono::seconds(1))) continue;
+      last = Clock::now();
+      picture(ref, "");
+      return;  // one at a time
+    }
+  }
+  bool busy() const { return Clock::now().time_since_epoch().count() - asked_.load() < std::chrono::duration_cast<Clock::duration>(std::chrono::seconds(o_.idle)).count(); }
   // While nobody is asking, goes back to titles a free source was too busy for. OMDb is left for when someone asks, to save its key.
   void finish() {
-    if (Clock::now().time_since_epoch().count() - asked_.load() < std::chrono::duration_cast<Clock::duration>(std::chrono::seconds(o_.idle)).count()) return;
+    if (busy()) return;
     auto t = store_.unfinished(o_.idle ? 3600 : 1);
     if (!t) return;
     Part a;
@@ -450,6 +476,7 @@ class Central {
   Settings o_;
   Sources sources_;
   Reader reader_;
+  std::map<std::string, Clock::time_point> collected_;  // used only by collect()
   Locks upstream_, web_, reads_;
   std::mutex keyLock_;
   std::shared_ptr<CentralKey> now_, before_;
@@ -665,6 +692,7 @@ int main(int argc, char** argv) try {
     for (;;) {
       std::this_thread::sleep_for(std::chrono::milliseconds(pause));
       try { central.finish(); } catch (const std::exception&) {}  // tried again in an hour
+      try { central.collect(); } catch (const std::exception&) {}
     }
   }).detach();
   serveHttps(fd, ctx, false, [&](const Request& r) { return central.handle(r); }, 160);

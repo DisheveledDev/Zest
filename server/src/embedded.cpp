@@ -17,7 +17,8 @@ constexpr uint32_t tag(const char (&s)[5]) { return uint32_t(uint8_t(s[0])) << 2
 
 class File {
  public:
-  explicit File(const fs::path& p) : fd_(::open(p.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) {
+  explicit File(const fs::path& p) : File(::open(p.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) {}
+  explicit File(int fd) : fd_(fd) {  // closes it in the end
     struct stat st{};
     if (fd_ >= 0 && !::fstat(fd_, &st) && S_ISREG(st.st_mode)) size_ = uint64_t(st.st_size); else good_ = false;
   }
@@ -331,6 +332,53 @@ void mkvTags(File& f, Json& tags) {
   });
   if (auto about = mkvPart(f, 0x1549A966)) elements(f, about, [&](Element x) { if (x.id == 0x7BA9) note(tags, "title", text(x.in)); return true; });
 }
+// The same rules as the app's own reader (Matroska.swift), so that what is listed is what will play.
+std::string mkvNeeds(File& f) {
+  auto all = mkvPart(f, 0x1654AE6B);
+  if (!all || all.size() > 16 << 20) return "unreadable";
+  struct Track { uint64_t type = 0; std::string codec, language = "eng", name; Bytes setup; bool usual = true, packed = false; };
+  std::vector<Track> tracks;
+  auto whole = [&](Part p) { return p && p.size() <= 8 ? f.number(p.from, int(p.size())) : 0; };
+  auto word = [&](Part p) { auto s = p.size() < 400 ? str(f.read(p.from, p.size())) : std::string(); return s.substr(0, s.find('\0')); };
+  elements(f, all, [&](Element t) {
+    if (t.id != 0xAE) return true;
+    Track k;
+    elements(f, t.in, [&](Element x) {
+      if (x.id == 0x83) k.type = whole(x.in);
+      if (x.id == 0x86) k.codec = word(x.in);
+      if (x.id == 0x22B59C) k.language = word(x.in);
+      if (x.id == 0x536E) k.name = word(x.in);
+      if (x.id == 0x88) k.usual = whole(x.in) != 0;
+      if (x.id == 0x63A2 && x.in.size() <= 1 << 20) k.setup = f.read(x.in.from, x.in.size());
+      if (x.id == 0x6D80) elements(f, x.in, [&](Element e) {  // bytes left off each frame can be put back. Anything cleverer cannot.
+        uint64_t scope = 1, kind = 0, how = 0;
+        if (e.id == 0x6240) { elements(f, e.in, [&](Element y) { if (y.id == 0x5032) scope = whole(y.in); if (y.id == 0x5033) kind = whole(y.in); if (y.id == 0x5034) elements(f, y.in, [&](Element z) { if (z.id == 0x4254) how = whole(z.in); return true; }); return true; }); k.packed = k.packed || scope != 1 || kind || how != 3; }
+        return true;
+      });
+      return true;
+    });
+    if (tracks.size() < 200) tracks.push_back(std::move(k));
+    return true;
+  });
+  auto find = [&](auto test) { return std::find_if(tracks.begin(), tracks.end(), test); };
+  auto video = find([](auto& t) { return t.type == 1; });
+  if (video == tracks.end()) return "unreadable";
+  auto& s = video->setup;
+  bool picture = (video->codec == "V_MPEG4/ISO/AVC" && s.size() > 6 && s[0] == 1 && s[1] != 110 && s[1] != 122 && s[1] != 244) || (video->codec == "V_MPEGH/ISO/HEVC" && s.size() > 22 && s[0] == 1 && (s[1] & 31) <= 3);
+  auto good = [](const Track& t) {
+    static const std::set<std::string> kinds{"A_AC3", "A_AC3/BSID9", "A_AC3/BSID10", "A_EAC3", "A_ALAC"};
+    if (t.codec == "A_FLAC") return t.setup.size() >= 42 && t.setup[8] == t.setup[10] && t.setup[9] == t.setup[11];
+    return kinds.count(t.codec) > 0 || t.codec.starts_with("A_AAC");
+  };
+  // The main sound has to work, or something in the same language that is not a commentary.
+  auto main = find([](auto& t) { return t.type == 2 && t.usual; });
+  if (main == tracks.end()) main = find([](auto& t) { return t.type == 2; });
+  auto comment = [](std::string n) { for (auto& c : n) c = char(tolower(static_cast<unsigned char>(c))); return n.find("comment") != n.npos || n.find("descri") != n.npos; };
+  auto heard = main == tracks.end() ? main : good(*main) ? main : find([&](auto& t) { return t.type == 2 && t.language == main->language && good(t) && !comment(t.name); });
+  bool sound = main == tracks.end() || heard != tracks.end();
+  if (picture && sound) return video->packed || (heard != tracks.end() && heard->packed) ? "packing" : "";
+  return picture ? "sound" : sound ? "video" : "video sound";
+}
 std::string kindOf(const fs::path& p) {
   auto e = p.extension().string();
   for (auto& c : e) c = char(tolower(static_cast<unsigned char>(c)));
@@ -357,6 +405,8 @@ std::optional<Embedded> lookInside(const fs::path& p) {
   if (!f.good()) return std::nullopt;
   Embedded out;
   auto kind = kindOf(p);
+  if (kind == "mkv") try { out.needs = "unreadable"; out.needs = mkvNeeds(f); } catch (const Error&) {}
+  if (kind.empty()) out.needs = "all";
   try {
     if (kind == "mkv") { out.cover = !mkvCover(f).empty(); mkvTags(f, out.tags); }
     if (kind == "mp4") {
@@ -370,6 +420,10 @@ std::optional<Embedded> lookInside(const fs::path& p) {
   } catch (const Error&) {}  // damaged or not what its name says: keep what was found
   return out;
 }
+bool playableMkv(int fd) try {
+  File f(::dup(fd));
+  return f.good() && mkvNeeds(f).empty();
+} catch (const Error&) { return false; }
 std::optional<Bytes> embeddedCover(const fs::path& p) try {
   File f(p);
   auto b = !f.good() ? Bytes{} : kindOf(p) == "mkv" ? mkvCover(f) : mp4Cover(f, box(f, {0, f.size()}, {tag("moov")}));
@@ -394,8 +448,7 @@ void Catalog::lookInsideFiles() {
     if (!e) continue;  // tried again after the next scan
     std::lock_guard l(m_);
     Transaction t(db_);
-    { Stmt q(db_, "UPDATE item SET cover = ?, tags = ? WHERE id = ? AND stamp = ?"); q << int64_t(e->cover) << (e->tags.empty() ? "" : e->tags.dump(-1, ' ', false, Json::error_handler_t::replace)) << id << stamp; q.step(); if (!sqlite3_changes(db_)) continue; }  // changed meanwhile
-    if (e->elsewhere) { Stmt q(db_, "UPDATE item SET playable = 0 WHERE id = ?"); q << id; q.step(); }
+    { Stmt q(db_, "UPDATE item SET cover = ?, tags = ?, needs = ?, playable = ? WHERE id = ? AND stamp = ?"); q << int64_t(e->cover) << (e->tags.empty() ? "" : e->tags.dump(-1, ' ', false, Json::error_handler_t::replace)) << e->needs << int64_t(e->needs.empty() && !e->elsewhere) << id << stamp; q.step(); if (!sqlite3_changes(db_)) continue; }  // changed meanwhile
     for (auto& s : e->subtitles) { Stmt q(db_, "INSERT OR IGNORE INTO subtitle VALUES(?,?,?,?)"); q << id << "/" + std::to_string(s.id) + ".vtt" << s.name.language << s.name.kind; q.step(); }
     if (applyTags(id)) { Stmt q(db_, "SELECT library FROM item WHERE id = ?"); q << id; if (q.step()) changed.insert(q.num(0)); }
     t.commit();
