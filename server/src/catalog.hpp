@@ -42,6 +42,7 @@ struct Profile {
   bool restricted = false;         // only `libraries`; new libraries stay hidden
   std::vector<int64_t> libraries;
   bool history = true;             // keep watched marks and resume points
+  bool nextEpisode = true;         // when an episode ends, clients start the next one, unless the device is set not to
   bool unlimited() const { return age < 0 && !restricted; }
   bool sees(int64_t library) const;
   bool allows(const Json& item) const;

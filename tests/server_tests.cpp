@@ -546,6 +546,8 @@ int main() {
     put(root / "more/New.mp4", "x"); h.addLibrary("More", "home", {(root / "more").string()}); h.scan(); CHECK(h.page(0, &kid)["items"].size() == 1);  // new libraries stay hidden
     kid.libraries = {films, shows, home}; h.saveProfile(kid, std::nullopt); kid = *h.profile(kid.id); CHECK(kid.checkPin("1234") && h.page(0, &kid)["items"].size() == 1);  // unrated films and TV are hidden
     h.saveProfile(kid, ""); CHECK(h.profile(kid.id)->pin.empty());
+    CHECK(kid.nextEpisode); kid.nextEpisode = false; h.saveProfile(kid, std::nullopt); CHECK(!h.profile(kid.id)->nextEpisode && h.profile(1)->nextEpisode);
+    { Catalog again(dir / "household.db"); CHECK(again.profiles().size() == 2); }  // it opens what it made
     for (auto bad : {"12", "123456789", "12a4"}) CHECK(throws([&] { h.saveProfile(kid, bad); }));
     { auto p = kid; p.name = "everyone"; CHECK(throws([&] { h.saveProfile(p, std::nullopt); })); p.name = ""; CHECK(throws([&] { h.saveProfile(p, std::nullopt); })); p = kid; p.id = 77; CHECK(throws([&] { h.saveProfile(p, std::nullopt); })); }
     me.history = false; h.saveProfile(me, std::nullopt); CHECK(cont(me).empty()); h.setProgress(me, id["A"], 40, 100); h.setWatched(me, id["B"], true); CHECK(h.page(0, &me).dump().find("watched") == std::string::npos);  // off means nothing is kept
@@ -625,7 +627,7 @@ int main() {
     auto adult = *lib.profile(1); lib.saveProfile(adult, "2468");
     CHECK(error("library.list", {{"offset", 0}}) == "choose_profile" && error("media.read", {{"item", item}, {"offset", 0}, {"length", 4}}) == "choose_profile" && error("artwork.read", {{"item", item}, {"offset", 0}}) == "choose_profile");
     auto l = api("profile.list", Json::object())["result"];
-    CHECK(l["profiles"].size() == 2 && l["current"].is_null() && l["profiles"][0]["pin"] == true && l["profiles"][1]["pin"] == false && l.dump().find(lib.profile(1)->pin) == std::string::npos);
+    CHECK(l["profiles"].size() == 2 && l["current"].is_null() && l["profiles"][0]["pin"] == true && l["profiles"][1]["pin"] == false && l["profiles"][1]["next_episode"] == true && l.dump().find(lib.profile(1)->pin) == std::string::npos);
     CHECK(error("profile.use", {{"profile", 1}}) == "wrong_pin" && error("profile.use", {{"profile", 1}, {"pin", "1111"}}) == "wrong_pin" && error("profile.use", {{"profile", 99}}) == "not_found" && error("library.list", {{"offset", 0}}) == "choose_profile");
     CHECK(error("identify.list", Json::object()) == "choose_profile" && error("profile.use", {{"profile", kidId}}) == "none");
     for (auto m : {"identify.list", "identify.suggest", "identify.set", "identify.keep_all", "identify.forget"}) CHECK(error(m, {{"item", item}, {"kind", "home"}, {"title", "x"}}) == "not_allowed");

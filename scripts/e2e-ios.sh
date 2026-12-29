@@ -2,7 +2,7 @@
 # Pairs the iOS app in the simulator with a real, temporary server and plays a video.
 # Uses Bonjour, so the server is briefly reachable on the home network.
 # Usage: scripts/e2e-ios.sh [simulator name] [results folder]
-# PART=servers tries only pairing, settings and a second server, which takes about a minute.
+# PART=servers tries only pairing, settings and a second server, which takes about a minute. PART=next tries only going on to the next episode.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 SIM="${1:-iPhone 17}"; OUT="${2:-build/e2e-ios}"; W=$(mktemp -d)
@@ -25,6 +25,9 @@ wait $B; wait $S; wait $F
 cp "$W/card.mp4" "$T/Test Card (2024).mp4"
 for n in "Harbour Lights S01E03 The Lighthouse" "VID_2041" "Copper Hill (1987)" "Low Tide (2003)" "Nine Doors (2015)" "The Long and Winding Title of a Very Patient Film (1999)"; do ln "$W/card.mp4" "$W/media/Films/$n.mp4"; done
 for n in "Season 1/S01E01 First Light" "Season 1/S01E02 The Crossing" "Season 2/S02E01 Home Again"; do ln "$W/card.mp4" "$W/tv/Paper Lanterns/$n.mp4"; done
+# A first episode that ends soon, and subtitles for the one after it
+P="$W/tv/Paper Lanterns/Season 1"; rm "$P/S01E01 First Light.mp4"; ffmpeg -v error -i "$W/card.mp4" -t 8 -c copy -movflags +faststart "$P/S01E01 First Light.mp4"
+printf '1\n00:00:00,000 --> 00:00:58,000\nThis line belongs to the second episode.\n' > "$P/S01E02 The Crossing.en.srt"
 # One film with its cover and subtitles stored inside it
 art "$W/cover.jpg" 0x3b1c5a 0xf08a5d; printf '1\n00:00:00,000 --> 00:00:58,000\nThis line is stored inside the film.\n' > "$W/in.srt"
 rm "$W/media/Films/Copper Hill (1987).mp4"; ffmpeg -v error -i "$W/card.mp4" -i "$W/in.srt" -i "$W/cover.jpg" -map 0 -map 1 -map 2 -c copy -c:s mov_text -metadata:s:s:0 language=eng -disposition:v:1 attached_pic -movflags +faststart "$W/media/Films/Copper Hill (1987).mp4"
@@ -49,10 +52,10 @@ mkdir -p "$W/tv2/paper.lanterns"; mv "$W/tv/Paper Lanterns/Season 2" "$W/tv2/pap
 api libraries "{\"name\":\"Series\",\"type\":\"tv\",\"folders\":[\"$W/tv\",\"$W/tv2\"]}"; api libraries "{\"name\":\"Family videos\",\"type\":\"home\",\"folders\":[\"$W/home\"]}"
 api libraries/edit '{"id":1,"online":true}'
 # A child's profile, and a PIN on the open one, so the app has to ask who is watching.
-api profiles '{"name":"Kids","age":8,"restricted":false,"libraries":[],"history":true,"pin":""}'; api profiles '{"id":1,"name":"Everyone","age":-1,"restricted":false,"libraries":[],"history":true,"pin":"2468"}'
+api profiles '{"name":"Kids","age":8,"restricted":false,"libraries":[],"history":true,"next_episode":false,"pin":""}'; api profiles '{"id":1,"name":"Everyone","age":-1,"restricted":false,"libraries":[],"history":true,"pin":"2468"}'
 ( while sleep 0.5; do for z in Z Z2; do ID=$($z devices | awk '$2=="pending"{print $1}' | head -1); if [ -n "$ID" ]; then sleep 3; $z devices >> "$OUT/server.log"; $z approve "$ID" >> "$OUT/server.log"; fi; done; done ) & APPROVER=$!
 TEST_RUNNER_ZEST_PART="${PART:-}" TEST_RUNNER_ZEST_SECOND="127.0.0.1:42431" TEST_RUNNER_ZEST_CODE2="$CODE2" TEST_RUNNER_ZEST_CODE="$CODE" TEST_RUNNER_ZEST_EMAIL=tester@example.com xcodebuild test-without-building "${BUILD[@]}" -test-timeouts-enabled YES -maximum-test-execution-time-allowance 900 -resultBundlePath "$OUT/result.xcresult"
 xcrun xcresulttool export attachments --path "$OUT/result.xcresult" --output-path "$OUT/shots" >/dev/null
 # The poster chosen from the simulator's photos is on the server, and did not go to the service.
-[ "${PART:-}" = servers ] || [ "$(sqlite3 "$W/data/library.db" "SELECT count(*) FROM poster JOIN picture USING(ref) WHERE ref LIKE 'own%'")" = 1 ] || { echo "The person's own poster is not on the server"; exit 1; }
+[ -n "${PART:-}" ] || [ "$(sqlite3 "$W/data/library.db" "SELECT count(*) FROM poster JOIN picture USING(ref) WHERE ref LIKE 'own%'")" = 1 ] || { echo "The person's own poster is not on the server"; exit 1; }
 echo "Passed. Screenshots: $OUT/shots"

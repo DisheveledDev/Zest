@@ -228,7 +228,7 @@ void session(Shared& s, Conn& c, const Address& from, bool outside) {
       auto who = current();
       if (method == "profile.list") {
         Json list = Json::array();
-        for (auto& p : s.lib.profiles()) list.push_back({{"id", p.id}, {"name", p.name}, {"pin", !p.pin.empty()}, {"history", p.history}, {"unlimited", p.unlimited()}});
+        for (auto& p : s.lib.profiles()) list.push_back({{"id", p.id}, {"name", p.name}, {"pin", !p.pin.empty()}, {"history", p.history}, {"unlimited", p.unlimited()}, {"next_episode", p.nextEpisode}});
         c.send(kApi, ch.sealApi({{"id", rid}, {"result", {{"profiles", list}, {"current", who ? Json(who->id) : Json()}}}}));
         continue;
       }

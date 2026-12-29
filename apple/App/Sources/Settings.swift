@@ -3,8 +3,9 @@ import ZestKit
 
 /// What this device remembers about how Zest should behave. The server is never told.
 enum Preferences {
-    static let subtitles = "subtitleLanguage", size = "subtitleSize", mobile = "mobileData"
+    static let subtitles = "subtitleLanguage", size = "subtitleSize", mobile = "mobileData", next = "nextEpisode"
     static var mobileData: Bool { UserDefaults.standard.object(forKey: mobile) as? Bool ?? true }
+    static var nextEpisode: Bool { UserDefaults.standard.object(forKey: next) as? Bool ?? true }
     /// How much bigger or smaller than usual subtitles are.
     static var subtitleScale: Double { SubtitleSize(rawValue: UserDefaults.standard.string(forKey: size) ?? "")?.scale ?? 1 }
 }
@@ -24,6 +25,7 @@ struct SettingsView: View {
     @AppStorage(Preferences.subtitles) private var language = ""
     @AppStorage(Preferences.size) private var size = SubtitleSize.medium
     @AppStorage(Preferences.mobile) private var mobile = true
+    @AppStorage(Preferences.next) private var next = true
     @State private var path: [Data] = []
     var body: some View {
         NavigationStack(path: $path) {
@@ -54,6 +56,16 @@ struct SettingsView: View {
                     .pickerStyle(.navigationLink)
                     Picker("Subtitle size", selection: $size) { ForEach(SubtitleSize.allCases, id: \.self) { Text($0.name).tag($0) } }
                 } header: { Text("Playing") } footer: { Text("Subtitles start in this language when a video has them. Choosing others on a video’s page changes this too.").foregroundStyle(Color.zestDim) }
+                Section {
+                    let off = model.profile?.next_episode == false
+                    Toggle("Play next episode", isOn: off ? .constant(false) : $next).tint(.zestBright).disabled(off).accessibilityIdentifier("next")
+                } footer: {
+                    Group {
+                        if model.profile?.next_episode == false, let p = model.profile { Text("This is off for \(p.name) on the server. It can be turned on in the web admin, under Profiles.") }
+                        else { Text("When an episode ends, the next one starts after 10 seconds unless you cancel it.") }
+                    }
+                    .foregroundStyle(Color.zestDim)
+                }
                 Section {
                     Toggle("Use mobile data", isOn: $mobile).tint(.zestBright).accessibilityIdentifier("mobile")
                 } header: { Text("Connection") } footer: { Text("Switch this off to connect only over Wi-Fi or a cable. Personal hotspots count as mobile data.").foregroundStyle(Color.zestDim) }

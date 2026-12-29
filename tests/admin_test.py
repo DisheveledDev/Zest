@@ -111,9 +111,11 @@ try:
     # profiles
     kid = {"name": "Kid", "age": 12, "restricted": True, "libraries": [lib["id"]], "history": True, "pin": "4321"}
     ok(call("POST", "/api/profiles", kid)[0] == 401, "profiles need a password"); ok(call("POST", "/api/profiles", kid, C)[0] == 200, "add profile")
-    d = call("GET", "/api/profiles", cookie=C)[1]; k = d["profiles"][1]; ok(len(d["profiles"]) == 2 and k == {"id": k["id"], "name": "Kid", "pin": True, "age": 12, "restricted": True, "libraries": [lib["id"]], "history": True}, f"profile {k}")
+    d = call("GET", "/api/profiles", cookie=C)[1]; k = d["profiles"][1]; ok(len(d["profiles"]) == 2 and k == {"id": k["id"], "name": "Kid", "pin": True, "age": 12, "restricted": True, "libraries": [lib["id"]], "history": True, "next_episode": True}, f"profile {k}")
     for bad, why in (({**kid}, "same_name"), ({**kid, "name": "X", "pin": "12"}, "pin"), ({**kid, "name": ""}, "name"), ({**kid, "name": "X", "age": 99}, "age")): ok(call("POST", "/api/profiles", bad, C)[1]["error"] == "profile_" + why, why)
     edit = {**kid, "id": k["id"], "name": "Kids"}; del edit["pin"]; ok(call("POST", "/api/profiles", edit, C)[0] == 200 and call("GET", "/api/profiles", cookie=C)[1]["profiles"][1]["pin"], "PIN kept when not sent")
+    now = lambda: call("GET", "/api/profiles", cookie=C)[1]["profiles"][1]["next_episode"]
+    call("POST", "/api/profiles", {**edit, "next_episode": False}, C); ok(now() is False, "next episode off"); call("POST", "/api/profiles", edit, C); ok(now() is False, "kept when not sent")
     ok(call("POST", "/api/profiles", {"name": "X"}, C)[0] == 400, "incomplete"); ok(call("POST", "/api/profiles/remove", {"id": k["id"]}, C)[0] == 200, "remove"); ok(call("POST", "/api/profiles/remove", {"id": 1}, C)[1]["error"] == "profile_last", "the last one stays")
     # malformed requests
     for body in ("", "[]", "{", "null", '{"id":"x"}', "[" * 60000): ok(call("POST", "/api/libraries/remove", cookie=C, raw=body)[0] == 400, "malformed body")

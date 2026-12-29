@@ -70,7 +70,7 @@ Requests are `{id, method, params}`; replies are `{id, result}` or `{id, error: 
 
 | Method | Parameters | Result |
 |---|---|---|
-| `profile.list` | | `profiles: [{id, name, pin, history, unlimited}]` and `current`, or null. `pin` says whether one is needed |
+| `profile.list` | | `profiles: [{id, name, pin, history, unlimited, next_episode}]` and `current`, or null. `pin` says whether one is needed. `next_episode` says whether the client may go on to the next episode when one ends; servers up to 0.1.2 leave it out, which means yes |
 | `profile.use` | `profile, pin` | Empty. Lasts until the connection closes |
 | `library.list` | `offset` | `libraries`, `items`, and `next`: the offset of the next page, or null. The first page has `continue`: item IDs to carry on with. Items that were started have `position`, `duration` and `watched`. `last` is the last episode in a file with several, or 0. `kind` is `films`, `tv` or `home`. `unidentified` counts what `identify.list` holds |
 | `identify.list` | | `videos`: up to 200 that Zest is unsure about, `[{item, file, folder, library, kind, title, show, year, season, episode, reason, together, nearby}]`, and `total` |

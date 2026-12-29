@@ -1,17 +1,33 @@
 import AVKit
+import Combine
 import SwiftUI
 import ZestKit
 
 /// What to play. Shown with `fullScreenCover(item:)`, which hands over the values as they are when the button is pressed.
 struct Playing: Identifiable {
     let id = UUID()
+    let item: MediaItem
     let from: Double  // seconds
-    let subtitle: (index: Int, format: String)?
+    var subtitle: (index: Int, format: String)?
+    var follows = false  // started by the episode before it, so its subtitles have yet to be found
 }
 
+/// Plays a video, and then the episodes after it if that is wanted.
 struct PlayerScreen: View {
-    let client: ZestClient, item: MediaItem
-    let from: Double, subtitle: (index: Int, format: String)?
+    let client: ZestClient
+    @State var now: Playing
+    var body: some View {
+        VideoScreen(client: client, playing: now) { now = Playing(item: $0, from: $0.resume ?? 0, follows: true) }.id(now.id)  // nothing left over from the last one
+    }
+}
+
+private struct VideoScreen: View {
+    let client: ZestClient, playing: Playing
+    let goOn: (MediaItem) -> Void
+    private var item: MediaItem { playing.item }
+    private var from: Double { playing.from }
+    @AppStorage(Preferences.subtitles) private var language = ""
+    @State private var next: MediaItem?  // this one has ended
     @State private var landed = false  // playing began where it should
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -30,6 +46,13 @@ struct PlayerScreen: View {
                 Button("Close", systemImage: "xmark") { dismiss() }.labelStyle(.iconOnly).font(.title3.weight(.semibold)).frame(width: 48, height: 48).contentShape(.circle).background(.white.opacity(0.14), in: .circle)
                     .padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
+            if let next { NextEpisode(item: next) { goOn(next) } cancel: { dismiss() } }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification).receive(on: DispatchQueue.main)) { n in
+            guard next == nil, let p = player, let i = p.currentItem, n.object as? AVPlayerItem === i else { return }
+            let place = place(p)
+            Task { await save(place) }  // in case the app is closed
+            next = model.next(after: item)
         }
         .alert("Subtitles couldn’t be loaded", isPresented: $noSubtitles) { Button("Play without them") { player?.play() }; Button("Close", role: .cancel) { dismiss() } }
         .task {
@@ -37,6 +60,13 @@ struct PlayerScreen: View {
                 try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
                 let s = try PlaybackServer(client: client, item: item)
                 server = s
+                var subtitle = playing.subtitle
+                if playing.follows, !language.isEmpty {
+                    do {
+                        let all = try await client.details(item.id).subtitles
+                        subtitle = all.firstIndex { $0.language == language }.map { ($0, all[$0].format) }
+                    } catch is CancellationError { return } catch { noSubtitles = true }
+                }
                 if let subtitle {
                     do {
                         let t = try await client.subtitles(item.id, index: subtitle.index, format: subtitle.format)
@@ -86,6 +116,47 @@ struct PlayerScreen: View {
     private func save(_ place: (Double, Double)?) async {
         guard let place, model.profile?.history == true else { return }
         try? await client.progress(item.id, position: place.0, duration: place.1)
+    }
+}
+
+/// Shown when an episode ends, until the next one starts.
+private struct NextEpisode: View {
+    let item: MediaItem
+    let play: () -> Void, cancel: () -> Void
+    @Environment(\.scenePhase) private var phase
+    @State private var left = 10
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.85).ignoresSafeArea()
+            ViewThatFits(in: .vertical) { card; ScrollView { card } }
+        }
+        .foregroundStyle(Color.zestInk).accessibilityAddTraits(.isModal)
+        .task(id: phase) {
+            guard phase == .active else { return }  // waits while the device is locked or another app is open
+            while left > 0 {
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                left -= 1
+            }
+            play()
+        }
+    }
+    private var card: some View {
+        VStack(alignment: .leading, spacing: 24) {
+            HStack(alignment: .top, spacing: 18) {
+                Poster(item: item, name: item.title, show: !item.artwork).frame(width: 96)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Next episode").foregroundStyle(Color.zestDim)
+                    Text(verbatim: item.title).font(.zest(28).weight(.medium)).accessibilityAddTraits(.isHeader)
+                    Text("Season \(item.season), episode \(item.episodes)").foregroundStyle(Color.zestDim)
+                    Text("Starts in ^[\(left) second](inflect: true)").monospacedDigit().foregroundStyle(Color.zestDim).padding(.top, 6)
+                }
+            }
+            VStack(spacing: 6) {
+                Button(action: play) { Label("Play now", systemImage: "play.fill") }.buttonStyle(ZestButton()).accessibilityIdentifier("next-play")
+                Button(action: cancel) { Text("Cancel").foregroundStyle(Color.zestBright).frame(maxWidth: .infinity, minHeight: 44).contentShape(.rect) }.accessibilityIdentifier("next-cancel")
+            }
+        }
+        .padding(24).frame(maxWidth: 460)
     }
 }
 

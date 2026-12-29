@@ -14,6 +14,14 @@ public struct MediaItem: Codable, Sendable, Identifiable, Hashable {
     public let position, duration: Double?
     public let watched: Bool?
 }
+extension [MediaItem] {
+    /// The episode after this one, into the next season if need be. Another copy of this one is passed over, and so are specials unless this is one.
+    public func next(after i: MediaItem) -> MediaItem? {
+        guard i.episode > 0 else { return nil }
+        let end = (i.season, Swift.max(i.episode, i.last ?? 0))
+        return filter { $0.episode > 0 && ($0.season, $0.episode) > end && ($0.season == i.season || i.season > 0) }.min { ($0.season, $0.episode) < ($1.season, $1.episode) }
+    }
+}
 /// Someone in the household. Limits are set and enforced on the server.
 public struct Profile: Codable, Sendable, Identifiable, Hashable {
     public let id: Int
@@ -24,6 +32,8 @@ public struct Profile: Codable, Sendable, Identifiable, Hashable {
     public let history: Bool
     /// Has no age limit and sees every library, so it may change what videos are.
     public let unlimited: Bool
+    /// When an episode ends, the next one may start by itself. Missing from servers up to 0.1.2.
+    public let next_episode: Bool?
 }
 public struct Listing: Sendable {
     public let libraries: [Library], items: [MediaItem]

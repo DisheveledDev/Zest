@@ -268,17 +268,17 @@ async function profiles() {
     const age = el('select', { id: 'age' }, (ages.includes(now) ? ages : [...ages, now].sort((a, b) => a - b)).map(a => el('option', { value: a, selected: a === now }, ageText(a))));
     const check = (text, on, change, help) => { const i = el('input', { type: 'checkbox', checked: on, onchange: change ?? (() => {}) }); return [i, el('label', { className: 'check' }, i, el('span', {}, text), help && el('small', {}, help))]; };
     const some = r.libraries.map(l => [l.id, ...check(l.name, !p?.restricted || p.libraries.includes(l.id))]), pick = el('div', { className: 'picks', hidden: !p?.restricted }, some.map(x => x[2]));
-    const [all, all_] = check(t('allLibraries'), !p?.restricted, () => { pick.hidden = all.checked; }), [history, history_] = check(t('history'), p?.history ?? true, null, t('historyHelp'));
+    const [all, all_] = check(t('allLibraries'), !p?.restricted, () => { pick.hidden = all.checked; }), [history, history_] = check(t('history'), p?.history ?? true, null, t('historyHelp')), [next, next_] = check(t('nextEpisode'), p?.next_episode ?? true, null, t('nextEpisodeHelp'));
     const close = () => { box.replaceChildren(); opener.hidden = false; };
     opener.hidden = true;
     const f = form(async () => {
-      const body = { name: name.value.trim(), age: Number(age.value), restricted: !all.checked, libraries: some.filter(x => x[1].checked).map(x => x[0]), history: history.checked };
+      const body = { name: name.value.trim(), age: Number(age.value), restricted: !all.checked, libraries: some.filter(x => x[1].checked).map(x => x[0]), history: history.checked, next_episode: next.checked };
       if (p) body.id = p.id;
       if (noPin.checked) body.pin = ''; else if (pin.value || !p) body.pin = pin.value;
       await api('profiles', body); close(); await draw();
     }, t('save'), el('h2', {}, p ? t('editProfile', { name: p.name }) : t('addProfile')), field(t('name'), name),
       field(t('pin'), pin, t(p?.pin ? 'pinKeep' : 'pinHelp')), p?.pin && el('label', { className: 'check' }, noPin, el('span', {}, t('pinRemove'))), field(t('age'), age, t('ageHelp')),
-      el('fieldset', {}, el('legend', {}, t('showLibraries')), all_, pick), history_);
+      el('fieldset', {}, el('legend', {}, t('showLibraries')), all_, pick), history_, next_);
     f.append(el('button', { type: 'button', className: 'quiet wide', onclick: close }, t('cancel')));
     box.replaceChildren(f); name.focus();
   }
@@ -288,7 +288,7 @@ async function profiles() {
     r = got;
     list.replaceChildren(...r.profiles.map(p => {
       const names = r.libraries.filter(l => p.libraries.includes(l.id)).map(l => l.name);
-      return el('section', { className: 'device row' }, el('div', { className: 'grow' }, el('h2', {}, p.name), el('p', { className: 'dim' }, [t(p.pin ? 'hasPin' : 'noPin'), ageText(p.age), p.restricted ? (names.length ? t('onlyLibraries', { list: names.join(', ') }) : t('noneAllowed')) : t('seesAll'), !p.history && t('noHistory')].filter(Boolean).join('. ') + '.')),
+      return el('section', { className: 'device row' }, el('div', { className: 'grow' }, el('h2', {}, p.name), el('p', { className: 'dim' }, [t(p.pin ? 'hasPin' : 'noPin'), ageText(p.age), p.restricted ? (names.length ? t('onlyLibraries', { list: names.join(', ') }) : t('noneAllowed')) : t('seesAll'), !p.history && t('noHistory'), !p.next_episode && t('noNextEpisode')].filter(Boolean).join('. ') + '.')),
         el('button', { ariaLabel: `${t('edit')}: ${p.name}`, onclick: () => edit(p) }, t('edit')),
         r.profiles.length > 1 && el('button', { className: 'quiet', ariaLabel: `${t('remove')}: ${p.name}`, onclick: async () => { if (!confirm(t('confirmRemoveProfile', { name: p.name }))) return; try { await api('profiles/remove', { id: p.id }); box.replaceChildren(); opener.hidden = false; await draw(); } catch (e) { tell(n, e); } } }, t('remove')));
     }));

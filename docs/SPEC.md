@@ -424,6 +424,7 @@ Pages: setup, libraries, metadata matching, profiles, devices and approvals, set
 - Age limits hide films and TV with a higher rating, or with none Zest recognises. Home videos have no ratings, so they are limited by library.
 - Changes to a profile's limits apply at once, even during a video.
 - Watched marks and resume points can be turned off for a profile, which also erases them. A video counts as watched at 92%.
+- Going on to the next episode is a setting of the profile and of each device **[decided]**. Both start on, and it only happens while both are on.
 - Continue watching lists up to 20 videos, latest first. A series appears once, with the episode in progress or the next one.
 
 ## 13. Client
@@ -434,7 +435,8 @@ Pages: setup, libraries, metadata matching, profiles, devices and approvals, set
 - Standard features: continue watching, next episode, search, subtitle and audio selection.
 - Playback uses Apple's native player.
 - A device can be paired with several servers, and is connected to one at a time **[decided]**. Settings adds, renames, switches and forgets them. Each has its own Keychain entry, kept on this device only, and the app opens the one used last.
-- Settings on the device: servers, subtitle language and size, and whether to use mobile data **[decided]**. Servers are not told about them. With mobile data off, personal hotspots and VPNs over mobile data are not used either.
+- When an episode ends, the next one starts after a 10-second countdown that can be cancelled. It goes on into the next season, skips other copies of the same episode, and leaves out specials unless a special was playing. Subtitles stay in the chosen language.
+- Settings on the device: servers, subtitle language and size, whether to play the next episode, and whether to use mobile data **[decided]**. Servers are not told about them. With mobile data off, personal hotspots and VPNs over mobile data are not used either.
 - Anything that loads or is being saved shows a spinner, and says what it is doing where it covers the screen.
 - Playing starts at the saved place before the picture is shown. If the app cannot get there, it keeps the saved place until a minute has been watched.
 - English at launch, with all text translatable from the start **[decided]**.

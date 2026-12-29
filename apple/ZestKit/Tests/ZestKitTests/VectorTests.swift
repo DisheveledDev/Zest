@@ -254,3 +254,15 @@ private final class Tap: Sendable {
     for (name, bytes) in secrets { #expect(seen.range(of: bytes) == nil, "\(name) is visible on the network") }
 }
 #endif
+
+@Test func nextEpisodes() throws {
+    func e(_ season: Int, _ episode: Int, last: Int = 0, _ id: String = "") throws -> MediaItem {
+        try JSONDecoder().decode(MediaItem.self, from: Data(#"{"id":"\#(id)S\#(season)E\#(episode)","title":"","show":"Show","folder":"","type":"","library":1,"year":0,"season":\#(season),"episode":\#(episode),"last":\#(last),"size":1,"artwork":false}"#.utf8))
+    }
+    let all = try [e(0, 1), e(0, 2), e(1, 0), e(1, 1), e(1, 1, "copy "), e(1, 2, last: 3), e(1, 3), e(1, 4), e(2, 1)]
+    func after(_ i: Int) -> String? { all.next(after: all[i])?.id }
+    #expect(after(3) == "S1E2" && after(4) == "S1E2")  // not the other copy
+    #expect(after(5) == "S1E4")  // the file held episode 3 as well
+    #expect(after(7) == "S2E1" && after(8) == nil)
+    #expect(after(0) == "S0E2" && after(1) == nil && after(2) == nil)  // specials keep to themselves
+}

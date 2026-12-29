@@ -229,10 +229,10 @@ struct DetailsView: View {
             NavigationStack { IdentifyView(video: Unidentified(model.latest(item)), item: model.latest(item)) }.environment(model).tint(.zestBright).foregroundStyle(Color.zestInk).interactiveDismissDisabled()
         }
         .fullScreenCover(item: $playing) { p in
-            if let c = model.client { PlayerScreen(client: c, item: item, from: p.from, subtitle: p.subtitle).environment(model) }
+            if let c = model.client { PlayerScreen(client: c, now: p).environment(model) }
         }
     }
-    private func play(_ from: Double) { playing = Playing(from: from, subtitle: chosen.flatMap { i in details.flatMap { $0.subtitles.indices.contains(i) ? (i, $0.subtitles[i].format) : nil } }) }
+    private func play(_ from: Double) { playing = Playing(item: item, from: from, subtitle: chosen.flatMap { i in details.flatMap { $0.subtitles.indices.contains(i) ? (i, $0.subtitles[i].format) : nil } }) }
     private func mark(_ watched: Bool) { marking = true; Task { await model.setWatched(item, watched); marking = false } }
     /// "English", or "English 2" when there are several.
     private func name(_ subs: [MediaDetails.Subtitle], _ i: Int) -> String {

@@ -132,7 +132,7 @@ Catalog::Catalog(const fs::path& file) {
   sqlite3_busy_timeout(db_, 5000);
   exec(db_, "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;");
   int64_t v; { Stmt q(db_, "PRAGMA user_version"); q.step(); v = q.num(0); }
-  if (v > 8) throw Error("this library was made by a newer version of Zest");
+  if (v > 9) throw Error("this library was made by a newer version of Zest");
   if (v == 0) {
     Transaction t(db_);
     exec(db_, R"(
@@ -248,6 +248,7 @@ Catalog::Catalog(const fs::path& file) {
       PRAGMA user_version = 8;)");
     t.commit();
   }
+  if (v < 9) exec(db_, "BEGIN; ALTER TABLE profile ADD COLUMN next_episode INTEGER NOT NULL DEFAULT 1; PRAGMA user_version = 9; COMMIT");
 }
 Catalog::~Catalog() { sqlite3_close(db_); }
 

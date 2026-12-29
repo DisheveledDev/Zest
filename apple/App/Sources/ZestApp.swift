@@ -120,6 +120,8 @@ import ZestKit
                 try await client.use(all[0])
                 guard client === self.client else { return }
                 profile = all[0]
+            } else if let p = try await client.profiles().first(where: { $0.id == profile?.id }), client === self.client, p.id == profile?.id, p != profile {
+                profile = p  // changed on the server since it was chosen
             }
             let l = try await client.list()
             guard client === self.client else { return }
@@ -159,6 +161,11 @@ import ZestKit
     private func clearLibrary() { unidentified = 0; shelves = []; index = SearchIndex([]); going = []; items = [:]; posters.clear() }
     /// The latest copy of an item, with where this profile stopped.
     func latest(_ i: MediaItem) -> MediaItem { items[i.id] ?? i }
+    /// The episode to go on to, if both this device and the profile are set to.
+    func next(after i: MediaItem) -> MediaItem? {
+        guard Preferences.nextEpisode, profile?.next_episode != false else { return nil }
+        return shelves.lazy.flatMap(\.titles).first { $0.series && $0.episodes.contains { $0.id == i.id } }?.episodes.next(after: latest(i))
+    }
     func setWatched(_ i: MediaItem, _ watched: Bool) async {
         do { try await client?.setWatched(i.id, watched); await refresh() } catch { problem = Self.describe(error) }
     }

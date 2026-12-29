@@ -43,9 +43,9 @@ bool Profile::checkPin(const std::string& given) const {
 std::vector<Profile> Catalog::profiles() {
   std::lock_guard l(m_);
   std::vector<Profile> out;
-  Stmt q(db_, "SELECT id, name, pin, age, restricted, history FROM profile ORDER BY id");
+  Stmt q(db_, "SELECT id, name, pin, age, restricted, history, next_episode FROM profile ORDER BY id");
   while (q.step()) {
-    Profile p{q.num(0), q.text(1), q.text(2), int(q.num(3)), q.num(4) != 0, {}, q.num(5) != 0};
+    Profile p{q.num(0), q.text(1), q.text(2), int(q.num(3)), q.num(4) != 0, {}, q.num(5) != 0, q.num(6) != 0};
     Stmt x(db_, "SELECT library FROM profile_library WHERE profile = ? ORDER BY library");
     x << p.id;
     while (x.step()) p.libraries.push_back(x.num(0));
@@ -69,7 +69,7 @@ int64_t Catalog::saveProfile(Profile p, const std::optional<std::string>& newPin
   for (auto& o : profiles()) if (o.id != p.id && lower(o.name) == lower(p.name)) throw Error("same_name");
   Transaction t(db_);
   if (!p.id) { Stmt q(db_, "INSERT INTO profile(name) VALUES(?)"); q << p.name; q.step(); p.id = sqlite3_last_insert_rowid(db_); }
-  { Stmt q(db_, "UPDATE profile SET name = ?, pin = ?, age = ?, restricted = ?, history = ? WHERE id = ?"); q << p.name << p.pin << p.age << int64_t(p.restricted) << int64_t(p.history) << p.id; q.step(); }
+  { Stmt q(db_, "UPDATE profile SET name = ?, pin = ?, age = ?, restricted = ?, history = ?, next_episode = ? WHERE id = ?"); q << p.name << p.pin << p.age << int64_t(p.restricted) << int64_t(p.history) << int64_t(p.nextEpisode) << p.id; q.step(); }
   { Stmt q(db_, "DELETE FROM profile_library WHERE profile = ?"); q << p.id; q.step(); }
   if (p.restricted) for (auto lib : std::set<int64_t>(p.libraries.begin(), p.libraries.end())) { Stmt q(db_, "INSERT INTO profile_library SELECT ?, id FROM library WHERE id = ?"); q << p.id << lib; q.step(); }
   if (!p.history) { Stmt q(db_, "DELETE FROM progress WHERE profile = ?"); q << p.id; q.step(); }  // switching it off forgets what was kept

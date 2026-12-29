@@ -178,7 +178,7 @@ class Admin {
     }
     if (p == "GET /api/profiles") {
       Json out = Json::array(), libs = Json::array();
-      for (auto& x : catalog_.profiles()) out.push_back({{"id", x.id}, {"name", x.name}, {"pin", !x.pin.empty()}, {"age", x.age}, {"restricted", x.restricted}, {"libraries", x.libraries}, {"history", x.history}});
+      for (auto& x : catalog_.profiles()) out.push_back({{"id", x.id}, {"name", x.name}, {"pin", !x.pin.empty()}, {"age", x.age}, {"restricted", x.restricted}, {"libraries", x.libraries}, {"history", x.history}, {"next_episode", x.nextEpisode}});
       for (auto& x : catalog_.libraries()) libs.push_back({{"id", x["id"]}, {"name", x["name"]}});
       return json({{"profiles", out}, {"libraries", libs}});
     }
@@ -186,6 +186,8 @@ class Admin {
       Profile x;
       x.id = in.value("id", int64_t(0)); x.name = in.at("name"); x.age = in.at("age"); x.restricted = in.at("restricted"); x.history = in.at("history");
       x.libraries = in.at("libraries").get<std::vector<int64_t>>();
+      auto old = catalog_.profile(x.id);
+      x.nextEpisode = in.value("next_episode", !old || old->nextEpisode);  // a page opened before an update does not send it
       try { catalog_.saveProfile(x, in.contains("pin") ? std::optional(in.at("pin").get<std::string>()) : std::nullopt); }
       catch (const Error& e) { throw Refuse{400, std::string("profile_") + e.what()}; }
       activity().record(x.id ? "profile_changed" : "profile_added", {{"profile", x.name}});

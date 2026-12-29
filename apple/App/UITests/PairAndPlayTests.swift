@@ -25,7 +25,8 @@ import XCTest
         choose(app, "Everyone", pin: "1111")
         XCTAssert(app.staticTexts["That PIN isn’t right."].waitForExistence(timeout: 10))
         choose(app, "Everyone", pin: "2468")
-        if env["ZEST_PART"] != "servers" { library(app) }
+        if env["ZEST_PART"] == "next" { return nextEpisode(app) }
+        if env["ZEST_PART"] != "servers" { library(app); nextEpisode(app) }
         servers(app, env, email)
     }
     private func library(_ app: XCUIApplication) {
@@ -209,6 +210,60 @@ import XCTest
         XCTAssertFalse(app.buttons.matching(NSPredicate(format: "identifier == 'item' AND label CONTAINS 'VID_2041'")).firstMatch.exists)  // calling it personal does not get it past the age limit
         XCTAssert(app.buttons.matching(NSPredicate(format: "identifier == 'item' AND label CONTAINS 'Test Card'")).firstMatch.exists)   // rated PG
         XCTAssertFalse(app.buttons.matching(NSPredicate(format: "identifier == 'item' AND label CONTAINS 'Copper Hill'")).firstMatch.exists)  // not rated
+    }
+    /// An episode that ends goes on to the next one, unless this device or the profile is set not to.
+    private func nextEpisode(_ app: XCUIApplication) {
+        if app.buttons["Options"].firstMatch.waitForExistence(timeout: 20), !app.buttons["identify"].exists, app.buttons.matching(NSPredicate(format: "label CONTAINS 'Paper Lanterns'")).count == 0 {  // still the child
+            settings(app)
+            XCTAssertFalse(app.switches["next"].firstMatch.isEnabled)  // the profile decides
+            sleep(1)
+            shot("30-profile-off")
+            app.buttons["Done"].tap()
+            app.buttons["Options"].firstMatch.tap()
+            app.buttons["Switch profile"].firstMatch.tap()
+            choose(app, "Everyone", pin: "2468")
+        }
+        settings(app)
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Subtitles'")).firstMatch.tap()
+        app.buttons["English"].firstMatch.tap()
+        sleep(1)
+        if app.navigationBars["Subtitles"].exists { app.navigationBars["Subtitles"].buttons.element(boundBy: 0).tap() }  // choosing the same one again leaves the list open
+        XCTAssert(app.switches["next"].firstMatch.waitForExistence(timeout: 5))
+        sleep(1)
+        shot("31-next-setting")
+        app.buttons["Done"].tap()
+        app.buttons.matching(NSPredicate(format: "identifier == 'item' AND label CONTAINS 'Paper Lanterns'")).firstMatch.tap()
+        app.buttons["season"].firstMatch.tap()
+        app.buttons["episode"].firstMatch.tap()
+        let now = app.buttons["next-play"].firstMatch, cancel = app.buttons["next-cancel"].firstMatch
+        XCTAssert(app.buttons["play"].waitForExistence(timeout: 10))
+        app.buttons["play"].tap()
+        XCTAssert(cancel.waitForExistence(timeout: 30))
+        shot("32-next")
+        cancel.tap()
+        XCTAssert(app.staticTexts["Watched"].waitForExistence(timeout: 10))
+        app.buttons["play"].tap()
+        XCTAssert(now.waitForExistence(timeout: 30))
+        XCTAssert(app.staticTexts["subtitle"].waitForExistence(timeout: 30))  // by itself, with the subtitles of the last one
+        XCTAssertEqual(app.staticTexts["subtitle"].label, "This line belongs to the second episode.")
+        XCTAssertFalse(now.exists)
+        shot("33-second")
+        close(app)
+        XCTAssert(app.buttons["play"].waitForExistence(timeout: 10))
+        for _ in 0..<3 { app.navigationBars.buttons.element(boundBy: 0).tap(); sleep(1) }
+        settings(app)
+        app.switches["next"].switches.firstMatch.tap()
+        XCTAssertEqual(app.switches["next"].firstMatch.value as? String, "0")
+        app.buttons["Done"].tap()
+        app.buttons.matching(NSPredicate(format: "identifier == 'item' AND label CONTAINS 'Paper Lanterns'")).firstMatch.tap()
+        app.buttons["season"].firstMatch.tap()
+        app.buttons["episode"].firstMatch.tap()
+        XCTAssert(app.buttons["play"].waitForExistence(timeout: 10))
+        app.buttons["play"].tap()
+        XCTAssertFalse(now.waitForExistence(timeout: 16))
+        close(app)
+        XCTAssert(app.buttons["play"].waitForExistence(timeout: 10))
+        for _ in 0..<3 { app.navigationBars.buttons.element(boundBy: 0).tap(); sleep(1) }
     }
     /// Settings, and a second server
     private func servers(_ app: XCUIApplication, _ env: [String: String], _ email: String) {
