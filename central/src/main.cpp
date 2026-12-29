@@ -8,6 +8,7 @@
 #include <openssl/ssl.h>
 #include <unistd.h>
 #include <algorithm>
+#include <atomic>
 #include <array>
 #include <chrono>
 #include <csignal>
@@ -77,7 +78,7 @@ class Waiting {
   std::map<std::string, size_t> by_;
 };
 
-struct Settings { std::string key, upstream = "https://www.omdbapi.com/", ca; int daily = 1000; size_t perMinute = 120, newPerDay = 300, webPerDay = 6000, readsPerDay = 200, votesPerFile = 1; Sources::Options web; Reader::Options ai; };
+struct Settings { std::string key, upstream = "https://www.omdbapi.com/", ca; int daily = 1000; size_t perMinute = 120, newPerDay = 300, webPerDay = 6000, readsPerDay = 200, votesPerFile = 1; int idle = 20; Sources::Options web; Reader::Options ai; };
 
 class Central {
  public:
@@ -87,6 +88,7 @@ class Central {
     if (!minute_.allow(who, o_.perMinute, std::chrono::seconds(60))) throw Refuse{429, "too_many"};
     if (r.method == "GET" && r.path == "/v1/key" && r.query.empty()) return jsonResponse(keys().first->publicPart());
     if (r.method != "POST" || r.path != "/v1/message" || !r.query.empty()) throw Refuse{404, "not_found"};
+    asked_ = Clock::now().time_since_epoch().count();
     auto e = parseJson(r.body);
     if (!e.is_object() || !e.value("key", Json()).is_string()) throw Refuse{400, "bad_request"};
     auto [now, before] = keys();
@@ -262,7 +264,7 @@ class Central {
     auto imdb = text(d, "imdb"), kind = text(d, "kind"), title = text(d, "title");
     if (kind.empty()) kind = asked == "film" ? "movie" : asked;
     if (validId(imdb) && !title.empty() && (kind == "movie" || kind == "series"))
-      try { store_.keep({{imdb, kind == "series" ? "tv" : "films", title, d.dump(-1, ' ', false, Json::error_handler_t::replace), 0, 0, d.value("year", int64_t(0))}}, r.contains("partial")); } catch (const std::exception&) { unkept(); }
+      try { store_.keep({{imdb, kind == "series" ? "tv" : "films", title, d.dump(-1, ' ', false, Json::error_handler_t::replace), 0, 0, d.value("year", int64_t(0)), marked(d, "added"), marked(d, "waiting")}}, r.contains("partial")); } catch (const std::exception&) { unkept(); }
     return r;
   }
   Json keptEpisodes(Json r, const std::string& imdb, int64_t season) {
@@ -272,7 +274,8 @@ class Central {
       auto s = season ? season : e.value("season", int64_t(0)), n = e.value("episode", int64_t(0));
       if (s < 0 || s > 9999 || n < 1 || n > 9999 || text(e, "title").empty() || all.size() >= 2000) continue;
       e["sources"] = r["data"]["sources"];
-      all.push_back({imdb, "tv", text(e, "title"), e.dump(-1, ' ', false, Json::error_handler_t::replace), s, n, 0});
+      if (r["data"].contains("steps")) e["steps"] = r["data"]["steps"];
+      all.push_back({imdb, "tv", text(e, "title"), e.dump(-1, ' ', false, Json::error_handler_t::replace), s, n, 0, marked(e, "added"), marked(e, "waiting")});
     }
     try { store_.keep(all, r.contains("partial")); } catch (const std::exception&) { unkept(); }
     return r;
@@ -301,7 +304,7 @@ class Central {
       auto known = q.imdb.empty() ? store_.get("series|" + lower(q.title) + "|" + std::to_string(q.year)) : std::nullopt;
       auto id = q.imdb.empty() && known && !known->data.empty() ? text(Json::parse(known->data), "imdb") : q.imdb;
       auto show = series(id, q.title, q.year, peer), p = episodes(show, peer);
-      if (!p.data.is_null()) p.data["sources"] = {"TVmaze"};
+      if (!p.data.is_null()) { p.data["sources"] = {"TVmaze"}; p.data["steps"] = {{"TVmaze", "added"}}; }
       return keptEpisodes(reply({}, p, p.data), id.empty() && !show.data.is_null() ? text(show.data, "imdb") : id, 0);
     }
     auto a = omdb(q, peer);
@@ -345,36 +348,59 @@ class Central {
         else { for (auto& [k, v] : x.items()) if (!same->contains(k) || blank((*same)[k])) (*same)[k] = v; if (text(*same, "title").starts_with("Episode ")) (*same)["title"] = x["title"]; }
         if (used.empty() || used.back() != "TVmaze") used.push_back("TVmaze");
       }
-      if (!a.data.is_null()) a.data["sources"] = used;
+      if (!a.data.is_null()) {
+        a.data["sources"] = used; a.data["steps"] = {{"TVmaze", mark(has(used, "TVmaze"), b.trouble.has_value())}};
+        if (!o_.key.empty()) a.data["steps"]["OMDb"] = mark(has(used, "OMDb"), a.trouble.has_value());
+      }
       return keptEpisodes(reply(a, b, a.data), id.empty() && !show.data.is_null() ? text(show.data, "imdb") : id, q.season);
     }
-    // OMDb gives its nearest title, which can be a podcast about the film. A free source with the very title knows the right number.
-    bool named = q.imdb.empty() && !a.data.is_null() && (q.type == "film" || q.type == "series"), settled = false;
+    // OMDb gives its nearest title, which can be a podcast about the film, or nothing if it has another year for it.
+    // A free source with the very title knows the right number.
+    const bool byTitle = q.imdb.empty() && (q.type == "film" || q.type == "series"), nothing = a.data.is_null();
+    const bool same = !nothing && sameTitle(q.title, text(a.data, "title")) == 3;
     auto bare = [](const Json& d) { return blank(d.value("genres", Json())) && blank(d.value("cast", Json())) && blank(d.value("rating", Json())); };
-    if (bool same = named && sameTitle(q.title, text(a.data, "title")) == 3; named && (!same || bare(a.data))) {
+    bool settled = false;
+    if (byTitle && (nothing ? !a.trouble : !same || bare(a.data))) {
       auto other = q.type == "series" ? series("", q.title, q.year, peer) : film("", q.title, q.year, peer);
       auto right = other.data.is_null() || sameTitle(q.title, text(other.data, "title")) != 3 ? "" : text(other.data, "imdb");
-      if (validId(right) && right != text(a.data, "imdb")) {
+      if (validId(right) && (nothing || right != text(a.data, "imdb"))) {
         a = omdb(parse({{"type", "id"}, {"imdb", right}}), peer);
         b = other; settled = true;
-      } else if (!same && bare(a.data) && right.empty()) { a = {}; b = other; settled = true; }
-      else if (other.trouble) { b = other; settled = true; }  // it stays, and is looked at again tomorrow
+      } else if (nothing || (!same && bare(a.data) && right.empty())) { a = {}; b = other; settled = true; }
+      else if (other.trouble) { b = other; settled = true; }  // it stays, and is looked at again later
     }
     auto id = a.data.is_null() ? q.imdb : text(a.data, "imdb"), kind = a.data.is_null() ? "" : text(a.data, "kind");
     if (settled) {}
     else if (q.type == "series" || kind == "series") b = series(id, q.title, q.year, peer);
     else if (q.type == "film" || kind == "movie") b = film(id, q.title, q.year, peer);
     else if (q.type == "id" && kind.empty()) { b = series(id, "", 0, peer); if (b.data.is_null() && !b.trouble) b = film(id, "", 0, peer); }
-    Json used = Json::array();
     if (a.data.is_null() && b.data.is_null() && q.ai && (q.type == "film" || q.type == "series") && (!a.trouble || a.trouble->code == "no_key") && !b.trouble) {
       auto g = guess(q.type == "series", q, peer);
       if (g.trouble) return {{"found", false}, {"partial", true}};  // the databases have answered; only the last resort has not
+      if (g.sure) g.data["steps"]["AI"] = "added";
       return g.sure ? Json{{"found", true}, {"data", g.data}} : Json{{"found", false}};
     }
+    Json used = Json::array();
     if (!a.data.is_null()) used.push_back("OMDb");
+    auto omdbStep = o_.key.empty() ? "" : mark(!a.data.is_null(), a.trouble.has_value());
+    auto r = joined(std::move(a), std::move(b), used, q.type == "series" || kind == "series", omdbStep, peer);
+    return r.value("found", false) ? kept(std::move(r), q.type) : r;
+  }
+  // How far each source has got with a title. It goes with the answer, so that people can see what is still to come.
+  static std::string mark(bool gave, bool busy) { return gave ? "added" : busy ? "waiting" : "none"; }
+  static bool has(const Json& list, const std::string& x) { return std::find(list.begin(), list.end(), x) != list.end(); }
+  static std::string marked(const Json& d, const std::string& how) {
+    std::string out;
+    if (auto s = d.find("steps"); s != d.end() && s->is_object()) for (auto& [k, v] : s->items()) if (v == how) out += (out.empty() ? "" : "|") + k;
+    return out;
+  }
+  // Fills what OMDb lacks from a free source, and then from AI.
+  Json joined(Part a, Part b, Json used, bool tv, const std::string& omdbStep, const std::string& peer) {
     std::string article;
     bool intro = false;  // the summary is only the start of an article
+    auto use = [&](const std::string& s) { if (!has(used, s)) used.push_back(s); };
     if (!b.data.is_null()) {
+      tv = tv || text(b.data, "kind") == "series";
       auto image = text(b.data, "image");
       auto from = b.data.value("from", Json::array());
       article = text(b.data, "article");
@@ -386,13 +412,40 @@ class Central {
       if (!image.empty()) {
         a.data["image"] = offer(image); gave = true;
       }
-      if (gave) for (auto& f : from) used.push_back(f);
+      if (gave) for (auto& f : from) use(f);
     }
-    if (!a.data.is_null()) { std::optional<Refuse> t; if (describe(a.data, article, intro, peer, t)) used.push_back("AI"); if (t && !b.trouble) b.trouble = t; }
-    if (!a.data.is_null()) a.data["sources"] = used;
-    auto r = reply(a, b, a.data);
-    return r.value("found", false) ? kept(std::move(r), q.type) : r;
+    if (!a.data.is_null()) {
+      std::optional<Refuse> reading;
+      const bool busy = b.trouble.has_value();
+      if (describe(a.data, article, intro, peer, reading)) use("AI");
+      if (reading && !b.trouble) b.trouble = reading;
+      a.data["sources"] = used;
+      Json steps{{tv ? "TVmaze" : "Wikipedia", mark(has(used, "TVmaze") || has(used, "Wikipedia") || has(used, "Wikidata"), busy)}, {"poster", mark(!blank(a.data.value("image", Json())), busy)}};
+      if (!omdbStep.empty()) steps["OMDb"] = omdbStep;
+      if (has(used, "AI") || reading) steps["AI"] = mark(has(used, "AI"), true);
+      a.data["steps"] = steps;
+    }
+    return reply(a, b, a.data);
   }
+ public:
+  // While nobody is asking, goes back to titles a free source was too busy for. OMDb is left for when someone asks, to save its key.
+  void finish() {
+    if (Clock::now().time_since_epoch().count() - asked_.load() < std::chrono::duration_cast<Clock::duration>(std::chrono::seconds(o_.idle)).count()) return;
+    auto t = store_.unfinished(o_.idle ? 3600 : 1);
+    if (!t) return;
+    Part a;
+    a.data = parseJson(t->data);
+    if (!a.data.is_object()) return;
+    bool tv = t->kind == "tv";
+    auto used = a.data.value("sources", Json::array());
+    auto before = a.data.value("steps", Json::object()).value("OMDb", o_.key.empty() ? "" : mark(has(used, "OMDb"), false));
+    a.data.erase("steps");
+    auto b = tv ? series(t->imdb, t->title, t->year, "") : film(t->imdb, t->title, t->year, "");
+    auto r = joined(std::move(a), std::move(b), used, tv, before, "");
+    if (before == "waiting") r["partial"] = true;
+    kept(std::move(r), tv ? "series" : "film");
+  }
+ private:
   Store& store_;
   Settings o_;
   Sources sources_;
@@ -409,6 +462,7 @@ class Central {
     else if (age > std::chrono::hours(1)) before_ = nullptr;
     return {now_, before_};
   }
+  std::atomic<Clock::rep> asked_{Clock::now().time_since_epoch().count()};  // when someone last did
   Limiter minute_, day_, webDay_, shares_, readDay_, allShares_, allNew_;
   Waiting waiting_;
   class Votes {  // which votes each network has given today, as a hash of the two, in memory only
@@ -575,6 +629,7 @@ int main(int argc, char** argv) try {
   if (opt.count("--daily-limit")) s.daily = std::stoi(opt["--daily-limit"]);
   if (opt.count("--new-per-day")) s.newPerDay = std::stoul(opt["--new-per-day"]);
   if (opt.count("--votes-per-file")) s.votesPerFile = std::stoul(opt["--votes-per-file"]);
+  if (opt.count("--idle")) s.idle = std::stoi(opt["--idle"]);
   if (opt.count("--per-minute")) s.perMinute = std::stoul(opt["--per-minute"]);
   s.web.ca = s.ai.ca = s.ca;
   if (opt.count("--ai-url")) s.ai.url = opt["--ai-url"];
@@ -604,6 +659,12 @@ int main(int argc, char** argv) try {
     for (;;) {
       try { store.tidy(); } catch (const std::exception&) {}  // tried again in an hour
       std::this_thread::sleep_for(std::chrono::hours(1));
+    }
+  }).detach();
+  std::thread([&central, pause = s.idle ? 10000 : 100] {
+    for (;;) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(pause));
+      try { central.finish(); } catch (const std::exception&) {}  // tried again in an hour
     }
   }).detach();
   serveHttps(fd, ctx, false, [&](const Request& r) { return central.handle(r); }, 160);

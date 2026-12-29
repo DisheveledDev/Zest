@@ -66,6 +66,7 @@ class Catalog {
   // {libraries, items, next}: brief, in pages that fit in one message. With a profile, only what it may see, and `continue` on the first page.
   Json page(size_t offset, const Profile* who = nullptr);
   std::optional<Json> details(const std::string& item, const Profile* who = nullptr);
+  void findPosters(Json& items);  // marks the series that have one beside their videos
 
   // Profiles. There is always at least one.
   std::vector<Profile> profiles();

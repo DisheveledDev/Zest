@@ -184,8 +184,10 @@ How it works:
 - TV uses one request per series and one per season, not one per episode. Season results have episode titles and ratings but no summaries.
 - Details saved beside the media file win over online ones. A wrong film or series can be fixed by entering its IMDb ID. A series is fixed as a whole, including episodes added later.
 - The OMDb key is given to the cache when it starts, and is never in the code. Anyone hosting their own cache supplies their own.
-- OMDb answers with its nearest title, which can be a podcast episode about the film. If its title is not the one asked for, or its entry is empty, a free source with that exact title decides which IMDb number is right. An empty entry with another title is never used.
+- OMDb answers with its nearest title, which can be a podcast episode about the film. If its title is not the one asked for, or its entry is empty, a free source with that exact title decides which IMDb number is right. The same goes for a film OMDb has under another year. An empty entry with another title is never used.
 - If a source is too busy to say whether a title exists, the home server sets that title aside for 10 minutes and carries on with the rest. After five in a row it stops for 10 minutes.
+- An entry starts with the video file: its name, and the title, series, description, genre and year stored inside it. Files beside it come next, then online sources, which only fill gaps. What the file says about itself stays on the home server, except for a title, year or IMDb number used to look it up.
+- Each video has a checklist **[decided]**: the file, the files beside it, each online source, AI, the episode and the poster are marked as added, nothing found or waiting. The web admin shows it for each title with a count for the library, and the app says what is still to come. A title that lacks a source is asked about again after six hours.
 - When an update of Zest changes what is looked up, the old details stay until newer ones arrive.
 - Details are refreshed after 180 days when asked for again; missing titles are retried after 7 days. If the key runs out or OMDb is down, stored details are still served.
 - A daily limit protects the key, with a smaller limit per visitor. An IPv6 visitor counts by network (/56), because one home has more addresses than anyone could count.
@@ -203,12 +205,15 @@ The database can be searched by IMDb number or by file hash. A view called `meta
 | `kind`, `title`, `year` | `tv`, `Shindig`, 0 |
 | `file_hashes` | `abc123\|bcd321\|bbb411` |
 | `data` | Everything else known about it, as JSON, with where it came from |
+| `added`, `waiting` | `OMDb\|TVmaze`, `poster`. The sources that have given something, and those still to be asked |
 
+- Only choices people make by hand add a hash **[decided]**. Automatic matches do not: they would tell the service about far more of each library, and every server would make the same mistake.
 - The hashes come from people's corrections, one row for each in the `shared` table, and the list is made from those when it is read. So two people adding a hash at once cannot lose one, and taking back a correction removes its hash.
 - If people disagree about a file, its hash is listed only under the answer most of them gave. A file holding several episodes is listed under each.
 - The details come from lookups. An answer that lacks a source for the moment never replaces a whole one, nor does one without OMDb replace one that has it.
 - A number that people have used but nobody has looked up yet has a row with no title. It is filled at the first lookup.
 - Up to 500,000 rows with neither OMDb details nor a file are kept, newest first. The others are never dropped.
+- When nobody has asked anything for 20 seconds, the service goes back to a title that is still waiting for a free source or a poster, at most once an hour for each. It leaves OMDb for when someone asks, to save its key.
 - When a home server asks what a file is, the title now comes with the answer. Before, it had to ask about the IMDb number next, which hinted at which file it had.
 
 ### AI reading [decided]

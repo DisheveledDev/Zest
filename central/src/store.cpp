@@ -137,11 +137,17 @@ Store::Store(std::unique_ptr<Database> db) : db_(std::move(db)) {
   db_->run("CREATE TABLE IF NOT EXISTS titles(imdb TEXT NOT NULL, season BIGINT NOT NULL, episode BIGINT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, year BIGINT NOT NULL, data TEXT NOT NULL, updated BIGINT NOT NULL, PRIMARY KEY(imdb, season, episode))");
   db_->run("CREATE INDEX IF NOT EXISTS shared_imdb ON shared(imdb, season, episode)");
   const bool postgres = db_->name() == "PostgreSQL";
+  for (std::string column : {"added TEXT NOT NULL DEFAULT ''", "waiting TEXT NOT NULL DEFAULT ''", "tried BIGINT NOT NULL DEFAULT 0"}) {
+    bool there = false;
+    if (!postgres) db_->run("SELECT 1 FROM pragma_table_info('titles') WHERE name = $1", {column.substr(0, column.find(' '))}, [&](auto&) { there = true; });
+    if (!there) db_->run("ALTER TABLE titles ADD COLUMN " + std::string(postgres ? "IF NOT EXISTS " : "") + column);
+  }
+  if (!postgres) db_->run("DROP VIEW IF EXISTS metadata");  // it may be from before it showed those
   const std::string view = postgres ? "CREATE OR REPLACE VIEW " : "CREATE VIEW IF NOT EXISTS ";
   // A file belongs to whatever most people say it is.
   db_->run(view + "files AS SELECT hash, kind, imdb, season, episode, last, servers FROM (SELECT hash, kind, imdb, season, episode, last, count(*) AS servers, "
            "row_number() OVER (PARTITION BY hash ORDER BY count(*) DESC, imdb, season, episode, last, kind) AS place FROM shared GROUP BY hash, kind, imdb, season, episode, last) AS votes WHERE place = 1");
-  db_->run(view + "metadata AS SELECT t.imdb, t.season, t.episode, t.kind, t.title, t.year, coalesce(" + (postgres ? "string_agg(f.hash, '|' ORDER BY f.hash)" : "group_concat(f.hash, '|')") + ", '') AS file_hashes, t.data, t.updated "
+  db_->run(view + "metadata AS SELECT t.imdb, t.season, t.episode, t.kind, t.title, t.year, coalesce(" + (postgres ? "string_agg(f.hash, '|' ORDER BY f.hash)" : "group_concat(f.hash, '|')") + ", '') AS file_hashes, t.data, t.updated, t.added, t.waiting "
            "FROM titles t LEFT JOIN files f ON f.imdb = t.imdb AND f.season = t.season AND t.episode BETWEEN f.episode AND (CASE WHEN f.last > f.episode THEN f.last ELSE f.episode END) GROUP BY t.imdb, t.season, t.episode");
   fillTitles();
 }
@@ -163,7 +169,7 @@ void Store::fillTitles() {
     found.push_back({imdb, kind == "series" ? "tv" : "films", title, d.dump(-1, ' ', false, Json::error_handler_t::replace), 0, 0, d.contains("year") && d["year"].is_number_integer() ? d["year"].template get<int64_t>() : 0});
   });
   for (size_t i = 0; i < found.size(); i += 500) keep({found.begin() + long(i), found.begin() + long(std::min(found.size(), i + 500))}, false);
-  db_->run("INSERT INTO titles SELECT DISTINCT imdb, season, episode, min(kind), '', 0, '', " + now() + " FROM shared GROUP BY imdb, season, episode ON CONFLICT(imdb, season, episode) DO NOTHING");
+  db_->run("INSERT INTO titles(imdb, season, episode, kind, title, year, data, updated) SELECT DISTINCT imdb, season, episode, min(kind), '', 0, '', " + now() + " FROM shared GROUP BY imdb, season, episode ON CONFLICT(imdb, season, episode) DO NOTHING");
 }
 // An answer that lacks a source does not replace a whole one, nor does one without OMDb replace one that has it.
 void Store::keep(const std::vector<Title>& titles, bool partial) {
@@ -184,11 +190,12 @@ void Store::keep(const std::vector<Title>& titles, bool partial) {
   for (auto& [_, t] : each) {
     auto n = values.size();
     auto at = [&](size_t i) { return "$" + std::to_string(n + i); };
-    rows += (rows.empty() ? "(" : ", (") + at(1) + ", " + std::to_string(t->season) + ", " + std::to_string(t->episode) + ", " + at(2) + ", " + at(3) + ", " + std::to_string(t->year) + ", " + at(4) + ", " + now() + ")";
-    for (auto& v : {t->imdb, t->kind, t->title, t->data}) values.push_back(v);
+    rows += (rows.empty() ? "(" : ", (") + at(1) + ", " + std::to_string(t->season) + ", " + std::to_string(t->episode) + ", " + at(2) + ", " + at(3) + ", " + std::to_string(t->year) + ", " + at(4) + ", " + now() + ", " + at(5) + ", " + at(6) + ")";
+    for (auto& v : {t->imdb, t->kind, t->title, t->data, t->added, t->waiting}) values.push_back(v);
   }
-  db_->run("INSERT INTO titles VALUES " + rows + " ON CONFLICT(imdb, season, episode) DO UPDATE SET kind = excluded.kind, title = excluded.title, year = excluded.year, data = excluded.data, updated = excluded.updated WHERE titles.title = ''" +
-           (partial ? "" : " OR (titles.data <> excluded.data AND (titles.data NOT LIKE '%\"OMDb\"%' OR excluded.data LIKE '%\"OMDb\"%'))"), values);
+  // One that still lacks something can replace another that does, or one from before that was marked.
+  db_->run("INSERT INTO titles(imdb, season, episode, kind, title, year, data, updated, added, waiting) VALUES " + rows + " ON CONFLICT(imdb, season, episode) DO UPDATE SET kind = excluded.kind, title = excluded.title, year = excluded.year, data = excluded.data, updated = excluded.updated, added = excluded.added, waiting = excluded.waiting WHERE titles.title = '' OR (" +
+           std::string(partial ? "(titles.added = '' OR titles.waiting <> '')" : "titles.data <> excluded.data") + (" AND (titles.data NOT LIKE '%\"OMDb\"%' OR excluded.data LIKE '%\"OMDb\"%'))"), values);
   std::lock_guard l(m_);
   kept_.insert(marks.begin(), marks.end());
 }
@@ -224,7 +231,14 @@ void Store::share(const Shared& s, const std::string& vote) {
   db_->run("INSERT INTO shared SELECT $1, $2, $3, $4, " + std::to_string(s.season) + ", " + std::to_string(s.episode) + ", " + std::to_string(s.last) + ", $5 WHERE (SELECT count(*) FROM shared WHERE hash = $1) < 100 OR EXISTS(SELECT 1 FROM shared WHERE hash = $1 AND vote = $2) ON CONFLICT(hash, vote) DO UPDATE SET kind = excluded.kind, imdb = excluded.imdb, season = excluded.season, episode = excluded.episode, last = excluded.last, extra = excluded.extra",
            {s.hash, vote, s.kind, s.imdb, s.extra});
   // Its title may not have been looked up here yet.
-  db_->run("INSERT INTO titles VALUES($1, " + std::to_string(s.season) + ", " + std::to_string(s.episode) + ", $2, '', 0, '', " + now() + ") ON CONFLICT(imdb, season, episode) DO NOTHING", {s.imdb, s.kind});
+  db_->run("INSERT INTO titles(imdb, season, episode, kind, title, year, data, updated) VALUES($1, " + std::to_string(s.season) + ", " + std::to_string(s.episode) + ", $2, '', 0, '', " + now() + ") ON CONFLICT(imdb, season, episode) DO NOTHING", {s.imdb, s.kind});
+}
+std::optional<Store::Title> Store::unfinished(int64_t gap) {
+  std::optional<Title> t;
+  db_->run("SELECT imdb, kind, title, data, year FROM titles WHERE season = 0 AND episode = 0 AND title <> '' AND tried <= " + now() + " - " + std::to_string(gap) + " AND (added = '' OR waiting LIKE '%TVmaze%' OR waiting LIKE '%Wikipedia%' OR waiting LIKE '%poster%') ORDER BY tried, updated, imdb LIMIT 1", {},
+           [&](auto& r) { t = Title{r[0], r[1], r[2], r[3], 0, 0, std::stoll(r[4])}; });
+  if (t) db_->run("UPDATE titles SET tried = " + now() + " WHERE imdb = $1 AND season = 0 AND episode = 0", {t->imdb});
+  return t;
 }
 void Store::tidy(int64_t pictures, int64_t pages) {
   db_->run("DELETE FROM entry WHERE data = '' AND fetched < " + now() + " - " + std::to_string(kExpire));

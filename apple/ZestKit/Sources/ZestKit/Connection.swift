@@ -121,6 +121,8 @@ public struct MediaDetails: Codable, Sendable, Hashable {
     /// Online details are included, and `sources` must be credited.
     public let credit: Bool
     public let sources: [String]?
+    /// How far each source has got: “added”, “none” for nothing found, or “waiting”.
+    public let steps: [String: String]?
     public let imdb: String?
     /// Minutes, or 0.
     public let runtime: Int?

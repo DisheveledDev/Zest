@@ -200,6 +200,7 @@ int main() {
     t.setMatch(ep, "tt9999999"); t.store("id|tt9999999", {{"found", false}});
     CHECK(t.items(lib, true, ep)[0]["match"]["state"] == "missing");
     t.setMatch(ep, "tt9999999"); CHECK(t.items(lib, true, ep)[0]["match"]["state"] == "waiting");  // asking again retries
+    CHECK(soundReply({{"found", true}, {"data", {{"steps", {{"OMDb", "added"}, {"poster", "waiting"}}}}}}) && !soundReply({{"found", true}, {"data", {{"steps", {{"OMDb", "<b>"}}}}}}) && !soundReply({{"found", true}, {"data", {{"steps", "added"}}}}));  // only the three words
     t.setMatch(ep, ""); CHECK(t.items(lib, true, ep)[0]["match"]["title"] == "Wrong Show" && t.items(lib, true, ep)[0]["match"]["chosen"] == false);
   }
   {  // a library made before series had their own year

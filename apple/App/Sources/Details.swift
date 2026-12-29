@@ -20,6 +20,7 @@ struct SeriesView: View {
                 if let s = details?.show_summary, !s.isEmpty { Text(verbatim: s).lineSpacing(3) }
                 CardGrid { ForEach(seasons) { SeasonTile(season: $0) } }
                 if let d = details, d.credit { Credit(sources: d.sources) }
+                if let s = details?.steps { ToCome(steps: s) }
             }
             .padding(16).frame(maxWidth: 720, alignment: .leading).frame(maxWidth: .infinity)
         }
@@ -96,6 +97,15 @@ private struct Facts: View {
             if !details.genres.isEmpty { Text(verbatim: details.genres.joined(separator: ", ")) }
         }
         .foregroundStyle(Color.zestDim)
+    }
+}
+/// What the server is still waiting for, if anything.
+private struct ToCome: View {
+    let steps: [String: String]
+    var body: some View {
+        let names: [(String, String)] = [("file", String(localized: "details in the file")), ("online", String(localized: "online details")), ("OMDb", "OMDb"), ("TVmaze", "TVmaze"), ("Wikipedia", "Wikipedia"), ("AI", String(localized: "a description from AI")), ("episode", String(localized: "episode details")), ("poster", String(localized: "a poster"))]
+        let waiting = names.filter { steps[$0.0] == "waiting" }.map(\.1)
+        if !waiting.isEmpty { Text("Still to come: \(waiting.formatted(.list(type: .and))).").font(.footnote).foregroundStyle(Color.zestDim) }
     }
 }
 /// The licences ask for this wherever the details are shown.
@@ -178,6 +188,7 @@ struct DetailsView: View {
                         }
                     }
                     if details.credit { Credit(sources: details.sources) }
+                    if let s = details.steps { ToCome(steps: s) }
                 }
             }
             .padding(16).frame(maxWidth: 720, alignment: .leading).frame(maxWidth: .infinity)

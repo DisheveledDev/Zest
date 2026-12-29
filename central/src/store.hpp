@@ -35,8 +35,11 @@ class Store {
   bool tokens(int64_t used, int64_t limit);  // adds to today's count, and says whether any are left
   // One row for each film, series and episode, found by IMDb number. An episode goes under its series' number.
   // The `metadata` view shows each with its files, as in "abc123|bcd321|bbb411".
-  struct Title { std::string imdb, kind, title, data; int64_t season = 0, episode = 0, year = 0; };
+  // added, waiting: the sources that have given something, and those still to be asked, as in "OMDb|poster".
+  struct Title { std::string imdb, kind, title, data; int64_t season = 0, episode = 0, year = 0; std::string added{}, waiting{}; };
   void keep(const std::vector<Title>& titles, bool partial);
+  // The film or series that has waited longest for a free source, at most once an hour each.
+  std::optional<Title> unfinished(int64_t gap = 3600);
   // What people said a file is, by the file's hash. `vote` is different for every file, so choices from one server cannot be tied together.
   struct Shared { std::string hash, kind, imdb; int64_t season = 0, episode = 0, last = 0, servers = 0; std::string extra{}, title{}; int64_t year = 0; };
   void share(const Shared& s, const std::string& vote);

@@ -137,7 +137,7 @@ class Admin {
       return json(Json::object());
     }
     if (p == "POST /api/scan") { scanSoon(); return json(Json::object()); }
-    if (p == "GET /api/items") return json({{"items", catalog_.items(id(r.query), false)}});
+    if (p == "GET /api/items") { auto all = catalog_.items(id(r.query), false); catalog_.findPosters(all); return json({{"items", all}}); }
     if (p == "GET /api/art") {
       bool show = r.query.starts_with("show-");
       auto a = catalog_.artwork(show ? r.query.substr(5) : r.query, show);

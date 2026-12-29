@@ -65,6 +65,7 @@ bool sound(const Json& d, int depth = 0) {
     else if (k == "year" || k == "runtime" || k == "season" || k == "episode") { if (!v.is_number_integer() || v < 0 || v > 100000) return false; }
     else if (k == "rating") { if (!v.is_number() || !(v >= 0 && v <= 10)) return false; }
     else if (k == "read") { if (!v.is_boolean()) return false; }
+    else if (k == "steps") { if (!v.is_object() || v.size() > 10) return false; for (auto& [n, how] : v.items()) if (n.size() > 30 || (how != "added" && how != "none" && how != "waiting")) return false; }
     else if (k == "genres" || k == "cast" || k == "sources") { if (!v.is_array() || v.size() > 100 || !std::all_of(v.begin(), v.end(), [&](auto& x) { return word(x, 300); })) return false; }
     else if (k == "results" || k == "episodes" || k == "pictures") { if (!v.is_array() || v.size() > 5000 || !std::all_of(v.begin(), v.end(), [&](auto& x) { return sound(x, depth + 1); })) return false; }
   }
@@ -316,12 +317,14 @@ std::string seasonIdKey(const std::string& imdb, int64_t season) { return "idsea
 Json Catalog::items(std::optional<int64_t> library, bool playableOnly, const std::string& item) {
   std::lock_guard l(m_);
   Json out = Json::array();
-  Stmt q(db_, "SELECT id, library, rel, size, playable, title, show, year, season, episode, summary, certificate, rating, art <> '' OR cover > 0, show_year, last, imdb, kind, named, id IN (SELECT item FROM identity), tags FROM item "
+  Stmt q(db_, "SELECT id, library, rel, size, playable, title, show, year, season, episode, summary, certificate, rating, art <> '' OR cover > 0, show_year, last, imdb, kind, named, id IN (SELECT item FROM identity), tags, cover, art <> '' FROM item "
               "WHERE (?1 = 0 OR library = ?1) AND (?2 = 0 OR playable) AND (?3 = '' OR id = ?3) ORDER BY library, show COLLATE NOCASE, season, episode, title COLLATE NOCASE, rel");
   q << library.value_or(0) << int64_t(playableOnly) << item;
   auto names = [&](const char* sql, const std::string& id) { Json a = Json::array(); Stmt s(db_, sql); s << id; while (s.step()) a.push_back(s.text(0)); return a; };
   std::map<std::string, Json> online;
-  std::set<std::string> missing;
+  std::set<std::string> missing, old, asking;  // old: from before an update, to be asked again
+  { Stmt s(db_, "SELECT key FROM online WHERE checked = 0"); while (s.step()) old.insert(s.text(0)); }
+  { Stmt s(db_, "SELECT id FROM library WHERE online AND type <> 'home'"); while (s.step()) asking.insert(s.text(0)); }
   { Stmt s(db_, "SELECT key, data FROM online"); while (s.step()) if (auto d = s.text(1); d.empty()) missing.insert(s.text(0)); else online[s.text(0)] = Json::parse(d, nullptr, false); }
   std::map<std::pair<int64_t, std::string>, std::string> shows;
   { Stmt s(db_, "SELECT library, show, imdb FROM show_match"); while (s.step()) shows[{s.num(0), s.text(1)}] = s.text(2); }
@@ -350,6 +353,15 @@ Json Catalog::items(std::optional<int64_t> library, bool playableOnly, const std
       auto kind = d ? d->value("kind", "") : "";
       bool wrong = !chosen.empty() && !kind.empty() && (kind == "series") != (type == "tv");
       o["match"] = {{"chosen", !byHand.empty()}, {"imdb", chosen}, {"state", wrong ? "wrong_type" : d ? "found" : missing.count(key) ? "missing" : "waiting"}};
+      // How far each source has got: "added", "none" for nothing found, or "waiting".
+      auto& steps = o["steps"];
+      if (!asking.count(std::to_string(o["library"].get<int64_t>()))) {}
+      else if (!d) steps["online"] = missing.count(key) ? "none" : "waiting";
+      else if (old.count(key)) steps["online"] = "waiting";
+      if (d && !wrong) {
+        if (auto s = d->find("steps"); s != d->end() && s->is_object()) steps.update(*s);
+        else for (auto& s : d->value("sources", Json::array({"OMDb"}))) steps[s.get<std::string>()] = "added";
+      }
       if (!d || wrong) return nullptr;
       for (auto k : {"title", "year", "imdb"}) if (auto v = d->find(k); v != d->end()) o["match"][k] = *v;
       o["image"] = d->value("image", "");
@@ -381,8 +393,11 @@ Json Catalog::items(std::optional<int64_t> library, bool playableOnly, const std
         if (auto key = titleKey(kept); key.size() > 2) for (auto& e : all->value("episodes", Json::array())) if (titleKey(e.value("title", "")) == key) { season = e.value("season", 0); episode = e.value("episode", 0); ++found; }
         if (found == 1) { o["season"] = season; o["episode"] = episode; linked = true; }
       }
-      if (auto e2 = look(chosen.empty() ? seasonKey(show, showYear, o["season"]) : seasonIdKey(chosen, o["season"]))) for (auto& e : e2->value("episodes", Json::array())) if (e.value("episode", 0) == o["episode"]) {
-        o["credit"] = true;
+      auto seasonOf = chosen.empty() ? seasonKey(show, showYear, o["season"]) : seasonIdKey(chosen, o["season"]);
+      auto e2 = look(seasonOf);
+      if (o["season"] != 0 && asking.count(std::to_string(o["library"].get<int64_t>()))) o["steps"]["episode"] = e2 || missing.count(seasonOf) ? "none" : "waiting";
+      if (e2) for (auto& e : e2->value("episodes", Json::array())) if (e.value("episode", 0) == o["episode"]) {
+        o["credit"] = true; o["steps"]["episode"] = "added";
         if (o["title"] == "Episode " + std::to_string(o["episode"].get<int>())) o["title"] = e.value("title", o["title"].get<std::string>());
         fill(e, "rating"); fill(e, "summary");
         for (auto& s : e2->value("sources", Json::array())) if (o["sources"].is_array() && std::find(o["sources"].begin(), o["sources"].end(), s) == o["sources"].end()) o["sources"].push_back(s);
@@ -401,10 +416,16 @@ Json Catalog::items(std::optional<int64_t> library, bool playableOnly, const std
     auto& o = out.back();
     o["show_key"] = lower(o["show"]);
     o["image"] = ""; o["picked"] = false; o["read"] = false; o["runtime"] = 0; o["director"] = ""; o["sources"] = Json::array();
+    o["steps"] = {{"file", q.num(21) < 0 ? "waiting" : q.num(21) > 0 || !q.text(20).empty() ? "added" : "none"}};
+    if (q.num(22) || !o["genres"].empty() || !o["cast"].empty() || o["summary"] != "" || o["certificate"] != "" || o["rating"] != 0.0) o["steps"]["folder"] = "added";
     merge(o);
     bool tv = o["kind"] == "tv";
     if (auto x = posters.find(tv ? std::to_string(q.num(1)) + "|" + o["show_key"].get<std::string>() : id); x != posters.end()) { o["image"] = x->second; o["picked"] = true; }
-    if (!pictures.count(o["image"])) { o["image"] = ""; o["picked"] = false; }
+    const bool coming = o["image"] != "" && !pictures.count(o["image"]);  // found, and not fetched yet
+    if (coming) { o["image"] = ""; o["picked"] = false; }
+    if (o["kind"] == "home") o["steps"] = {{"file", o["steps"]["file"]}};
+    else if (o["image"] != "" || (!tv && o["artwork"] == true)) o["steps"]["poster"] = "added";
+    else if (coming) o["steps"]["poster"] = "waiting";
     if (!tv && o["image"] != "") o["artwork"] = true;
     if (auto t = Json::parse(q.text(20), nullptr, false); t.is_object() && o["kind"] != "home") {  // last of all, what the file says about itself
       if (auto s = t.value("summary", ""); o["summary"] == "" && s.size() >= 30 && s.find("://") == s.npos && s.find("www.") == s.npos) o["summary"] = s;
@@ -450,6 +471,16 @@ Json Catalog::page(size_t offset, const Profile* who) {
   }
   return page;
 }
+// A series can use a picture from its own folder, which only looking there can tell.
+void Catalog::findPosters(Json& items) {
+  std::map<std::string, bool> shows;
+  for (auto& i : items) {
+    if (i["kind"] != "tv" || i["show"] == "" || i["steps"].value("poster", "") == "added") continue;
+    auto [at, fresh] = shows.try_emplace(std::to_string(i["library"].get<int64_t>()) + "|" + i["show_key"].get<std::string>());
+    if (fresh) at->second = safePath("show", i["id"]).has_value();
+    if (at->second) i["steps"]["poster"] = "added";
+  }
+}
 std::optional<Json> Catalog::details(const std::string& item, const Profile* who) {
   std::lock_guard l(m_);
   if (item.empty()) return std::nullopt;
@@ -460,7 +491,7 @@ std::optional<Json> Catalog::details(const std::string& item, const Profile* who
   q << item;
   while (q.step()) subs.push_back({{"language", q.text(0)}, {"format", lower(fs::path(q.text(1)).extension().string()).substr(1)}, {"kind", q.text(2)}});
   for (auto k : {"summary", "certificate", "rating", "genres", "cast", "runtime", "director"}) o[k] = found[0][k];
-  o["show_summary"] = found[0].value("show_summary", ""); o["credit"] = found[0].value("credit", false); o["sources"] = found[0]["sources"]; o["subtitles"] = subs; o["edited"] = found[0]["edited"];
+  o["show_summary"] = found[0].value("show_summary", ""); o["credit"] = found[0].value("credit", false); o["sources"] = found[0]["sources"]; findPosters(found); o["steps"] = found[0]["steps"]; o["subtitles"] = subs; o["edited"] = found[0]["edited"];
   auto m = found[0].find("match");
   o["imdb"] = m == found[0].end() ? found[0]["tag"] : (*m)["imdb"];
   Stmt p(db_, "SELECT coalesce((SELECT json_extract(data, '$.private') FROM edited WHERE item = ?1), (SELECT json_extract(data, '$.private') FROM edited_show WHERE library = item.library AND show = lower(item.show) AND item.show <> ''), 0) FROM item WHERE id = ?1");
@@ -530,8 +561,8 @@ void Catalog::store(const std::string& key, const Json& reply) {
   Stmt q(db_, "INSERT INTO online VALUES(?, unixepoch(), ?) ON CONFLICT(key) DO UPDATE SET checked = excluded.checked, data = CASE WHEN excluded.data = '' THEN data ELSE excluded.data END");
   q << key << (found ? reply.at("data").dump(-1, ' ', false, Json::error_handler_t::replace) : std::string());
   q.step();
-  // One of the sources could not be asked, so try again tomorrow.
-  if (soundReply(reply) && reply.value("partial", false)) { Stmt p(db_, "UPDATE online SET checked = unixepoch() - CASE WHEN data = '' THEN 2505600 ELSE 15465600 END WHERE key = ?"); p << key; p.step(); }
+  // One of the sources could not be asked, so try again in six hours. By then the service has usually been back to it.
+  if (soundReply(reply) && reply.value("partial", false)) { Stmt p(db_, "UPDATE online SET checked = unixepoch() - CASE WHEN data = '' THEN 2570400 ELSE 15530400 END WHERE key = ?"); p << key; p.step(); }
 }
 bool Catalog::online(const std::string& item, bool* ai) {
   std::lock_guard l(m_);

@@ -164,6 +164,20 @@ function matchText(i, type) {
   if (m.state === 'wrong_type') return '⚠ ' + t(type === 'tv' ? 'matchNotSeries' : 'matchNotFilm', { id: m.imdb });
   return '⚠ ' + (m.chosen ? t('matchBadId', { id: m.imdb }) : t('matchMissing'));
 }
+// Where an entry's details came from, and what is still to come.
+const stepOrder = ['file', 'folder', 'online', 'OMDb', 'TVmaze', 'Wikipedia', 'AI', 'episode', 'poster'];
+const steps = i => stepOrder.filter(s => i.steps?.[s]).map(s => [s, i.steps[s]]);
+function checklist(i, opened) {
+  const all = steps(i), key = 'steps-' + i.id;
+  if (!all.length) return null;
+  const waiting = all.filter(([, how]) => how === 'waiting').length;
+  return el('details', { className: 'steps', open: opened.has(key), ontoggle: e => { e.stopPropagation(); opened[e.target.open ? 'add' : 'delete'](key); } }, el('summary', {}, t(waiting ? 'stepsWaiting' : 'steps')),
+    el('ul', {}, all.map(([s, how]) => el('li', { className: how }, el('span', {}, t('step_' + s)), el('span', {}, t('how_' + how))))));
+}
+function progress(list) {  // for the whole library
+  const n = s => list.filter(i => s.some(x => i.steps?.[x] === 'waiting')).length, of = [['toComeOnline', n(['online', 'OMDb', 'TVmaze', 'Wikipedia', 'AI', 'episode'])], ['toComePoster', n(['poster'])]].filter(([, c]) => c);
+  return of.length ? of.map(([k, c]) => t(k, { n: c.toLocaleString() })).join(' ') : t('allLooked');
+}
 async function items(l) {
   const mine = view, opened = new Set();
   let last = '', polls = 0;
@@ -179,10 +193,10 @@ async function items(l) {
   };
   const film = i => el('article', {}, poster(i.artwork && i.id, i.title), el('strong', {}, i.title),
     el('small', {}, about(i.year, i.certificate, rating(i))), i.genres.length > 0 && el('small', {}, i.genres.join(', ')), i.subtitles.length > 0 && el('small', {}, t('subtitles', { list: i.subtitles.join(', ') })),
-    l.online && matchText(i, l.type) && el('small', {}, matchText(i, l.type)), l.type === 'films' && fix(i, i.title));
+    l.online && matchText(i, l.type) && el('small', {}, matchText(i, l.type)), checklist(i, opened), l.type === 'films' && fix(i, i.title));
   const series = list => {
     const i = list[0], key = i.show.toLowerCase();
-    return el('section', { className: 'series' }, poster('show-' + i.id, i.show), el('div', {}, el('h2', {}, i.show), l.online && el('p', { className: 'dim' }, matchText(i, 'tv')), fix(i, i.show),
+    return el('section', { className: 'series' }, poster('show-' + i.id, i.show), el('div', {}, el('h2', {}, i.show), l.online && el('p', { className: 'dim' }, matchText(i, 'tv')), checklist(i, opened), fix(i, i.show),
       el('details', { open: opened.has(key), ontoggle: e => opened[e.target.open ? 'add' : 'delete'](key) }, el('summary', {}, list.length === 1 ? t('oneEpisode') : t('episodes', { n: list.length })),
         el('ul', {}, list.map(e => el('li', {}, el('span', { className: 'dim' }, e.episode ? t('episode', { s: e.season, e: e.last ? `${e.episode}–${e.last}` : e.episode }) : ''), el('span', {}, e.title), el('small', {}, rating(e))))))));
   };
@@ -195,7 +209,7 @@ async function items(l) {
       const shows = new Map(), rest = [];
       for (const i of r.items) if (l.type === 'tv' && i.show) { const k = i.show.toLowerCase(); shows.set(k, [...(shows.get(k) || []), i]); } else rest.push(i);
       show(false, el('a', { className: 'back', href: '#libraries' }, t('back')), el('div', { className: 'row title' }, el('h1', { className: 'grow' }, l.name), el('span', { className: 'dim' }, count(r.items.length))),
-        !r.items.length && el('p', { className: 'dim' }, t('emptyLibrary')), [...shows.values()].map(series), rest.length > 0 && el('div', { className: 'grid' }, rest.map(film)), l.online && el('p', {}, el('small', {}, t('credit'), ' ', el('a', { href: 'https://creativecommons.org/licenses/by-sa/4.0/', rel: 'noreferrer', target: '_blank' }, 'CC BY-SA 4.0'))));
+        !r.items.length && el('p', { className: 'dim' }, t('emptyLibrary')), l.online && r.items.length > 0 && el('p', { className: 'dim progress' }, progress(r.items)), [...shows.values()].map(series), rest.length > 0 && el('div', { className: 'grid' }, rest.map(film)), l.online && el('p', {}, el('small', {}, t('credit'), ' ', el('a', { href: 'https://creativecommons.org/licenses/by-sa/4.0/', rel: 'noreferrer', target: '_blank' }, 'CC BY-SA 4.0'))));
     }
     // After a correction, look again for a while so the result appears by itself.
     if (polls-- > 0 && r.items.some(i => i.match?.chosen && i.match.state === 'waiting')) refresh = setTimeout(() => draw().catch(() => {}), 2000);
