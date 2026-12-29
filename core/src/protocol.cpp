@@ -3,10 +3,22 @@
 #include <cstdio>
 
 namespace zest {
+Json parseJson(std::string_view text) {
+  int depth = 0;
+  bool quoted = false;
+  for (size_t i = 0; i < text.size(); ++i) {
+    char c = text[i];
+    if (quoted) { if (c == '\\') ++i; else if (c == '"') quoted = false; }
+    else if (c == '"') quoted = true;
+    else if (c == '[' || c == '{') { if (++depth > 40) return Json(Json::value_t::discarded); }
+    else if (c == ']' || c == '}') --depth;
+  }
+  return Json::parse(text.begin(), text.end(), nullptr, false);
+}
 namespace {
 Bytes L(const char* s) { return bytes(std::string("zest/1 ") + s); }
 Json parse(const Bytes& b) {
-  auto j = Json::parse(b.begin(), b.end(), nullptr, false);
+  auto j = parseJson({reinterpret_cast<const char*>(b.data()), b.size()});
   if (!j.is_object()) throw Error("bad message");
   return j;
 }
@@ -22,7 +34,7 @@ Bytes bin(const Json& j, const char* k, size_t size = 0) {
 }
 void checkVersion(const Json& j) { if (j.value("v", Json()) != Json(1)) throw Error("unsupported version"); }
 Bytes padded(const Json& j) {
-  auto s = j.dump();
+  auto s = j.dump(-1, ' ', false, Json::error_handler_t::replace);  // a file name need not be proper text
   s.resize(std::bit_ceil(std::max<size_t>(256, s.size())), ' ');
   return bytes(s);
 }

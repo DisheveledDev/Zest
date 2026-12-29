@@ -62,6 +62,12 @@ private let root = URL(filePath: #filePath).appending(path: "../../../../..").st
     let ass = S("[Script Info]\nTitle: x\n[Events]\nFormat: Layer, Start, End, Style, Text\nDialogue: 0,0:00:01.00,0:00:02.00,Default,{\\b1}One, two\\Nthree\nComment: 0,0:00:01.00,0:00:02.00,Default,no\nDialogue: 0,0:00:05.00,0:00:06.00,Default,{\\p1}m 0 0 l 1 1", "ass")
     #expect(ass.cues == [.init(start: 1, end: 2, text: "One, two\nthree")])
     #expect(Subtitles(Data([0x31, 0x0a]) + Data("00:00:01,000 --> 00:00:02,000\ncaf".utf8) + [0xe9], format: "srt").text(at: 1) == "café")
+    // Files made to be slow: one endless line, thousands at once, and tags that never close.
+    let began = ContinuousClock.now
+    let many = S((0..<30_000).map { "\($0)\n00:00:01,000 --> 01:00:02,000\nline \($0)\n\n" }.joined())
+    #expect(many.cues.count == 20_000 && many.text(at: 2)?.split(separator: "\n").count == 8)
+    #expect((S("1\n00:00:01,000 --> 00:00:02,000\n" + String(repeating: "<a", count: 500_000)).text(at: 1)?.count ?? 0) <= 1000)
+    #expect(ContinuousClock.now - began < .seconds(20))
     #expect(Subtitles("1\n00:00:01,000 --> 00:00:02,000\nŌkami".data(using: .utf16)!, format: "srt").text(at: 1) == "Ōkami")
     for bad in ["", "-->", "00:00:02,000 --> 00:00:01,000\nbackwards", String(repeating: "\n", count: 1000)] { #expect(S(bad).cues.isEmpty && S(bad, "ass").cues.isEmpty) }
     // a long line that is still showing must be found behind many short ones
@@ -98,16 +104,23 @@ private final class Tap: Sendable {
     }
 }
 
+@Test func addresses() {
+    func split(_ s: String) -> [String] { let r = Discovery.split(s); return [r.host, String(r.port)] }
+    #expect(split("192.168.1.20") == ["192.168.1.20", "42420"] && split("nas.local:4000") == ["nas.local", "4000"])
+    #expect(split("fd00::5") == ["fd00::5", "42420"] && split("[fd00::5]:4000") == ["fd00::5", "4000"] && split("[fd00::5]") == ["fd00::5", "42420"])
+}
+
 /// Runs the real server: pair, approve, list, play, seek, revoke.
 @Test(.enabled(if: ProcessInfo.processInfo.environment["ZESTD"] != nil)) func endToEnd() async throws {
     let zestd = ProcessInfo.processInfo.environment["ZESTD"]!
     let dir = FileManager.default.temporaryDirectory.appending(path: "zest-\(UUID())"), media = dir.appending(path: "media")
     try FileManager.default.createDirectory(at: media, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: dir) }
-    let film = randomData(3_000_001)
+    func atom(_ name: String, _ body: Data) -> Data { Data(be32: UInt32(body.count + 8)) + Data(name.utf8) + body }
+    let film = atom("ftyp", Data("isom".utf8)) + atom("mdat", randomData(3_000_000)) + atom("moov", atom("mvhd", Data(count: 100)) + atom("free", Data(count: 30)))
     try film.write(to: media.appending(path: "Film.mp4"))
     try Data("secret".utf8).write(to: media.appending(path: "notes.txt"))
-    let poster = Data([0xff, 0xd8, 0xff, 0xe0]) + randomData(1_500_000)  // needs two messages
+    let poster = Data([0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, 0, 90, 0, 60, 1, 1, 0x11, 0]) + randomData(1_500_000)  // needs two messages
     try poster.write(to: media.appending(path: "Film.jpg"))
     try Data("1\n00:00:01,000 --> 00:00:02,000\nA spoken line".utf8).write(to: media.appending(path: "Film.en.srt"))
     try Data("<movie><title>Film</title><plot>A quiet summary.</plot></movie>".utf8).write(to: media.appending(path: "Film.nfo"))
@@ -133,13 +146,19 @@ private final class Tap: Sendable {
     let address = "127.0.0.1:\(try await tap.start())"
 
     await #expect(throws: ZestError.wrongDetails) {
-        _ = try await ZestClient.pair(email: "me@example.com", code: "00000000000000000000", address: address, deviceName: "x") { _ in }
+        _ = try await ZestClient.pair(email: "me@example.com", code: "00000000000000000000", address: address, deviceName: "x", onNumber: { _ in }, confirm: { _ in true })
     }
-    let paired = try await ZestClient.pair(email: " ME@example.com", code: code, address: address, deviceName: "Test phone") { number in
+    @Sendable func approve(_ number: String) {
         let list = try? run(["devices"]).1
         #expect(list?.contains("pending  number \(number)  Test phone") == true)
         _ = try? run(["approve", String(list?.prefix(8) ?? "")])
     }
+    // Approved, but the person says the server showed another number.
+    await #expect(throws: ZestError.notConfirmed) {
+        _ = try await ZestClient.pair(email: "me@example.com", code: code, address: address, deviceName: "Test phone", onNumber: approve, confirm: { _ in false })
+    }
+    _ = try run(["revoke", String(try run(["devices"]).1.prefix(8))])
+    let paired = try await ZestClient.pair(email: " ME@example.com", code: code, address: address, deviceName: "Test phone", onNumber: approve, confirm: { $0.count == 6 })
     let client = ZestClient(paired)
     #expect(try await client.profiles().map(\.name) == ["Everyone"])
     let listing = try await client.list(), items = listing.items
@@ -150,8 +169,8 @@ private final class Tap: Sendable {
     #expect(item.artwork && details.summary == "A quiet summary." && details.subtitles == [.init(language: "en", format: "srt", kind: "")])
     #expect(try await client.artwork(item.id) == poster)
     #expect(try await client.subtitles(item.id, index: 0, format: "srt").text(at: 1.5) == "A spoken line")
-    await #expect(throws: ZestError.notFound) { _ = try await client.artwork("../notes.txt") }
-    await #expect(throws: ZestError.notFound) { _ = try await client.subtitles(item.id, index: 1, format: "srt") }
+    await #expect(throws: ZestError.missing) { _ = try await client.artwork("../notes.txt") }
+    await #expect(throws: ZestError.missing) { _ = try await client.subtitles(item.id, index: 1, format: "srt") }
     try await client.progress(item.id, position: 1234.5, duration: 5000)
     let later = try await client.list()
     #expect(later.continue == [item.id] && later.items.first?.position == 1234.5 && later.items.first?.watched == false)
@@ -162,7 +181,7 @@ private final class Tap: Sendable {
     try await client.setWatched(item.id, true)
     let done = try await client.list()
     #expect(done.items.first?.watched == true && done.continue.isEmpty)
-    await #expect(throws: ZestError.notFound) { try await client.setWatched("nothing", true) }
+    await #expect(throws: ZestError.missing) { try await client.setWatched("nothing", true) }
     let asked = try await client.suggestions(item.id, query: "Heat 1995")
     #expect(asked.title == "Heat" && asked.year == 1995 && !asked.online && asked.file.hasSuffix(".mp4"))
     var id = Identification(kind: .tv); id.title = "Firefly"; id.season = 1; id.episode = 2
@@ -179,9 +198,15 @@ private final class Tap: Sendable {
     seek.setValue("bytes=2000000-2999999", forHTTPHeaderField: "Range")
     let (part, response) = try await URLSession.shared.data(for: seek)
     #expect((response as? HTTPURLResponse)?.statusCode == 206 && part == film[2_000_000..<3_000_000])
+    #expect(try await play.leadsElsewhere() == false)
+    for bad in ["rmra", "cmov"] {  // the same size, but sending the player to another address, or able to hide that it does
+        let file = try FileHandle(forWritingTo: media.appending(path: "Film.mp4"))
+        try file.seek(toOffset: UInt64(film.count - 34)); try file.write(contentsOf: Data(bad.utf8)); try file.close()
+        #expect(try await play.leadsElsewhere(), "\(bad) was missed")
+    }
     let stranger = try await URLSession.shared.data(from: url.deletingLastPathComponent().appending(path: "other")).1
     #expect((stranger as? HTTPURLResponse)?.statusCode == 404)
-    await #expect(throws: ZestError.notFound) { _ = try await client.read("../notes.txt", offset: 0, length: 10) }
+    await #expect(throws: ZestError.missing) { _ = try await client.read("../notes.txt", offset: 0, length: 10) }
 
     _ = try run(["revoke", String(try run(["devices"]).1.prefix(8))])
     await #expect(throws: ZestError.denied) { _ = try await client.list() }            // already connected

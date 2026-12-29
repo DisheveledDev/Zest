@@ -5,12 +5,12 @@
 #include <algorithm>
 #include <set>
 #include "catalog.hpp"
+#include "http.hpp"
 #include "sql.hpp"
 
 namespace zest {
 namespace {
 constexpr uint64_t kPiece = 64 << 10, kPieces = 16;
-std::string lower(std::string s) { for (auto& c : s) c = char(tolower(static_cast<unsigned char>(c))); return s; }
 }  // namespace
 
 // The size and 16 samples from start to end: about 1 MiB of reading for a file of any length.
@@ -62,8 +62,8 @@ void Catalog::hashFiles() {
   std::set<int64_t> changed;
   std::set<std::string> used;
   for (auto& m : moves) {
-    for (auto sql : {"INSERT OR IGNORE INTO identity SELECT ?1, kind, title, year, imdb, season, episode, last FROM identity WHERE item = ?2", "INSERT OR IGNORE INTO match SELECT ?1, imdb FROM match WHERE item = ?2"}) { Stmt q(db_, sql); q << m.id << m.old; q.step(); }
-    if (m.gone && used.insert(m.old).second) for (auto sql : {"UPDATE OR IGNORE progress SET item = ?1 WHERE item = ?2", "DELETE FROM progress WHERE item = ?2 AND ?1 <> ''", "DELETE FROM identity WHERE item = ?2 AND ?1 <> ''", "DELETE FROM match WHERE item = ?2 AND ?1 <> ''", "DELETE FROM file WHERE item = ?2 AND ?1 <> ''"}) { Stmt q(db_, sql); q << m.id << m.old; q.step(); }
+    for (auto sql : {"INSERT OR IGNORE INTO identity SELECT ?1, kind, title, year, imdb, season, episode, last FROM identity WHERE item = ?2", "INSERT OR IGNORE INTO match SELECT ?1, imdb FROM match WHERE item = ?2", "INSERT OR IGNORE INTO poster SELECT ?1, ref FROM poster WHERE item = ?2", "INSERT OR IGNORE INTO edited SELECT ?1, data FROM edited WHERE item = ?2"}) { Stmt q(db_, sql); q << m.id << m.old; q.step(); }
+    if (m.gone && used.insert(m.old).second) for (auto sql : {"UPDATE OR IGNORE progress SET item = ?1 WHERE item = ?2", "DELETE FROM progress WHERE item = ?2 AND ?1 <> ''", "DELETE FROM identity WHERE item = ?2 AND ?1 <> ''", "DELETE FROM match WHERE item = ?2 AND ?1 <> ''", "DELETE FROM poster WHERE item = ?2 AND ?1 <> ''", "DELETE FROM edited WHERE item = ?2 AND ?1 <> ''", "DELETE FROM file WHERE item = ?2 AND ?1 <> ''"}) { Stmt q(db_, sql); q << m.id << m.old; q.step(); }
     applyIdentity(m.id); changed.insert(m.library);
   }
   exec(db_, "INSERT INTO file(item, hash) SELECT id, hash FROM item WHERE hash <> '' AND true ON CONFLICT(item) DO UPDATE SET hash = excluded.hash");
@@ -163,9 +163,9 @@ Json Catalog::guess(const std::string& item, const std::string& kind, const std:
     std::stable_sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.first > b.first; });
     for (auto& b : v) if (near.size() < 5) near.push_back(b.second);
   }
-  bool online = false;
-  { Stmt q(db_, "SELECT online FROM library WHERE id = ?"); q << i["library"].get<int64_t>(); online = q.step() && q.num(0); }
-  return {{"guess", g}, {"title", title}, {"year", year}, {"file", file}, {"online", online && k != "home"}, {"suggestions", near}};
+  bool online = false, sharing = false;
+  { Stmt q(db_, "SELECT online, contribute FROM library WHERE id = ?"); q << i["library"].get<int64_t>(); if (q.step()) { online = q.num(0); sharing = online && q.num(1); } }
+  return {{"guess", g}, {"title", title}, {"year", year}, {"file", file}, {"online", online && k != "home"}, {"sharing", sharing && k != "home"}, {"suggestions", near}};
 }
 // The answer to an earlier search, for 30 days.
 std::optional<Json> Catalog::searched(const std::string& key) {
@@ -186,6 +186,14 @@ void Catalog::identify(const std::string& item, const Identification& d) {
     if (d.year && (d.year < 1870 || d.year > 2100)) throw Error("year");
     if (d.season < 0 || d.season > 9999 || d.episode < 0 || d.episode > 9999 || (d.last && (d.last <= d.episode || d.last > 9999))) throw Error("episode");
     if (!d.imdb.empty() && (!d.imdb.starts_with("tt") || d.imdb.size() < 9 || d.imdb.size() > 12 || d.imdb.find_first_not_of("0123456789", 2) != d.imdb.npos)) throw Error("imdb");
+    if (!d.image.empty() && (d.image.size() != 32 || d.image.find_first_not_of("0123456789abcdef") != d.image.npos)) throw Error("image");
+    if (d.edits) {
+      auto fine = [](const std::string& s, size_t most) { return s.size() <= most && std::none_of(s.begin(), s.end(), [](unsigned char c) { return c < 32 || c == 127; }); };
+      auto& e = *d.edits;
+      auto rating = e.at("rating").get<double>();
+      if (!fine(e.at("name"), 200) || !fine(e.at("certificate"), 20) || !(rating >= 0 && rating <= 10) || !e.at("genres").is_array() || e["genres"].size() > 20) throw Error("edits");
+      for (auto& g : e["genres"]) if (!fine(g.get<std::string>(), 40) || g == "") throw Error("edits");
+    }
   }
   std::lock_guard l(m_);
   auto all = items(std::nullopt, true);
@@ -208,12 +216,37 @@ void Catalog::identify(const std::string& item, const Identification& d) {
   auto each = [&](auto&& pick) { for (auto& i : all) if (i["library"] == library && pick(i)) { auto x = d; if (!keep) { if (d.kind == "home") x.title = fs::path(i["file"].get<std::string>()).stem().string(); else { x.season = i["season"]; x.episode = i["episode"]; x.last = i["last"]; } } set(i["id"], x); } };
   if (d.whole && one["kind"] == "tv" && one["show"] != "" && (keep || d.kind == "tv")) {
     // Every episode. With an ID the correction belongs to the series, so later episodes follow it.
-    if (!d.imdb.empty()) setShowMatch(library, lower(one["show"]), d.imdb);
+    if (!d.imdb.empty()) setShowMatch(library, one["show_key"], d.imdb);
     if (keep || d.imdb.empty() || titleKey(d.title) != titleKey(withoutYear(one["show"], one["show_year"]))) each([&](auto& i) { return i["show"] == one["show"]; });
   } else if (d.folder && (keep || d.kind == "home")) { set(item, d); each([&](auto& i) { return i["folder"] == one["folder"] && i["unsure"] != "" && i["id"] != item; }); }
   else set(item, d);
   if (!d.imdb.empty()) { Stmt q(db_, "DELETE FROM online WHERE data = '' AND (key = 'id|' || ?1 OR key LIKE 'idseason|' || ?1 || '|%')"); q << d.imdb; q.step(); }
   settleShows(library);
+  if (!d.image.empty() && (d.kind == "films" || d.kind == "tv")) {
+    std::string show;
+    { Stmt q(db_, "SELECT lower(show) FROM item WHERE id = ?"); q << item; if (q.step()) show = q.text(0); }
+    if (d.kind == "films") { Stmt q(db_, "REPLACE INTO poster VALUES(?, ?)"); q << item << d.image; q.step(); }
+    else if (!show.empty()) { Stmt q(db_, "REPLACE INTO show_poster VALUES(?, ?, ?)"); q << library << show << d.image; q.step(); }
+  }
+  if (d.edits && (d.kind == "films" || d.kind == "tv")) {
+    auto& e = *d.edits;
+    bool hidden = e.value("private", false), film = d.kind == "films";
+    Json mine{{"private", hidden}}, series{{"certificate", e["certificate"]}, {"genres", e["genres"]}};
+    if (film) { mine["title"] = d.title; mine["year"] = d.year; mine["rating"] = e["rating"]; mine.update(series); }
+    else if (!d.whole) { mine["title"] = e["name"]; mine["rating"] = e["rating"]; }
+    if (film || !d.whole) { Stmt q(db_, "REPLACE INTO edited VALUES(?, ?)"); q << item << mine.dump(); q.step(); }
+    else for (auto& i : all) if (i["library"] == library && i["show"] == one["show"]) {
+      Stmt q(db_, "INSERT INTO edited VALUES(?1, json_object('private', json(?2))) ON CONFLICT(item) DO UPDATE SET data = json_set(data, '$.private', json(?2))"); q << i["id"].get<std::string>() << (hidden ? "true" : "false"); q.step();
+    }
+    std::string show;
+    { Stmt q(db_, "SELECT lower(show) FROM item WHERE id = ?"); q << item; if (q.step()) show = q.text(0); }
+    // Kept for the series too, so that episodes added later follow it.
+    if (d.whole) series["private"] = hidden;
+    else { Stmt q(db_, "SELECT json_extract(data, '$.private') FROM edited_show WHERE library = ? AND show = ?"); q << library << show; series["private"] = q.step() && q.num(0) != 0; }
+    if (!film && !show.empty()) { Stmt q(db_, "REPLACE INTO edited_show VALUES(?, ?, ?)"); q << library << show << series.dump(); q.step(); }
+  }
+  // Pictures looked at but not chosen
+  exec(db_, "DELETE FROM picture WHERE ref NOT IN (SELECT ref FROM poster UNION SELECT ref FROM show_poster UNION SELECT coalesce(json_extract(data, '$.image'), '') FROM online WHERE data LIKE '{%')");
   t.commit();
   ++changes_;
 }
@@ -227,10 +260,72 @@ void Catalog::keepNames() {  // accepts every film whose only fault is a missing
 bool Catalog::forgetIdentity(const std::string& item) {
   std::lock_guard l(m_);
   Transaction t(db_);
-  for (auto sql : {"DELETE FROM identity WHERE item = ?", "DELETE FROM match WHERE item = ?"}) { Stmt q(db_, sql); q << item; q.step(); }
+  for (auto sql : {"DELETE FROM identity WHERE item = ?", "DELETE FROM match WHERE item = ?", "DELETE FROM poster WHERE item = ?", "DELETE FROM edited WHERE item = ?"}) { Stmt q(db_, sql); q << item; q.step(); }
   Stmt q(db_, "UPDATE item SET stamp = '' WHERE id = ?"); q << item; q.step();  // the next scan reads the name afresh
   bool known = sqlite3_changes(db_) > 0;
   t.commit();
   return known;
+}
+
+bool Catalog::setSharing(int64_t library, const std::string& what, bool on) {
+  if (what != "suggest" && what != "contribute" && what != "ai") throw Error("what");
+  std::lock_guard l(m_);
+  auto sql = "UPDATE library SET asked = 1, " + what + " = ? WHERE id = ? AND type <> 'home'";
+  Stmt q(db_, sql.c_str());
+  q << int64_t(on) << library; q.step();
+  bool known = sqlite3_changes(db_) > 0;
+  if (known && what == "ai" && on) exec(db_, "DELETE FROM online WHERE data = '' AND (key LIKE 'film|%' OR key LIKE 'series|%')");  // worth asking again
+  return known;
+}
+std::string Catalog::hashFor(const std::string& item) {
+  std::lock_guard l(m_);
+  Stmt q(db_, "SELECT item.hash FROM item JOIN library ON library.id = item.library WHERE item.id = ? AND library.online AND library.suggest AND item.kind <> 'home'"); q << item;
+  return q.step() ? q.text(0) : "";
+}
+// Personal videos never get this far, unless an earlier choice has to be taken back.
+std::optional<Catalog::Share> Catalog::toShare() {
+  std::lock_guard l(m_);
+  std::string secret;
+  { Stmt q(db_, "SELECT secret FROM own"); if (q.step()) secret = q.text(0); }
+  auto ask = [&](const std::string& item, int64_t library, const std::string& hash, const std::string& what, Json j) {
+    j["hash"] = hash; j["vote"] = hex(sha256(bytes(secret + hash)));
+    return Share{item, what, library, std::move(j)};
+  };
+  Stmt q(db_, "WITH i AS (SELECT item.id AS id, item.library AS library, item.hash AS hash, CASE item.kind WHEN '' THEN library.type ELSE item.kind END AS kind, item.season AS season, item.episode AS episode, item.last AS last, coalesce(match.imdb, show_match.imdb, nullif(identity.imdb, ''), '') AS imdb, "
+              "coalesce(edited.data, '') AS mine, coalesce(edited_show.data, '') AS series, coalesce(poster.ref, show_poster.ref, '') AS ref FROM item JOIN library ON library.id = item.library "
+              "LEFT JOIN match ON match.item = item.id LEFT JOIN identity ON identity.item = item.id LEFT JOIN edited ON edited.item = item.id LEFT JOIN poster ON poster.item = item.id LEFT JOIN show_match ON show_match.library = item.library AND show_match.show = lower(item.show) AND item.show <> '' "
+              "LEFT JOIN edited_show ON edited_show.library = item.library AND edited_show.show = lower(item.show) AND item.show <> '' LEFT JOIN show_poster ON show_poster.library = item.library AND show_poster.show = lower(item.show) AND item.show <> '' "
+              "WHERE library.contribute AND library.online AND item.hash <> '' AND coalesce(json_extract(edited.data, '$.private'), json_extract(edited_show.data, '$.private'), 0) = 0), "
+              "w AS (SELECT *, kind || '|' || imdb || '|' || season || '|' || episode || '|' || last || '|' || mine || '|' || series || '|' || ref AS what FROM i WHERE imdb <> '' AND (kind = 'films' OR (kind = 'tv' AND episode > 0))) "
+              "SELECT id, hash, kind, season, episode, last, imdb, what, mine, series, ref, library FROM w WHERE NOT EXISTS (SELECT 1 FROM sent WHERE sent.item = w.id AND sent.what = w.what AND sent.hash = w.hash) ORDER BY random() LIMIT 1");  // in no order, so that neighbours cannot be told to belong together
+  if (q.step()) {
+    bool tv = q.text(2) == "tv";
+    Json r{{"kind", q.text(2)}, {"imdb", q.text(6)}, {"season", tv ? q.num(3) : 0}, {"episode", tv ? q.num(4) : 0}, {"last", tv ? q.num(5) : 0}};
+    // Only choices from the fixed lists go with it. Anything typed stays here.
+    auto e = Json::parse(q.text(tv ? 9 : 8), nullptr, false);
+    auto in = [](const std::vector<std::string>& all, const std::string& x) { return std::find(all.begin(), all.end(), x) != all.end(); };
+    if (e.is_object()) {
+      if (auto c = e.value("certificate", ""); in(ageRatings(), c)) r["certificate"] = c;
+      Json g = Json::array(); for (auto& x : e.value("genres", Json::array())) if (in(genreNames(), x)) g.push_back(x);
+      if (!g.empty()) r["genres"] = g;
+    }
+    if (auto ref = q.text(10); !ref.empty()) r["image"] = ref;
+    return ask(q.text(0), q.num(11), q.text(1), q.text(7), r);
+  }
+  // Taken back when contributing is switched off or the library is removed, even if the file has gone since,
+  // and when the choice is undone, made private or changed to a personal video.
+  Stmt b(db_, "SELECT sent.item, sent.hash FROM sent LEFT JOIN library ON library.id = sent.library LEFT JOIN item ON item.id = sent.item LEFT JOIN match ON match.item = item.id LEFT JOIN identity ON identity.item = item.id LEFT JOIN edited ON edited.item = item.id LEFT JOIN show_match ON show_match.library = item.library AND show_match.show = lower(item.show) AND item.show <> '' "
+              "LEFT JOIN edited_show ON edited_show.library = item.library AND edited_show.show = lower(item.show) AND item.show <> '' "
+              "WHERE library.id IS NULL OR NOT library.contribute OR NOT library.online OR (item.id IS NOT NULL AND (coalesce(json_extract(edited.data, '$.private'), json_extract(edited_show.data, '$.private'), 0) = 1 OR item.kind = 'home' OR coalesce(match.imdb, show_match.imdb, nullif(identity.imdb, ''), '') = '')) LIMIT 1");
+  if (b.step()) return ask(b.text(0), 0, b.text(1), "", {{"kind", ""}, {"imdb", ""}, {"season", 0}, {"episode", 0}, {"last", 0}});
+  return std::nullopt;
+}
+void Catalog::shared(const Share& s) {
+  std::lock_guard l(m_);
+  auto hash = s.request.at("hash").get<std::string>();
+  // Taking it back covers every copy of the file. A copy that may still be shared is then sent again.
+  Stmt q(db_, s.what.empty() ? "DELETE FROM sent WHERE hash = ?" : "REPLACE INTO sent VALUES(?, ?, ?, ?)");
+  if (s.what.empty()) q << hash; else q << s.item << s.library << s.what << hash;
+  q.step();
 }
 }  // namespace zest

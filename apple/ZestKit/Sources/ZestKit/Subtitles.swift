@@ -17,7 +17,7 @@ public struct Subtitles: Sendable, Equatable {
         var lo = 0, hi = cues.count
         while lo < hi { let m = (lo + hi) / 2; if cues[m].start <= t { lo = m + 1 } else { hi = m } }
         var found: [String] = []
-        while lo > 0, cues[lo - 1].start >= t - longest { lo -= 1; if cues[lo].end > t { found.insert(cues[lo].text, at: 0) } }
+        while lo > 0, found.count < 8, cues[lo - 1].start >= t - longest { lo -= 1; if cues[lo].end > t { found.insert(cues[lo].text, at: 0) } }
         return found.isEmpty ? nil : found.joined(separator: "\n")
     }
 
@@ -36,7 +36,7 @@ public struct Subtitles: Sendable, Equatable {
     }
     private static func blocks(_ lines: [String]) -> [Cue] {
         var out: [Cue] = [], i = 0
-        while i < lines.count {
+        while i < lines.count, out.count < most {
             defer { i += 1 }
             guard let arrow = lines[i].range(of: "-->"), let a = time(lines[i][..<arrow.lowerBound]),
                   let b = lines[i][arrow.upperBound...].split(whereSeparator: \.isWhitespace).first.flatMap({ time($0) }) else { continue }
@@ -48,7 +48,7 @@ public struct Subtitles: Sendable, Equatable {
     }
     private static func ass(_ lines: [String]) -> [Cue] {
         var fields = ["layer", "start", "end", "style", "name", "marginl", "marginr", "marginv", "effect", "text"], events = false, out: [Cue] = []
-        for l in lines {
+        for l in lines where out.count < most {
             if l.hasPrefix("[") { events = l.lowercased().hasPrefix("[events]"); continue }
             guard events, let colon = l.firstIndex(of: ":") else { continue }
             let rest = l[l.index(after: colon)...]
@@ -61,8 +61,11 @@ public struct Subtitles: Sendable, Equatable {
         }
         return out
     }
-    private static func clean(_ s: String) -> String {
-        var t = s.replacingOccurrences(of: #"\{\\[^}]*\}|</?[a-zA-Z][^>]*>|<[0-9:.]+>"#, with: "", options: .regularExpression)
+    private static let most = 20_000  // more lines than any film has
+    private static func clean(_ long: some StringProtocol) -> String {
+        let s = String(long.prefix(1000))
+        // Each part stops at the next bracket, so text full of unfinished tags takes no longer than any other.
+        var t = s.replacingOccurrences(of: #"\{\\[^{}]*\}|</?[a-zA-Z][^<>]*>|<[0-9:.]+>"#, with: "", options: .regularExpression)
         for (a, b) in [("&lt;", "<"), ("&gt;", ">"), ("&nbsp;", " "), ("&lrm;", ""), ("&rlm;", ""), ("&amp;", "&")] { t = t.replacingOccurrences(of: a, with: b) }
         return t.trimmingCharacters(in: .whitespacesAndNewlines)
     }

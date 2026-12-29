@@ -1,19 +1,28 @@
 // The central Zest service. Two jobs that share a program but never share data:
 //  - registration: finds a server's current address from an ID that only its owner can work out
-//  - metadata: looks films and TV up in OMDb once, then answers from its own copy
+//  - metadata: looks films and TV up in OMDb and in free databases once, then answers from its own copy.
+//    A title or article none of them explains can be read by DeepSeek, which is sent that text and nothing else.
+//    It also holds what people have chosen to share about which film or episode a file is
 // It never logs requests and never stores who made them. A metadata request that carries an ID is refused.
+#include <arpa/inet.h>
 #include <openssl/ssl.h>
 #include <unistd.h>
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <csignal>
 #include <fstream>
 #include <iostream>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <sstream>
+#include <thread>
 #include "http.hpp"
 #include "zest/registration.hpp"
 #include "server.hpp"
+#include "reader.hpp"
+#include "sources.hpp"
 #include "store.hpp"
 using namespace zest;
 
@@ -21,12 +30,23 @@ namespace {
 using Clock = std::chrono::steady_clock;
 constexpr int64_t kRefresh = 180 * 86400, kRetryMissing = 7 * 86400;
 
+// Who limits apply to. One home or company has far more IPv6 addresses than anyone could count, so those go by network.
+std::string network(const std::string& peer, size_t bits = 56) {
+  auto four = peer.starts_with("::ffff:") ? peer.substr(7) : peer;
+  in6_addr a{};
+  if (four.find(':') == four.npos || ::inet_pton(AF_INET6, four.c_str(), &a) != 1) return four;
+  std::fill(a.s6_addr + bits / 8, a.s6_addr + 16, uint8_t(0));
+  char s[INET6_ADDRSTRLEN] = "";
+  ::inet_ntop(AF_INET6, &a, s, sizeof s);
+  return s;
+}
+
 class Limiter {  // addresses are held in memory only, and forgotten
  public:
   bool allow(const std::string& peer, size_t limit, std::chrono::seconds window) {
     std::lock_guard l(m_);
     auto now = Clock::now();
-    if (now - started_ > window) { seen_.clear(); started_ = now; }
+    if (now - started_ > window || seen_.size() > 100000) { seen_.clear(); started_ = now; }
     return ++seen_[peer] <= limit;
   }
  private:
@@ -35,16 +55,39 @@ class Limiter {  // addresses are held in memory only, and forgotten
   std::map<std::string, size_t> seen_;
 };
 
-struct Settings { std::string key, upstream = "https://www.omdbapi.com/", ca; int daily = 1000; size_t perMinute = 120, newPerDay = 300; };
+// How many questions are waiting for another service. Without a limit, one visitor asking for slow things could take up every connection.
+class Waiting {
+ public:
+  class Place {
+   public:
+    Place(Waiting& w, std::string who, size_t each, size_t all) : w_(w), who_(std::move(who)) {
+      std::lock_guard l(w_.m_);
+      if (w_.all_ >= all || w_.by_[who_] >= each) { if (!w_.by_[who_]) w_.by_.erase(who_); throw Refuse{503, "busy"}; }
+      ++w_.all_; ++w_.by_[who_];
+    }
+    ~Place() { std::lock_guard l(w_.m_); --w_.all_; if (!--w_.by_[who_]) w_.by_.erase(who_); }
+    Place(const Place&) = delete;
+   private:
+    Waiting& w_;
+    std::string who_;
+  };
+ private:
+  std::mutex m_;
+  size_t all_ = 0;
+  std::map<std::string, size_t> by_;
+};
+
+struct Settings { std::string key, upstream = "https://www.omdbapi.com/", ca; int daily = 1000; size_t perMinute = 120, newPerDay = 300, webPerDay = 6000, readsPerDay = 200, votesPerFile = 1; Sources::Options web; Reader::Options ai; };
 
 class Central {
  public:
-  Central(Store& s, Settings o) : store_(s), o_(std::move(o)) {}
+  Central(Store& s, Settings o) : store_(s), o_(std::move(o)), sources_(o_.web), reader_(s, o_.ai) {}
   Response handle(const Request& r) {
-    if (!minute_.allow(r.peer, o_.perMinute, std::chrono::seconds(60))) throw Refuse{429, "too_many"};
+    const auto who = network(r.peer);
+    if (!minute_.allow(who, o_.perMinute, std::chrono::seconds(60))) throw Refuse{429, "too_many"};
     if (r.method == "GET" && r.path == "/v1/key" && r.query.empty()) return jsonResponse(keys().first->publicPart());
     if (r.method != "POST" || r.path != "/v1/message" || !r.query.empty()) throw Refuse{404, "not_found"};
-    auto e = Json::parse(r.body, nullptr, false);
+    auto e = parseJson(r.body);
     if (!e.is_object() || !e.value("key", Json()).is_string()) throw Refuse{400, "bad_request"};
     auto [now, before] = keys();
     auto key = e["key"] == now->id() ? now : before && e["key"] == before->id() ? before : nullptr;
@@ -53,39 +96,296 @@ class Central {
     try { q = key->open(e); } catch (const Error&) { throw Refuse{400, "bad_request"}; }
     // From here on every answer, including errors, goes back encrypted.
     Json out;
-    try { out = {{"status", 200}, {"body", answer(q.first.at("do").get<std::string>(), q.first.at("body"), r.peer)}}; }
+    try { out = {{"status", 200}, {"body", answer(q.first.at("do").get<std::string>(), q.first.at("body"), r.peer, who)}}; }
     catch (const Refuse& x) { out = {{"status", x.status}, {"body", {{"error", x.code}}}}; }
     catch (const Json::exception&) { out = {{"status", 400}, {"body", {{"error", "bad_request"}}}}; }
     catch (const std::exception&) { out = {{"status", 500}, {"body", {{"error", "server"}}}}; }
     return jsonResponse(sealReply(q.second, out));
   }
  private:
-  Json answer(const std::string& what, const Json& in, const std::string& peer) {
+  Json answer(const std::string& what, const Json& in, const std::string& address, const std::string& peer) {
     if (!in.is_object()) throw Refuse{400, "bad_request"};
     if (what == "register") return registerAddress(in);
     if (what == "locate") return {{"record", store_.locate(b64(blob(in, "lookup_id", 32)))}};
     // A server behind a router cannot see its own public address.
-    if (what == "address") return {{"address", peer.starts_with("::ffff:") ? peer.substr(7) : peer}};
+    if (what == "address") return {{"address", address.starts_with("::ffff:") ? address.substr(7) : address}};
+    if (what == "shared" || what == "share") return answerShared(what, in, network(address, 48));
     if (what != "metadata") throw Refuse{404, "not_found"};
-    auto q = parse(in);
-    auto hit = store_.get(q.key);
-    auto fresh = [](const Store::Entry& e) { return e.age < (e.data.empty() ? kRetryMissing : kRefresh); };
+    return metadata(parse(in), peer);
+  }
+  Json answerShared(const std::string& what, const Json& in, const std::string& peer) {
+    auto only = [&](std::initializer_list<std::string> keys) { for (auto& [k, _] : in.items()) if (std::find(keys.begin(), keys.end(), k) == keys.end()) throw Refuse{400, "bad_request"}; };
+    auto hexText = [&](const char* k, size_t size) { auto s = in.at(k).get<std::string>(); if (s.size() != size || s.find_first_not_of("0123456789abcdef") != s.npos) throw Refuse{400, "bad_request"}; return s; };
+    if (what == "shared") {  // only the start of a hash is asked for, and the server picks its own file from the answers
+      only({"prefix"});
+      Json out = Json::array();
+      for (auto& x : store_.shared(hexText("prefix", 5))) {
+        out.push_back({{"hash", x.hash}, {"kind", x.kind}, {"imdb", x.imdb}, {"season", x.season}, {"episode", x.episode}, {"last", x.last}, {"servers", x.servers}});
+        if (auto e = Json::parse(x.extra, nullptr, false); e.is_object()) out.back().update(e);
+        if (!x.title.empty()) { out.back()["title"] = x.title; out.back()["year"] = x.year; }
+      }
+      return {{"files", out}};
+    }
+    only({"hash", "vote", "kind", "imdb", "season", "episode", "last", "certificate", "genres", "image"});
+    if (!shares_.allow(peer, 5000, std::chrono::hours(24)) || !allShares_.allow("", 100000, std::chrono::hours(24))) throw Refuse{503, "busy"};
+    auto hash = hexText("hash", 64), vote = hexText("vote", 64), imdb = in.at("imdb").get<std::string>();
+    if (imdb.empty()) { store_.unshare(hash, vote); votes_.forget(peer + hash, vote); return Json::object(); }
+    Store::Shared x{hash, in.at("kind"), imdb, in.at("season"), in.at("episode"), in.at("last"), 0};
+    auto fine = [](int64_t n) { return n >= 0 && n <= 9999; };
+    if ((x.kind != "films" && x.kind != "tv") || !validId(imdb) || !fine(x.season) || !fine(x.episode) || !fine(x.last)) throw Refuse{400, "bad_request"};
+    // Only words from fixed lists and pictures this service has offered, so no one can put text of their own in front of other people.
+    auto known = [](const std::vector<std::string>& all, const std::string& v) { if (std::find(all.begin(), all.end(), v) == all.end()) throw Refuse{400, "bad_request"}; };
+    Json extra = Json::object();
+    if (in.contains("certificate")) { known(ageRatings(), in["certificate"]); extra["certificate"] = in["certificate"]; }
+    if (in.contains("genres")) { if (!in["genres"].is_array() || in["genres"].size() > 20) throw Refuse{400, "bad_request"}; for (auto& g : in["genres"]) known(genreNames(), g); extra["genres"] = in["genres"]; }
+    if (in.contains("image") && store_.get("offer|" + hexText("image", 32))) extra["image"] = in["image"];
+    if (!extra.empty()) x.extra = extra.dump();  // blank sorts first, so an answer with details is the one passed on
+    // One household, one say about a file each day. More are dropped without a word: a home may have two servers, and neither has done wrong.
+    if (votes_.allow(peer + hash, vote, o_.votesPerFile)) store_.share(x, vote);
+    return Json::object();
+  }
+  struct Query { std::string key, type, params, title, imdb; int64_t year = 0, season = 0; bool ai = false; };
+  // What one source said. Null if it has no answer; `trouble` if it could not be asked.
+  struct Part { Json data; std::optional<Refuse> trouble; };
+  using Locks = std::array<std::mutex, 32>;
+  Part cached(const std::string& key, const std::string& peer, Locks& locks, const std::function<std::string()>& ask, int64_t retry = kRetryMissing) {
+    auto hit = store_.get(key);
+    auto fresh = [&](const Store::Entry& e) { return e.age < (e.data.empty() ? retry : kRefresh); };
+    Part p;
     if (!hit || !fresh(*hit)) {
-      std::lock_guard one(upstream_);  // one at a time, so the same title is never fetched twice
-      hit = store_.get(q.key);
+      std::optional<Waiting::Place> place;
+      try { place.emplace(waiting_, peer, 12, 60); } catch (const Refuse& r) { p.trouble = r; }
+      if (place) {
+      std::lock_guard one(locks[std::hash<std::string>()(key) % locks.size()]);  // the same title is never fetched twice at once
+      hit = store_.get(key);
       if (!hit || !fresh(*hit)) {
-        // Old details are better than none if the key has run out or OMDb is down.
-        try { store_.put(q.key, ask(q, peer)); hit = store_.get(q.key); }
-        catch (const Refuse&) { if (!hit || hit->data.empty()) throw; }
-        catch (const std::exception&) { if (!hit || hit->data.empty()) throw Refuse{503, "busy"}; }
+        // Old details are better than none if the key has run out or a source is down.
+        try {
+          if (!allNew_.allow("", 100000, std::chrono::hours(24))) throw Refuse{503, "busy"};
+          store_.put(key, ask()); hit = store_.get(key);
+        }
+        catch (const Refuse& r) { p.trouble = r; }
+        catch (const std::exception&) { p.trouble = Refuse{503, "busy"}; }
+      }
       }
     }
-    if (hit->data.empty()) return {{"found", false}};
-    return {{"found", true}, {"data", Json::parse(hit->data)}};
+    if (hit && !hit->data.empty()) { p.data = Json::parse(hit->data); p.trouble.reset(); }
+    return p;
+  }
+  Part web(const std::string& key, const std::string& peer, const std::function<Json()>& ask) {
+    return cached("web|" + key, peer, web_, [&] {
+      if (!webDay_.allow(peer, o_.webPerDay, std::chrono::hours(24))) throw Refuse{503, "busy"};
+      auto j = ask();
+      return j.is_null() ? std::string() : j.dump(-1, ' ', false, Json::error_handler_t::replace);
+    });
+  }
+  // Only for what no database could answer, and kept for good, so a question is paid for once.
+  Part read(const std::string& key, const std::string& peer, const std::function<Json()>& ask) {
+    if (!reader_.on()) return {};
+    return cached("ai|" + key, peer, reads_, [&] {
+      if (!readDay_.allow(peer, o_.readsPerDay, std::chrono::hours(24))) throw Refuse{503, "busy"};
+      auto j = ask();
+      return j.is_null() ? std::string() : j.dump(-1, ' ', false, Json::error_handler_t::replace);
+    }, kRefresh);
+  }
+  // What a title nobody knows might be, once a database has confirmed that it exists. `sure`: it plainly fits the name.
+  struct Guess { Json data{}; bool sure = false; std::optional<Refuse> trouble{}; };
+  Guess guess(bool series, const Query& q, const std::string& peer) {
+    auto p = read(std::string("name|") + (series ? "tv|" : "films|") + lower(q.title) + "|" + std::to_string(q.year), peer, [&] { return reader_.name(series, q.title, q.year); });
+    if (p.data.is_null()) return {nullptr, false, p.trouble};
+    auto title = text(p.data, "title"); int64_t year = p.data.value("year", int64_t(0));
+    if (lower(title) == lower(q.title) && (year == q.year || !year)) return {};
+    auto type = series ? "series" : "film";
+    auto found = metadata(parse({{"type", type}, {"title", title}, {"year", year}}), peer);
+    if (!found.value("found", false) && year) found = metadata(parse({{"type", type}, {"title", title}, {"year", 0}}), peer);  // it is often a year out
+    if (!found.value("found", false) || text(found["data"], "title").empty()) return {};
+    Guess g{found["data"]};
+    int64_t made = g.data.value("year", int64_t(0));
+    g.sure = readsAs(q.title, text(g.data, "title")) && (!q.year || !made || std::abs(made - q.year) <= 1);
+    g.data["read"] = true;
+    g.data["sources"].push_back("AI");
+    return g;
+  }
+  // Genres and a short description, read from a public article when no source lists them.
+  bool describe(Json& data, const std::string& article, bool intro, const std::string& peer, std::optional<Refuse>& trouble) {
+    if (!reader_.on()) return false;
+    std::string about;
+    if (intro) { auto p = web("plot|" + article, peer, [&]() -> Json { auto s = sources_.plot(article); return s.empty() ? Json() : Json{{"plot", s}}; }); if (!p.data.is_null()) about = text(p.data, "plot"); trouble = p.trouble; }
+    bool story = !about.empty(), kinds = data.value("genres", Json::array()).empty();
+    if (!story && kinds) about = text(data, "summary");
+    if (about.size() < 40) return false;
+    auto p = read("about|" + hex(sha256(bytes(about))).substr(0, 40), peer, [&] { return reader_.about(about); });
+    if (p.trouble) trouble = p.trouble;
+    if (p.data.is_null()) return false;
+    bool used = false;
+    if (kinds && !p.data["genres"].empty()) { data["genres"] = p.data["genres"]; used = true; }
+    if (story && text(p.data, "summary").size() > 30) { data["summary"] = p.data["summary"]; used = true; }
+    return used;
+  }
+  Part omdb(const Query& q, const std::string& peer) { return cached(q.key, peer, upstream_, [&] { return ask(q, peer); }); }
+  // An ID is certain, so it comes before the title.
+  Part series(const std::string& imdb, const std::string& title, int64_t year, const std::string& peer) {
+    Part p;
+    if (!imdb.empty()) p = web("seriesid|" + imdb, peer, [&] { return sources_.seriesById(imdb); });
+    if (p.data.is_null() && !p.trouble && !title.empty()) p = web("series|" + lower(title) + "|" + std::to_string(year), peer, [&] { return sources_.seriesByTitle(title, year); });
+    if (p.data.is_null() && !p.trouble && !title.empty()) p = web("seriespage|" + lower(title) + "|" + std::to_string(year), peer, [&] { return sources_.filmByTitle(title, year, true); });
+    return p;
+  }
+  Part film(const std::string& imdb, const std::string& title, int64_t year, const std::string& peer) {
+    Part p;
+    if (!imdb.empty()) p = web("filmid|" + imdb, peer, [&] { return sources_.filmById(imdb); });
+    if (p.data.is_null() && !p.trouble && !title.empty()) p = web("film|" + lower(title) + "|" + std::to_string(year), peer, [&] { return sources_.filmByTitle(title, year); });
+    return p;
+  }
+  Part episodes(const Part& show, const std::string& peer) {
+    if (show.data.is_null() || !show.data.value("tvmaze", int64_t(0))) return {nullptr, show.trouble};
+    auto id = show.data["tvmaze"].get<int64_t>();
+    return web("episodes|" + std::to_string(id), peer, [&] { return sources_.episodes(id); });
+  }
+  static bool blank(const Json& j) { return j.is_null() || j == "" || j == 0 || j == 0.0 || ((j.is_array() || j.is_object()) && j.empty()); }
+  Json reply(const Part& a, const Part& b, Json data, bool web = true) {
+    if (data.is_null()) { if (a.trouble && !(web && a.trouble->code == "no_key")) throw *a.trouble; if (b.trouble) throw *b.trouble; return {{"found", false}}; }
+    Json r{{"found", true}, {"data", std::move(data)}};
+    // Something is missing for now, so it is worth asking again soon. A service without an OMDb key never has more to give.
+    if ((a.trouble && a.trouble->code != "no_key") || b.trouble) r["partial"] = true;
+    return r;
+  }
+  std::string offer(const std::string& address) {  // stands for a picture this service has found
+    auto ref = hex(sha256(bytes(address))).substr(0, 32);
+    if (!store_.get("offer|" + ref)) store_.put("offer|" + ref, address);
+    return ref;
+  }
+  static void unkept() { std::cerr << "a title could not be written to the titles table\n"; }  // the answer is still good, and the log never says which title
+  // Files the answer under its IMDb number, beside the hashes of its files.
+  Json kept(Json r, const std::string& asked) {
+    auto& d = r["data"];
+    auto imdb = text(d, "imdb"), kind = text(d, "kind"), title = text(d, "title");
+    if (kind.empty()) kind = asked == "film" ? "movie" : asked;
+    if (validId(imdb) && !title.empty() && (kind == "movie" || kind == "series"))
+      try { store_.keep({{imdb, kind == "series" ? "tv" : "films", title, d.dump(-1, ' ', false, Json::error_handler_t::replace), 0, 0, d.value("year", int64_t(0))}}, r.contains("partial")); } catch (const std::exception&) { unkept(); }
+    return r;
+  }
+  Json keptEpisodes(Json r, const std::string& imdb, int64_t season) {
+    if (!validId(imdb) || !r.value("found", false)) return r;
+    std::vector<Store::Title> all;
+    for (auto e : r["data"]["episodes"]) {
+      auto s = season ? season : e.value("season", int64_t(0)), n = e.value("episode", int64_t(0));
+      if (s < 0 || s > 9999 || n < 1 || n > 9999 || text(e, "title").empty() || all.size() >= 2000) continue;
+      e["sources"] = r["data"]["sources"];
+      all.push_back({imdb, "tv", text(e, "title"), e.dump(-1, ' ', false, Json::error_handler_t::replace), s, n, 0});
+    }
+    try { store_.keep(all, r.contains("partial")); } catch (const std::exception&) { unkept(); }
+    return r;
+  }
+  Json metadata(const Query& q, const std::string& peer) {
+    if (q.type == "pictures") {  // posters to choose from
+      bool tv = q.params == "series";
+      auto known = tv ? series(q.imdb, q.title, q.year, peer) : film(q.imdb, q.title, q.year, peer);
+      Part more;
+      if (int64_t id = tv && !known.data.is_null() ? known.data.value("tvmaze", int64_t(0)) : 0) { more = web("pictures|" + std::to_string(id), peer, [&] { return Json{{"pictures", sources_.seriesPictures(id)}}; }); }
+      if (!tv) more = web("pictures|film|" + lower(q.title) + "|" + std::to_string(q.year), peer, [&] { return Json{{"pictures", sources_.filmPictures(q.title, q.year)}}; });
+      Json all = Json::array();
+      std::set<std::string> seen;
+      auto add = [&](const std::string& address, const std::string& from) { if (!address.empty() && seen.insert(address).second && all.size() < 12) all.push_back({{"image", offer(address)}, {"from", from}}); };
+      if (!known.data.is_null()) add(text(known.data, "image"), tv && known.data.value("tvmaze", int64_t(0)) ? "TVmaze" : "Wikimedia Commons");
+      if (!more.data.is_null()) for (auto& p : more.data["pictures"]) add(p["address"], p["from"]);
+      return reply(known, more, all.empty() ? Json() : Json{{"pictures", all}});
+    }
+    if (q.type == "image") {  // only pictures this service has itself suggested, so it cannot be made to fetch anything else
+      auto offer = store_.get("offer|" + q.title);
+      if (!offer) return {{"found", false}};
+      auto p = web("image|" + q.title, peer, [&]() -> Json { auto b = sources_.picture(offer->data); return b.empty() ? Json() : Json{{"picture", b64(bytes(b))}}; });
+      return reply({}, p, p.data);
+    }
+    if (q.type == "episodes") {
+      auto known = q.imdb.empty() ? store_.get("series|" + lower(q.title) + "|" + std::to_string(q.year)) : std::nullopt;
+      auto id = q.imdb.empty() && known && !known->data.empty() ? text(Json::parse(known->data), "imdb") : q.imdb;
+      auto show = series(id, q.title, q.year, peer), p = episodes(show, peer);
+      if (!p.data.is_null()) p.data["sources"] = {"TVmaze"};
+      return keptEpisodes(reply({}, p, p.data), id.empty() && !show.data.is_null() ? text(show.data, "imdb") : id, 0);
+    }
+    auto a = omdb(q, peer);
+    Part b;
+    if (q.type == "search") {
+      bool tv = q.params.find("type=series") != std::string::npos;
+      Json all = a.data.is_null() ? Json::array() : a.data["results"];
+      auto same = [](const Json& x, const Json& y) { return x["imdb"] != "" && y["imdb"] != "" ? x["imdb"] == y["imdb"] : sameTitle(x["title"], y["title"]) == 3 && (x["year"] == y["year"] || x["year"] == 0 || y["year"] == 0); };
+      auto add = [&](const Part& p) { if (!p.data.is_null()) for (auto x : p.data["results"]) if (all.size() < 15 && std::none_of(all.begin(), all.end(), [&](auto& y) { return same(x, y); })) { x.erase("item"); all.push_back(x); } };
+      auto list = [&](Json r) { return r.empty() ? Json() : Json{{"results", r}}; };
+      if (tv) add(b = web(q.key, peer, [&] { return list(sources_.searchSeries(q.title)); }));
+      if (!tv || all.size() < 3) { auto c = web("wd" + q.key, peer, [&] { return list(sources_.searchFilms(q.title, tv)); }); add(c); if (c.trouble) b.trouble = c.trouble; }
+      // The likeliest first, whichever source it came from.
+      auto fit = [&](const Json& x) { return (sameTitle(q.title, x["title"]) == 3 ? 2 : 0) + (q.year && std::abs(x["year"].get<int64_t>() - q.year) <= 1 ? 1 : 0); };
+      std::stable_sort(all.begin(), all.end(), [&](auto& x, auto& y) { return fit(x) > fit(y); });
+      if (q.ai && std::none_of(all.begin(), all.end(), [&](auto& x) { return sameTitle(q.title, x["title"]) >= 2; })) {
+        auto g = guess(tv, q, peer);
+        if (g.trouble) b.trouble = g.trouble;
+        if (!g.data.is_null()) {
+          Json x{{"title", g.data["title"]}, {"year", g.data.value("year", 0)}, {"imdb", text(g.data, "imdb")}, {"read", true}};
+          all.erase(std::remove_if(all.begin(), all.end(), [&](auto& y) { return same(x, y); }), all.end());
+          all.insert(all.begin(), x);
+        }
+      }
+      return reply(a, b, all.empty() ? Json() : Json{{"results", all}});
+    }
+    if (q.type == "season") {
+      auto known = q.imdb.empty() ? store_.get("series|" + lower(q.title) + "|" + std::to_string(q.year)) : std::nullopt;
+      auto id = q.imdb.empty() && known && !known->data.empty() ? text(Json::parse(known->data), "imdb") : q.imdb;
+      auto show = series(id, q.title, q.year, peer);
+      b = episodes(show, peer);
+      Json used = Json::array();
+      if (!a.data.is_null()) used.push_back("OMDb");
+      if (!b.data.is_null()) for (auto& e : b.data["episodes"]) {
+        if (e["season"] != q.season) continue;
+        if (a.data.is_null()) a.data = {{"episodes", Json::array()}};
+        auto& all = a.data["episodes"];
+        auto same = std::find_if(all.begin(), all.end(), [&](auto& x) { return x["episode"] == e["episode"]; });
+        auto x = e; x.erase("season");
+        if (same == all.end()) { x["imdb"] = ""; all.push_back(x); }
+        else { for (auto& [k, v] : x.items()) if (!same->contains(k) || blank((*same)[k])) (*same)[k] = v; if (text(*same, "title").starts_with("Episode ")) (*same)["title"] = x["title"]; }
+        if (used.empty() || used.back() != "TVmaze") used.push_back("TVmaze");
+      }
+      if (!a.data.is_null()) a.data["sources"] = used;
+      return keptEpisodes(reply(a, b, a.data), id.empty() && !show.data.is_null() ? text(show.data, "imdb") : id, q.season);
+    }
+    auto id = a.data.is_null() ? q.imdb : text(a.data, "imdb"), kind = a.data.is_null() ? "" : text(a.data, "kind");
+    if (q.type == "series" || kind == "series") b = series(id, q.title, q.year, peer);
+    else if (q.type == "film" || kind == "movie") b = film(id, q.title, q.year, peer);
+    else if (q.type == "id" && kind.empty()) { b = series(id, "", 0, peer); if (b.data.is_null() && !b.trouble) b = film(id, "", 0, peer); }
+    Json used = Json::array();
+    if (a.data.is_null() && b.data.is_null() && q.ai && (q.type == "film" || q.type == "series") && (!a.trouble || a.trouble->code == "no_key") && !b.trouble) {
+      auto g = guess(q.type == "series", q, peer);
+      if (g.trouble) return {{"found", false}, {"partial", true}};  // the databases have answered; only the last resort has not
+      return g.sure ? Json{{"found", true}, {"data", g.data}} : Json{{"found", false}};
+    }
+    if (!a.data.is_null()) used.push_back("OMDb");
+    std::string article;
+    bool intro = false;  // the summary is only the start of an article
+    if (!b.data.is_null()) {
+      auto image = text(b.data, "image");
+      auto from = b.data.value("from", Json::array());
+      article = text(b.data, "article");
+      intro = !article.empty() && (a.data.is_null() || blank(a.data["summary"]));
+      for (auto k : {"from", "tvmaze", "image", "article"}) b.data.erase(k);
+      bool gave = a.data.is_null();
+      if (gave) a.data = b.data;
+      else for (auto& [k, v] : b.data.items()) if (!blank(v) && (!a.data.contains(k) || blank(a.data[k]))) { a.data[k] = v; gave = true; }
+      if (!image.empty()) {
+        a.data["image"] = offer(image); gave = true;
+      }
+      if (gave) for (auto& f : from) used.push_back(f);
+    }
+    if (!a.data.is_null()) { std::optional<Refuse> t; if (describe(a.data, article, intro, peer, t)) used.push_back("AI"); if (t && !b.trouble) b.trouble = t; }
+    if (!a.data.is_null()) a.data["sources"] = used;
+    auto r = reply(a, b, a.data);
+    return r.value("found", false) ? kept(std::move(r), q.type) : r;
   }
   Store& store_;
   Settings o_;
-  std::mutex upstream_, keyLock_;
+  Sources sources_;
+  Reader reader_;
+  Locks upstream_, web_, reads_;
+  std::mutex keyLock_;
   std::shared_ptr<CentralKey> now_, before_;
   Clock::time_point made_;
   // Held in memory only and replaced daily, so messages recorded today cannot be opened with a key stolen later.
@@ -96,8 +396,29 @@ class Central {
     else if (age > std::chrono::hours(1)) before_ = nullptr;
     return {now_, before_};
   }
-  Limiter minute_, day_;
-  struct Query { std::string key, type, params; int64_t year = 0, season = 0; };
+  Limiter minute_, day_, webDay_, shares_, readDay_, allShares_, allNew_;
+  Waiting waiting_;
+  class Votes {  // which votes each network has given today, as a hash of the two, in memory only
+   public:
+    bool allow(const std::string& about, const std::string& vote, size_t limit) {
+      std::lock_guard l(m_);
+      if (Clock::now() - started_ > std::chrono::hours(24) || given_.size() > 200000) { given_.clear(); started_ = Clock::now(); }
+      auto& g = given_[key(about)];
+      if (g.count(key(vote))) return true;
+      if (g.size() >= limit) return false;
+      g.insert(key(vote));
+      return true;
+    }
+    void forget(const std::string& about, const std::string& vote) {
+      std::lock_guard l(m_);
+      if (auto i = given_.find(key(about)); i != given_.end()) i->second.erase(key(vote));
+    }
+   private:
+    static std::string key(const std::string& s) { auto h = sha256(bytes(s)); return {h.begin(), h.begin() + 16}; }
+    std::mutex m_;
+    Clock::time_point started_ = Clock::now();
+    std::map<std::string, std::set<std::string>> given_;
+  } votes_;
 
   static Bytes blob(const Json& in, const char* k, size_t size) {
     Bytes b;
@@ -121,27 +442,42 @@ class Central {
     Query q;
     q.type = in.at("type").get<std::string>();
     // Refuse anything unexpected, so a future mistake cannot quietly send us private data.
-    for (auto& [k, v] : in.items()) if (k != "type" && k != "title" && k != "year" && k != "season" && k != "imdb" && !(k == "kind" && q.type == "search")) throw Refuse{400, "bad_request"};
-    if (q.type == "id") {
-      auto id = in.at("imdb").get<std::string>();
-      if (!validId(id)) throw Refuse{400, "bad_request"};
-      q.key = "id|" + id; q.params = "i=" + id;
+    for (auto& [k, v] : in.items()) if (k != "type" && k != "title" && k != "year" && k != "season" && k != "imdb" && !(k == "ai" && (q.type == "film" || q.type == "series" || q.type == "search")) && !(k == "image" && q.type == "image") && !(k == "kind" && (q.type == "search" || q.type == "pictures"))) throw Refuse{400, "bad_request"};
+    if (q.type == "image") {
+      q.title = in.at("image").get<std::string>();
+      if (in.size() != 2 || q.title.size() != 32 || q.title.find_first_not_of("0123456789abcdef") != q.title.npos) throw Refuse{400, "bad_request"};
       return q;
     }
-    if (q.type != "film" && q.type != "series" && q.type != "season" && q.type != "search") throw Refuse{400, "bad_request"};
+    if (q.type == "id" || (q.type == "episodes" && in.contains("imdb"))) {
+      auto id = in.at("imdb").get<std::string>();
+      if (!validId(id)) throw Refuse{400, "bad_request"};
+      if (q.type == "episodes" && in.contains("title")) throw Refuse{400, "bad_request"};
+      q.key = "id|" + id; q.params = "i=" + id; q.imdb = id;
+      return q;
+    }
+    if (q.type != "film" && q.type != "series" && q.type != "season" && q.type != "episodes" && q.type != "pictures" && q.type != "search") throw Refuse{400, "bad_request"};
     if (q.type == "season" && in.contains("imdb")) {  // a series corrected by hand
       auto id = in.at("imdb").get<std::string>();
       if (!validId(id) || in.contains("title")) throw Refuse{400, "bad_request"};
       q.season = in.at("season").get<int64_t>();
       if (q.season < 1 || q.season > 200) throw Refuse{400, "bad_request"};
+      q.imdb = id;
       q.key = "idseason|" + id + "|" + std::to_string(q.season); q.params = "i=" + id + "&Season=" + std::to_string(q.season);
       return q;
     }
     auto title = in.at("title").get<std::string>();
     if (title.empty() || title.size() > 200) throw Refuse{400, "bad_request"};
     for (unsigned char c : title) if (c < 32 || c == 127) throw Refuse{400, "bad_request"};
+    q.title = title;
+    q.ai = in.value("ai", false);
     q.year = in.value("year", int64_t(0));
     if (q.year && (q.year < 1870 || q.year > 2100)) throw Refuse{400, "bad_request"};
+    if (q.type == "pictures") {
+      q.params = in.at("kind").get<std::string>();
+      q.imdb = in.value("imdb", "");
+      if ((q.params != "film" && q.params != "series") || (!q.imdb.empty() && !validId(q.imdb))) throw Refuse{400, "bad_request"};
+      return q;
+    }
     if (q.type == "search") {  // several titles to choose from
       auto kind = in.at("kind").get<std::string>();
       if (kind != "film" && kind != "series") throw Refuse{400, "bad_request"};
@@ -161,8 +497,8 @@ class Central {
   std::string ask(const Query& q, const std::string& peer) {
     if (o_.key.empty()) throw Refuse{503, "no_key"};
     if (!day_.allow(peer, o_.newPerDay, std::chrono::hours(24)) || !store_.spend(o_.daily)) throw Refuse{503, "busy"};
-    auto r = fetch("GET", o_.upstream + "?apikey=" + o_.key + "&plot=short&r=json&" + q.params, "", {o_.ca, ""});
-    auto j = Json::parse(r.body, nullptr, false);
+    auto r = fetch("GET", o_.upstream + "?apikey=" + o_.key + "&plot=short&r=json&" + q.params, "", {.ca = o_.ca});
+    auto j = parseJson(r.body);
     if (r.status != 200 || !j.is_object()) throw Error("upstream");
     if (text(j, "Response") != "True") {
       if (lower(text(j, "Error")).find("not found") != std::string::npos || text(j, "Error") == "Incorrect IMDb ID." || text(j, "Error") == "Too many results.") return "";
@@ -202,9 +538,11 @@ int main(int argc, char** argv) try {
   for (int i = 1; i + 1 < argc; i += 2) opt[argv[i]] = argv[i + 1];
   auto postgres = openPostgres();
   if ((!postgres && !opt.count("--data")) || opt.count("--cert") != opt.count("--key") || argc % 2 == 0) {
-    std::cerr << "Usage: zest-registration [--data FILE] [--cert PEM --key PEM] [--port 42430] [--daily-limit 1000] [--new-per-day 300] [--upstream URL] [--upstream-ca PEM]\n"
+    std::cerr << "Usage: zest-registration [--data FILE] [--cert PEM --key PEM] [--port 42430] [--daily-limit 1000] [--new-per-day 300] [--per-minute 120] [--votes-per-file 1] [--upstream URL] [--upstream-ca PEM] [--tvmaze URL] [--wikipedia URL] [--wikidata URL] [--commons URL] [--web-pause 0] [--ai-url URL] [--ai-model NAME] [--ai-daily-tokens 300000]\n"
                  "Without a certificate it serves plain HTTP to this machine only, for a proxy that sets X-Real-IP.\n"
-                 "Set the OMDb key in the OMDB_API_KEY environment variable. Without one, metadata lookups are off.\n"
+                 "Set the OMDb key in the OMDB_API_KEY environment variable. Without one, only the free sources are used.\n"
+                 "Set a DeepSeek key in DS_API_KEY to have it read titles and articles that no database explains. It is sent nothing else.\n"
+                 "Set ZEST_CONTACT to a web page about this service. Wikipedia answers 20 times as many questions for programs that give one.\n"
                  "Data goes in PostgreSQL if PGHOST, PGDATABASE, PGUSER and PGPASSWORD are set, or else in the --data file.\n";
     return 2;
   }
@@ -214,10 +552,28 @@ int main(int argc, char** argv) try {
   if (key && std::string(key).find_first_not_of("0123456789abcdefABCDEF") != std::string::npos) throw Error("OMDB_API_KEY is not an OMDb key");
   if (key) s.key = key;
   ::unsetenv("OMDB_API_KEY");
+  if (auto k = std::getenv("DS_API_KEY"); k && *k) {
+    s.ai.key = k;
+    if (s.ai.key.size() > 200 || !std::all_of(s.ai.key.begin(), s.ai.key.end(), [](unsigned char c) { return isalnum(c) || c == '-' || c == '_'; })) throw Error("DS_API_KEY is not a DeepSeek key");
+  }
+  ::unsetenv("DS_API_KEY");
   if (opt.count("--upstream")) s.upstream = opt["--upstream"];
   s.ca = opt["--upstream-ca"];
   if (opt.count("--daily-limit")) s.daily = std::stoi(opt["--daily-limit"]);
   if (opt.count("--new-per-day")) s.newPerDay = std::stoul(opt["--new-per-day"]);
+  if (opt.count("--votes-per-file")) s.votesPerFile = std::stoul(opt["--votes-per-file"]);
+  if (opt.count("--per-minute")) s.perMinute = std::stoul(opt["--per-minute"]);
+  s.web.ca = s.ai.ca = s.ca;
+  if (opt.count("--ai-url")) s.ai.url = opt["--ai-url"];
+  if (opt.count("--ai-model")) s.ai.model = opt["--ai-model"];
+  if (opt.count("--ai-daily-tokens")) s.ai.dailyTokens = std::stoll(opt["--ai-daily-tokens"]);
+  if (opt.count("--tvmaze")) s.web.tvmaze = opt["--tvmaze"];
+  if (opt.count("--wikipedia")) s.web.wikipedia = opt["--wikipedia"];
+  if (opt.count("--wikidata")) s.web.wikidata = opt["--wikidata"];
+  if (opt.count("--commons")) s.web.commons = opt["--commons"];
+  s.web.paced = !opt.count("--web-pause") || opt["--web-pause"] != "0";
+  if (auto c = std::getenv("ZEST_CONTACT"); c && *c) s.web.contact = c;
+  if (s.web.contact.size() > 200 || s.web.contact.find_first_of("\r\n()") != std::string::npos) throw Error("ZEST_CONTACT must be a web page or an email address");
   int port = opt.count("--port") ? std::stoi(opt["--port"]) : 42430;
   if (port < 1 || port > 65535) throw Error("bad port");
   SSL_CTX* ctx = nullptr;
@@ -230,6 +586,12 @@ int main(int argc, char** argv) try {
   Store store(postgres ? std::move(postgres) : openSqlite(opt["--data"]));
   Central central(store, s);
   int fd = listenOn(uint16_t(port), !ctx);
-  std::cout << "Zest registration service is listening on port " << port << (ctx ? "" : " (this machine only, plain HTTP for a proxy)") << ", keeping its data in " << store.name() << (s.key.empty() ? ", without an OMDb key: metadata lookups are off" : "") << std::endl;
-  serveHttps(fd, ctx, false, [&](const Request& r) { return central.handle(r); });
+  std::cout << "Zest registration service is listening on port " << port << (ctx ? "" : " (this machine only, plain HTTP for a proxy)") << ", keeping its data in " << store.name() << (s.key.empty() ? ", without an OMDb key: only the free sources are used" : "") << (s.ai.key.empty() ? "" : ", with DeepSeek for what they lack") << std::endl;
+  std::thread([&store] {
+    for (;;) {
+      try { store.tidy(); } catch (const std::exception&) {}  // tried again in an hour
+      std::this_thread::sleep_for(std::chrono::hours(1));
+    }
+  }).detach();
+  serveHttps(fd, ctx, false, [&](const Request& r) { return central.handle(r); }, 160);
 } catch (const std::exception& e) { std::cerr << "zest-registration: " << e.what() << "\n"; return 1; }

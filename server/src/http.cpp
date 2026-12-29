@@ -6,6 +6,7 @@
 #include <openssl/ssl.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <memory>
@@ -15,8 +16,7 @@
 
 namespace zest {
 using Clock = std::chrono::steady_clock;
-constexpr size_t kMaxHead = 16 << 10, kMaxBody = 64 << 10, kMaxFetch = 1 << 20;
-constexpr int kMaxConnections = 64;
+constexpr size_t kMaxHead = 16 << 10, kMaxBody = 64 << 10, kMaxFetch = 4 << 20;
 using SslPtr = std::unique_ptr<SSL, decltype(&SSL_free)>;
 
 std::string lower(std::string s) { for (auto& c : s) c = char(tolower(static_cast<unsigned char>(c))); return s; }
@@ -82,42 +82,64 @@ static void reply(const Io& io, const Response& r) {
   if (io.ssl) SSL_shutdown(io.ssl);
 }
 
-void serveHttps(int fd, SSL_CTX* ctx, bool homeNetworkOnly, std::function<Response(const Request&)> handle) {
-  auto count = std::make_shared<std::atomic<int>>(0);
+namespace {
+// Ends connections that take too long, however slowly they send, and keeps one address from using them all.
+struct Connections {
+  std::mutex m;
+  std::map<int, Clock::time_point> by;
+  std::map<std::string, int> from;
+  bool enter(int c, const std::string& address, int most, int each) {
+    std::lock_guard l(m);
+    if (int(by.size()) >= most || from[address] >= each) { if (!from[address]) from.erase(address); return false; }
+    ++from[address]; by[c] = Clock::now() + std::chrono::seconds(20);
+    return true;
+  }
+  void allow(int c, int seconds) { std::lock_guard l(m); by[c] = Clock::now() + std::chrono::seconds(seconds); }
+  void leave(int c, const std::string& address) { std::lock_guard l(m); by.erase(c); if (!--from[address]) from.erase(address); }
+  void end() { std::lock_guard l(m); for (auto& [c, t] : by) if (Clock::now() > t) ::shutdown(c, SHUT_RDWR); }
+};
+}  // namespace
+
+void serveHttps(int fd, SSL_CTX* ctx, bool homeNetworkOnly, std::function<Response(const Request&)> handle, int most) {
+  auto open = std::make_shared<Connections>();
+  std::thread([open] { for (;;) { std::this_thread::sleep_for(std::chrono::seconds(1)); open->end(); } }).detach();
   for (;;) {
     sockaddr_in6 peer{}; socklen_t n = sizeof peer;
     int c = ::accept(fd, reinterpret_cast<sockaddr*>(&peer), &n);
     if (c < 0) { if (errno != EINTR) std::this_thread::sleep_for(std::chrono::milliseconds(50)); continue; }
-    if ((homeNetworkOnly && !isLocal(peer)) || *count >= kMaxConnections) { ::close(c); continue; }
+    char ip[INET6_ADDRSTRLEN] = "";
+    ::inet_ntop(AF_INET6, &peer.sin6_addr, ip, sizeof ip);
+    std::string address = ip;
+    if ((homeNetworkOnly && !isLocal(peer)) || !open->enter(c, address, most, ctx ? 24 : most)) { ::close(c); continue; }
     timeouts(c, 10);
-    ++*count;
-    std::thread([=] {
+    try { std::thread([=] {
       SslPtr ssl(ctx ? SSL_new(ctx) : nullptr, SSL_free);
       if (ssl) SSL_set_fd(ssl.get(), c);
       Io io{ssl.get(), c};
-      auto refuse = [&](int status, const std::string& code) { reply(io, {status, "application/json", Json{{"error", code}}.dump(), ""}); };
-      if (!ctx || (ssl && SSL_accept(ssl.get()) == 1)) {
-        try {
-          auto r = receive(io);
-          char ip[INET6_ADDRSTRLEN] = "";
-          ::inet_ntop(AF_INET6, &peer.sin6_addr, ip, sizeof ip);
-          r.peer = ip;
-          // Only a proxy on this machine can reach plain HTTP, and it always sets this header itself.
-          if (!ctx) if (auto h = r.headers.find("x-real-ip"); h != r.headers.end()) r.peer = h->second.substr(0, 64);
-          reply(io, handle(r));
-        } catch (const Refuse& e) { refuse(e.status, e.code); }
-        catch (const Json::exception&) { refuse(400, "bad_request"); }
-        catch (const std::exception&) { refuse(500, "server"); }
-      }
+      try {
+        auto refuse = [&](int status, const std::string& code) { reply(io, {status, "application/json", Json{{"error", code}}.dump(), ""}); };
+        if (!ctx || (ssl && SSL_accept(ssl.get()) == 1)) {
+          try {
+            auto r = receive(io);
+            open->allow(c, 120);
+            r.peer = address;
+            // Only a proxy on this machine can reach plain HTTP, and it always sets this header itself.
+            if (!ctx) if (auto h = r.headers.find("x-real-ip"); h != r.headers.end()) r.peer = h->second.substr(0, 64);
+            reply(io, handle(r));
+          } catch (const Refuse& e) { refuse(e.status, e.code); }
+          catch (const Json::exception&) { refuse(400, "bad_request"); }
+          catch (const std::exception&) { refuse(500, "server"); }
+        }
+      } catch (...) {}  // out of memory, say: this visitor is dropped and the rest carry on
       ERR_clear_error();
       // Closing with unread input would reset the connection and lose the reply.
       ::shutdown(c, SHUT_WR);
       timeouts(c, 1);
       char rest[8192];
       for (int i = 0; i < 32 && ::recv(c, rest, sizeof rest, 0) > 0; ++i) {}
+      open->leave(c, address);
       ::close(c);
-      --*count;
-    }).detach();
+    }).detach(); } catch (const std::system_error&) { open->leave(c, address); ::close(c); }  // no room for another thread
   }
 }
 
@@ -177,7 +199,8 @@ Fetched fetch(const std::string& method, const std::string& url, const std::stri
   else { X509_VERIFY_PARAM_set1_host(SSL_get0_param(ssl.get()), host.c_str(), 0); SSL_set_tlsext_host_name(ssl.get(), host.c_str()); }
   SSL_set_fd(ssl.get(), fd);
   if (SSL_connect(ssl.get()) != 1) { ERR_clear_error(); throw Error("secure connection to " + host + " failed"); }
-  auto q = method + " " + path + " HTTP/1.1\r\nHost: " + host + (port == "443" ? "" : ":" + port) + "\r\nAccept: application/json\r\nConnection: close\r\n";
+  auto q = method + " " + path + " HTTP/1.1\r\nHost: " + host + (port == "443" ? "" : ":" + port) + "\r\nAccept: " + (o.agent.empty() ? "application/json" : "*/*\r\nUser-Agent: " + o.agent) + "\r\nConnection: close\r\n";
+  if (!o.bearer.empty()) q += "Authorization: Bearer " + o.bearer + "\r\n";
   if (!body.empty()) q += "Content-Type: application/json\r\nContent-Length: " + std::to_string(body.size()) + "\r\n";
   q += "\r\n" + body;
   if (SSL_write(ssl.get(), q.data(), int(q.size())) != int(q.size())) { ERR_clear_error(); throw Error("connection lost"); }
@@ -192,8 +215,10 @@ Fetched fetch(const std::string& method, const std::string& url, const std::stri
   size_t end;
   while ((end = in.find("\r\n\r\n")) == in.npos) more();
   auto head = lower(in.substr(0, end + 2));
-  in.erase(0, end + 4);
   Fetched r;
+  if (auto l = head.find("\r\nlocation: "); l != head.npos) { l += 12; r.location = in.substr(l, head.find("\r\n", l) - l); }
+  if (auto l = head.find("\r\nretry-after: "); l != head.npos) r.retryAfter = std::clamp(atoi(head.c_str() + l + 15), 0, 3600);
+  in.erase(0, end + 4);
   if (head.size() < 12 || !head.starts_with("http/1.")) throw Error("bad reply");
   r.status = atoi(head.c_str() + 9);
   if (auto l = head.find("\r\ncontent-length:"); l != head.npos) {
@@ -219,16 +244,21 @@ Fetched fetch(const std::string& method, const std::string& url, const std::stri
 
 std::pair<int, Json> CentralClient::call(const std::string& what, const Json& body) {
   for (int attempt = 0;; ++attempt) {
-    if (key_.is_null()) {
-      auto r = fetch("GET", url_ + "/v1/key", "", options_);
-      key_ = r.status == 200 ? Json::parse(r.body, nullptr, false) : Json();
-      if (!key_.is_object()) { key_ = Json(); throw Error("service unavailable"); }
+    Json key;
+    {
+      std::lock_guard l(m_);
+      if (key_.is_null()) {
+        auto r = fetch("GET", url_ + "/v1/key", "", options_);
+        key_ = r.status == 200 ? parseJson(r.body) : Json();
+        if (!key_.is_object()) { key_ = Json(); throw Error("service unavailable"); }
+      }
+      key = key_;
     }
-    auto q = sealRequest(key_, {{"do", what}, {"body", body}});
+    auto q = sealRequest(key, {{"do", what}, {"body", body}});
     auto r = fetch("POST", url_ + "/v1/message", q.envelope.dump(), options_);
-    if (r.status == 409 && !attempt) { key_ = Json(); continue; }  // the service has a new key
+    if (r.status == 409 && !attempt) { std::lock_guard l(m_); if (key_ == key) key_ = Json(); continue; }  // the service has a new key
     if (r.status != 200) throw Error("service unavailable");
-    auto e = Json::parse(r.body, nullptr, false);
+    auto e = parseJson(r.body);
     auto a = openReply(q.replyKey, e);
     return {a.at("status").get<int>(), a.at("body")};
   }

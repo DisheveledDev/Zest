@@ -8,6 +8,8 @@
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <deque>
@@ -77,19 +79,34 @@ class Conn {
   }
 };
 
-class PairLimiter {  // at most 10 pairing attempts a minute, across all clients
+using Address = std::array<uint8_t, 16>;
+class PairLimiter {  // pairing attempts a minute: 10 from one address, so one device cannot keep the others out, and 60 from all
  public:
-  bool allow() {
+  bool allow(const Address& from) {
     std::lock_guard l(m_);
     auto now = Clock::now();
-    while (!t_.empty() && now - t_.front() > std::chrono::minutes(1)) t_.pop_front();
-    if (t_.size() >= 10) return false;
-    t_.push_back(now);
+    while (!t_.empty() && now - t_.front().first > std::chrono::minutes(1)) t_.pop_front();
+    if (t_.size() >= 60 || std::count_if(t_.begin(), t_.end(), [&](auto& t) { return t.second == from; }) >= 10) return false;
+    t_.push_back({now, from});
     return true;
   }
  private:
   std::mutex m_;
-  std::deque<Clock::time_point> t_;
+  std::deque<std::pair<Clock::time_point, Address>> t_;
+};
+class Doors {  // connections: 64 at once, and 16 from one address
+ public:
+  bool enter(const Address& from) {
+    std::lock_guard l(m_);
+    if (all_ >= kMaxConnections || (open_.count(from) && open_[from] >= 16)) return false;
+    ++open_[from]; ++all_;
+    return true;
+  }
+  void leave(const Address& from) { std::lock_guard l(m_); if (!--open_[from]) open_.erase(from); --all_; }
+ private:
+  std::mutex m_;
+  std::map<Address, int> open_;
+  int all_ = 0;
 };
 
 class PinLimiter {  // 5 wrong PINs for a profile, then wait 5 minutes. One check at a time, as each is slow on purpose.
@@ -110,14 +127,14 @@ class PinLimiter {  // 5 wrong PINs for a profile, then wait 5 minutes. One chec
   std::map<int64_t, std::deque<Clock::time_point>> wrong_;
 };
 
-struct Shared { State& state; Config cfg; Identity id; Catalog& lib; PairLimiter limiter; PinLimiter pins; std::optional<LookupOptions> lookups; std::function<void()> rescan; std::atomic<int> count{0}; };
+struct Shared { State& state; Config cfg; Identity id; Catalog& lib; PairLimiter limiter; PinLimiter pins; std::optional<LookupOptions> lookups; std::function<void()> rescan; Doors doors{}; };
 
-void session(Shared& s, Conn& c) {
+void session(Shared& s, Conn& c, const Address& from) {
   auto by = Clock::now() + std::chrono::seconds(kHandshakeSeconds);
   auto [t1, hello] = c.recv(kPreAuthLimit, by);
   if (t1 != kHandshake) throw Error("bad frame");
   bool pairing = ServerHandshake::peekMode(hello) == "pair";
-  if (pairing && !s.limiter.allow()) { activity().record("pair_limited", Json::object(), true); throw Error("too many pairing attempts"); }
+  if (pairing && !s.limiter.allow(from)) { activity().record("pair_limited", Json::object(), true); throw Error("too many pairing attempts"); }
   ServerHandshake hs(s.id, s.state.load().pairing, s.cfg.access);  // reread: the private code can change
   auto ch = [&] {
     try {
@@ -220,23 +237,53 @@ void session(Shared& s, Conn& c) {
           if (query.size() > 200) { fail("bad_request", "bad request"); continue; }
           try { result = s.lib.guess(p.at("item"), p.value("kind", std::string()), query); } catch (const Error&) { fail("not_found", "not found"); continue; }
           if (!s.lookups) result["online"] = false;
-          if (result["online"] == true) {  // only for libraries that have opted in, and never for personal videos
-            auto found = searchTitles(s.lib, *s.lookups, result["guess"]["kind"], result["title"], result["year"]);
-            result["trouble"] = !found;
-            if (found) for (auto x : *found) { x["source"] = "omdb"; result["suggestions"].push_back(std::move(x)); }
+          if (auto hash = result["online"] == true && query.empty() ? s.lib.hashFor(p.at("item")) : ""; !hash.empty()) {
+            auto said = sharedAnswers(*s.lookups, hash);
+            // Others may know that it is not the kind of video its library suggests.
+            if (!said.empty() && p.value("kind", "").empty() && said[0]["kind"] != result["guess"]["kind"]) result = s.lib.guess(p.at("item"), said[0]["kind"], query);
+            Json first = Json::array();
+            for (auto& x : said) if (x["kind"] == result["guess"]["kind"]) { x.erase("kind"); first.push_back(x); }
+            for (auto& x : result["suggestions"]) first.push_back(x);
+            result["suggestions"] = first;
           }
+          if (result["online"] == true) {  // only for libraries that have opted in, and never for personal videos
+            bool ai = false; s.lib.online(p.at("item"), &ai);
+            auto found = searchTitles(s.lib, *s.lookups, result["guess"]["kind"], result["title"], result["year"], ai);
+            result["trouble"] = !found;
+            if (found) for (auto x : *found) { x["source"] = x.value("read", false) ? "ai" : "omdb"; result["suggestions"].push_back(std::move(x)); }
+          }
+        } else if (method == "identify.pictures") {  // posters to choose from, once a title is chosen
+          auto title = p.at("title").get<std::string>(), kind = p.at("kind").get<std::string>(), imdb = p.value("imdb", "");
+          if (title.empty() || title.size() > 200 || (kind != "films" && kind != "tv")) { fail("bad_request", "bad request"); continue; }
+          auto found = s.lookups && s.lib.online(p.at("item")) ? findPictures(*s.lookups, kind, title, p.value("year", 0), imdb) : std::optional(Json(Json::array()));
+          result = {{"pictures", found.value_or(Json::array())}, {"trouble", !found}};
+        } else if (method == "identify.lookup") {  // fills in the edit screen
+          auto title = p.value("title", ""), kind = p.at("kind").get<std::string>(), imdb = p.value("imdb", "");
+          if (title.size() > 200 || (title.empty() && imdb.empty()) || imdb.size() > 12 || (kind != "films" && kind != "tv")) { fail("bad_request", "bad request"); continue; }
+          bool ai = false;
+          auto found = s.lookups && s.lib.online(p.at("item"), &ai) ? lookUp(*s.lookups, kind, title, p.value("year", 0), imdb, ai) : std::optional(Json{{"details", nullptr}, {"episodes", Json::array()}});
+          result = found.value_or(Json{{"details", nullptr}, {"episodes", Json::array()}});
+          result["trouble"] = !found; result["certificates"] = ageRatings(); result["genres"] = genreNames();
         } else if (method == "identify.set") {
           Catalog::Identification d;
-          d.kind = p.at("kind"); d.title = p.value("title", ""); d.imdb = p.value("imdb", ""); d.year = p.value("year", 0); d.season = p.value("season", 0); d.episode = p.value("episode", 0); d.last = p.value("last", 0); d.whole = p.value("whole", false); d.folder = p.value("folder", false);
-          try { s.lib.identify(p.at("item"), d); } catch (const Error& e) { if (std::string(e.what()) == "missing") fail("not_found", "not found"); else fail("bad_request", "bad request"); continue; }
+          d.kind = p.at("kind"); d.title = p.value("title", ""); d.imdb = p.value("imdb", ""); d.image = p.value("image", ""); if (p.contains("edits")) d.edits = p["edits"]; d.year = p.value("year", 0); d.season = p.value("season", 0); d.episode = p.value("episode", 0); d.last = p.value("last", 0); d.whole = p.value("whole", false); d.folder = p.value("folder", false);
+          try { s.lib.identify(p.at("item"), d); } catch (const Json::exception&) { fail("bad_request", "bad request"); continue; } catch (const Error& e) { if (std::string(e.what()) == "missing") fail("not_found", "not found"); else fail("bad_request", "bad request"); continue; }
         } else if (method == "identify.keep_all") s.lib.keepNames();
         else if (method == "identify.forget") { if (!s.lib.forgetIdentity(p.at("item"))) { fail("not_found", "not found"); continue; } if (s.rescan) s.rescan(); }
         else { fail("unknown_method", "unknown method"); continue; }
-        if (method != "identify.list" && method != "identify.suggest") { auto d = s.state.device(id); activity().record("identified", {{"name", d ? d->name : ""}}); }
+        if (method != "identify.list" && method != "identify.suggest" && method != "identify.pictures" && method != "identify.lookup") { auto d = s.state.device(id); activity().record("identified", {{"name", d ? d->name : ""}}); }
         c.send(kApi, ch.sealApi({{"id", rid}, {"result", result}}));
       }
       else if (method == "item.get") {
         if (auto d = s.lib.details(r.at("params").at("item"), &*who)) c.send(kApi, ch.sealApi({{"id", rid}, {"result", *d}})); else fail("not_found", "not found");
+      } else if (method == "picture.read") {  // one of the posters offered above
+        auto& p = r.at("params");
+        auto off = p.at("offset").get<uint64_t>();
+        if (!who->unlimited() || !s.lookups) { fail("not_allowed", "not allowed"); continue; }
+        auto b = getPicture(s.lib, *s.lookups, p.at("image"));
+        if (!b || off > b->size()) { fail("not_found", "not found"); continue; }
+        auto end = std::min<uint64_t>(b->size(), off + kMaxRead);
+        c.send(kMedia, ch.sealMedia(rid, off, Bytes(b->begin() + long(off), b->begin() + long(end))));
       } else if (method == "artwork.read" || method == "subtitle.read") {
         auto& p = r.at("params");
         auto item = p.at("item").get<std::string>();
@@ -291,13 +338,14 @@ static bool onOurSubnet(const in6_addr& peer) {
   ::freeifaddrs(list);
   return found;
 }
+constexpr uint8_t kTailscale[]{0xfd, 0x7a, 0x11, 0x5c, 0xa1, 0xe0};  // looks like a home address, but comes over a VPN
 bool isLocal(const sockaddr_in6& a) {
   const uint8_t* p = a.sin6_addr.s6_addr;
   if (IN6_IS_ADDR_V4MAPPED(&a.sin6_addr)) {
     p += 12;
     return p[0] == 127 || p[0] == 10 || (p[0] == 172 && (p[1] & 0xf0) == 16) || (p[0] == 192 && p[1] == 168) || (p[0] == 169 && p[1] == 254);
   }
-  return IN6_IS_ADDR_LOOPBACK(&a.sin6_addr) || (p[0] == 0xfe && (p[1] & 0xc0) == 0x80) || (p[0] & 0xfe) == 0xfc || onOurSubnet(a.sin6_addr);
+  return IN6_IS_ADDR_LOOPBACK(&a.sin6_addr) || (p[0] == 0xfe && (p[1] & 0xc0) == 0x80) || ((p[0] & 0xfe) == 0xfc && !std::equal(std::begin(kTailscale), std::end(kTailscale), p)) || onOurSubnet(a.sin6_addr);
 }
 int listenOn(uint16_t port, bool loopbackOnly) {
   int fd = ::socket(AF_INET6, SOCK_STREAM, 0), on = 1, off = 0;
@@ -332,14 +380,15 @@ int serve(State& state, Catalog& catalog, uint16_t port, bool loopbackOnly, bool
     int c = ::accept(fd, reinterpret_cast<sockaddr*>(&peer), &n);
     if (c < 0) { if (errno != EINTR) std::this_thread::sleep_for(std::chrono::milliseconds(50)); continue; }
     if (!isLocal(peer)) { ::close(c); activity().record("outside_refused", Json::object(), true); continue; }
-    if (s.count >= kMaxConnections) { ::close(c); continue; }
+    Address from; std::copy_n(peer.sin6_addr.s6_addr, 16, from.begin());
+    if (!s.doors.enter(from)) { ::close(c); continue; }
     ::setsockopt(c, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
-    ++s.count;
-    std::thread([&s, c] {
-      Conn conn(c);
-      try { session(s, conn); } catch (const std::exception&) {}  // drop quietly; tell a prober nothing
-      --s.count;
-    }).detach();
+    try {
+      std::thread([&s, c, from] {
+        { Conn conn(c); try { session(s, conn, from); } catch (...) {} }  // drop quietly; tell a prober nothing
+        s.doors.leave(from);
+      }).detach();
+    } catch (const std::system_error&) { ::close(c); s.doors.leave(from); }  // no room for another thread
   }
 }
 }  // namespace zest

@@ -62,6 +62,7 @@ GCM nonce: 4 zero bytes, then the 8-byte sequence number. API and media frames s
 
 The server's first message is `{"event":"session","status":...}`: `pending`, `approved` or `denied`.
 A `pending` connection stays open until a decision. `approved` after pairing includes `access_key`.
+Every pairing uses a new identity, so a client treats `approved` without an earlier `pending` as an error. After approval it asks the person whether the server showed the same number, and saves nothing until they say yes.
 
 Requests are `{id, method, params}`; replies are `{id, result}` or `{id, error: {code, message}}`.
 

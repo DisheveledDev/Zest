@@ -51,7 +51,7 @@ class Admin {
     if (r.method == "GET" && r.path == "/api/state") return json({{"phase", phase(r)}, {"has_code", state_.exists()}});
     Json in = Json::object();
     if (r.method == "POST") {
-      in = Json::parse(r.body, nullptr, false);
+      in = parseJson(r.body);
       if (!in.is_object()) throw Refuse{400, "bad_request"};
     }
     auto p = r.method + " " + r.path;
@@ -82,7 +82,11 @@ class Admin {
     }
     if (p == "GET /api/libraries") return json({{"libraries", catalog_.libraries()}, {"scanning", catalog_.scanning()}, {"lookups", lookups_}});
     if (p == "POST /api/libraries") {
-      try { catalog_.addLibrary(in.at("name"), in.at("type"), in.at("folders").get<std::vector<std::string>>()); }
+      try {
+        auto n = catalog_.addLibrary(in.at("name"), in.at("type"), in.at("folders").get<std::vector<std::string>>());
+        if (lookups_ && in.value("online", false)) catalog_.setOnline(n, true);
+        for (auto what : {"suggest", "contribute", "ai"}) if (!in.value(what, true)) catalog_.setSharing(n, what, false);
+      }
       catch (const Error& e) { throw Refuse{400, std::string("library_") + e.what()}; }
       activity().record("library_added", {{"library", in.at("name")}});
       scanSoon();
@@ -111,6 +115,21 @@ class Admin {
       activity().record(on ? "online_on" : "online_off", {{"library", libraryName(in.at("id").get<int64_t>())}});
       return json(Json::object());
     }
+    if (p == "POST /api/libraries/answer") {  // whether libraries from before these choices existed should have them all on
+      bool on = in.at("on");
+      if (on && !lookups_) throw Refuse{409, "no_lookups"};
+      for (auto& n : in.at("ids")) if (catalog_.answer(n.get<int64_t>(), on) && on) activity().record("everything_on", {{"library", libraryName(n.get<int64_t>())}});
+      return json(Json::object());
+    }
+    if (p == "POST /api/libraries/sharing") {
+      std::string what = in.at("what");
+      bool on = in.at("on");
+      if (what != "suggest" && what != "contribute" && what != "ai") throw Refuse{400, "bad_request"};
+      if (on && !lookups_) throw Refuse{409, "no_lookups"};
+      if (!catalog_.setSharing(in.at("id").get<int64_t>(), what, on)) throw Refuse{400, "bad_request"};
+      activity().record(what + (on ? "_on" : "_off"), {{"library", libraryName(in.at("id").get<int64_t>())}});
+      return json(Json::object());
+    }
     if (p == "POST /api/items/match") {
       std::string imdb = in.at("imdb");
       if (!imdb.empty() && (!imdb.starts_with("tt") || imdb.size() < 9 || imdb.size() > 12 || imdb.find_first_not_of("0123456789", 2) != imdb.npos)) throw Refuse{400, "bad_imdb"};
@@ -127,7 +146,7 @@ class Admin {
     }
     if (p == "GET /api/devices") {
       Json out = Json::array();
-      if (state_.exists()) for (auto& d : state_.devices()) out.push_back({{"id", d.id}, {"name", d.name}, {"status", d.status}, {"number", d.number}});
+      if (state_.exists()) for (auto& d : state_.devices()) out.push_back({{"id", d.id}, {"name", d.name}, {"status", d.status}, {"number", d.number}, {"since", d.requested}});
       return json({{"devices", out}});
     }
     if (p == "GET /api/profiles") {
@@ -300,7 +319,8 @@ class Admin {
     std::string email = in.at("email"), secret = in.at("code");
     if (normaliseEmail(email).find('@') == std::string::npos || email.size() > 320) throw Refuse{400, "bad_email"};
     bool ours = !offered_.empty() && normaliseCode(secret) == normaliseCode(offered_);
-    if (secret.size() > 1024 || (!ours && estimate(normaliseCode(secret)).bits < kMinCodeBits)) throw Refuse{400, "weak_code"};
+    if (secret.size() > 1024 || (!ours && !in.value("weak", false) && estimate(normaliseCode(secret)).bits < kMinCodeBits)) throw Refuse{400, "weak_code"};
+    if (normaliseCode(secret).size() < 4) throw Refuse{400, "short_code"};
     return deriveAccount(email, secret);
   }
   // Being signed in is not enough to change how people get in.

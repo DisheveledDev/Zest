@@ -45,6 +45,9 @@ int main(int argc, char** argv) {
     ServerHandshake s(S, pair, access); ClientHandshake c(C, "pair", pair, name); s.finish(c.finish(s.reply(c.hello())).first);
     CHECK(s.name.size() == want && !throws([&] { try { Json(s.name).dump(); } catch (const Json::exception&) { throw Error("utf8"); } }));
   }
+  for (auto open : {"[", "{\"a\":"}) { std::string deep; for (int i = 0; i < 9000; ++i) deep += open; CHECK(parseJson(deep).is_discarded()); }  // would run out of stack when copied
+  CHECK(parseJson("{\"a\":\"[[[[\\\"[[[\",\"b\":[[1]]}")["b"][0][0] == 1 && parseJson("{").is_discarded());
+  { Bytes k(32), sid(16); Channel a(k, k, sid), b(k, k, sid); CHECK(b.openApi(a.sealApi({{"title", "Am\xe9lie"}}))["title"] == "Am\ufffdlie" && b.openApi(a.sealApi({{"id", 2}}))["id"] == 2); }  // text that is not proper UTF-8 does not end the session
   CHECK(normaliseCode(" 1234-5678 90 ") == "1234567890");
   CHECK(normaliseCode("  sheep   grass ") == "sheep grass");
   CHECK(normaliseEmail(" A@B.Com\n") == "a@b.com");

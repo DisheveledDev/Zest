@@ -35,6 +35,33 @@ public final class PlaybackServer: Sendable {
         throw ZestError.closed
     }
 
+    /// Whether the file tells the player to fetch some other address instead (`rmra` in `moov`), which would let whoever made it
+    /// see this device and when it is used. The player follows it whatever restrictions it is given, so it has to be found first.
+    /// The player only looks at the first `moov`. A compressed one (`cmov`) could hide it.
+    public func leadsElsewhere() async throws -> Bool {
+        var reads = 0
+        func atom(_ at: UInt64, _ end: UInt64) async throws -> (type: Data, body: UInt64, next: UInt64)? {
+            guard at < end, end - at >= 8 else { return nil }
+            reads += 1
+            guard reads < 4000 else { throw ZestError.unsafeVideo }
+            let h = try await client.read(item.id, offset: at, length: Int(min(16, end - at)))
+            guard h.count >= 8 else { return nil }
+            var size = h.prefix(4).beValue, head: UInt64 = 8
+            if size == 1 { guard h.count >= 16 else { return nil }; size = h.dropFirst(8).prefix(8).beValue; head = 16 } else if size == 0 { size = end - at }
+            return size >= head ? (Data(h.dropFirst(4).prefix(4)), at + min(head, end - at), at + min(size, end - at)) : nil
+        }
+        var at: UInt64 = 0
+        while let a = try await atom(at, item.size) {
+            if a.type == Data("moov".utf8) {
+                var i = a.body
+                while let b = try await atom(i, a.next) { if b.type == Data("rmra".utf8) || b.type == Data("cmov".utf8) { return true }; i = b.next }
+                return false
+            }
+            at = a.next
+        }
+        return true  // no index at all, so it could not be played anyway
+    }
+
     private func serve(_ c: NWConnection) async {
         var head = Data()
         while head.range(of: Data("\r\n\r\n".utf8)) == nil {
@@ -45,7 +72,7 @@ public final class PlaybackServer: Sendable {
         let req = lines[0].split(separator: " ")
         guard req.count == 3, req[0] == "GET" || req[0] == "HEAD", req[1] == path else { return await reply(c, "404 Not Found", []) }
         let range = lines.first { $0.lowercased().hasPrefix("range:") }.map { $0.dropFirst(6).trimmingCharacters(in: .whitespaces) }
-        guard item.size > 0, let r = Self.parse(range, size: item.size) else {
+        guard item.size > 0, item.size < 1 << 50, let r = Self.parse(range, size: item.size) else {
             return await reply(c, "416 Range Not Satisfiable", ["Content-Range: bytes */\(item.size)"])
         }
         let type = item.type == "mov" ? "video/quicktime" : "video/mp4"
@@ -56,7 +83,8 @@ public final class PlaybackServer: Sendable {
             guard req[0] == "GET" else { return }
             var at = r.lowerBound
             while at < r.upperBound {
-                let d = try await client.read(item.id, offset: at, length: Int(min(512 << 10, r.upperBound - at)))
+                let want = Int(min(512 << 10, r.upperBound - at)), d = try await client.read(item.id, offset: at, length: want)
+                guard !d.isEmpty, d.count <= want else { throw ZestError.badMessage }
                 try await send(c, d)  // waits for the player, so nothing piles up in memory
                 at += UInt64(d.count)
             }

@@ -47,6 +47,7 @@ function meter(input, kind, setupCode) {
         const s = await api('strength', { setup_code: setupCode, kind, text: input.value });
         if (mine !== latest) return;
         m.value = Math.min(100, s.bits); m.className = s.ok ? '' : 'weak';
+        m.dispatchEvent(new CustomEvent('rated', { detail: s.ok, bubbles: true }));
         out.textContent = [(s.ok ? '✓ ' + t('strong') : '⚠ ' + t('weak')) + '.', kind === 'code' && t('guess', { time: duration(s.years) }), ...(s.ok ? [] : s.reasons.map(r => t('reason_' + r)))].filter(Boolean).join(' ');
         box.hidden = false;
       } catch {}
@@ -64,23 +65,26 @@ function setup(hasCode) {
 function chooser(setupCode) {
   const own = el('input', { autocomplete: 'off', spellcheck: false, id: 'own' }), shown = el('p', { className: 'code' });
   const style = el('select', { id: 'style' }, ['words', 'number', 'own'].map(v => el('option', { value: v }, t(v))));
+  // A code that is too easy can still be used, but only on purpose.
+  const anyway = el('input', { type: 'checkbox', id: 'anyway' }), anyway_ = el('label', { className: 'check', hidden: true }, anyway, el('span', {}, t('anyway')), el('small', {}, t('anywayHelp')));
   let made = '';
   const made_ = el('div', { className: 'made' }, shown, el('p', {}, t('writeDown')), el('button', { type: 'button', onclick: () => make() }, t('again')));
-  const own_ = el('div', { className: 'own', hidden: true }, field(t('ownCode'), own), meter(own, 'code', setupCode));
+  const own_ = el('div', { className: 'own', hidden: true }, field(t('ownCode'), own), meter(own, 'code', setupCode), anyway_);
+  own_.addEventListener('rated', e => { anyway_.hidden = e.detail; if (e.detail) anyway.checked = false; });
   async function make() {
     const mine = style.value === 'own';
     made_.hidden = mine; own_.hidden = !mine;
     if (!mine) { made = (await api('generate', { setup_code: setupCode, style: style.value })).code; shown.textContent = made; }
   }
   style.addEventListener('change', make);
-  return { make, value: () => style.value === 'own' ? own.value : made, fields: [field(t('codeStyle'), style), made_, own_] };
+  return { make, value: () => style.value === 'own' ? { code: own.value, weak: anyway.checked } : { code: made }, fields: [field(t('codeStyle'), style), made_, own_] };
 }
 function details(setupCode, hasCode) {
   const password = el('input', { type: 'password', autocomplete: 'new-password', required: true, id: 'password' });
   const email = el('input', { type: 'email', autocomplete: 'off', required: !hasCode, id: 'email' }), code = chooser(setupCode);
   const account = hasCode ? [el('p', { className: 'dim' }, t('passwordOnly'))] : [el('h2', {}, t('accountTitle')), el('p', { className: 'dim' }, t('accountHelp')), field(t('email'), email), code.fields];
   show(true, hero(t('setupTitle')), form(async () => {
-    await api('setup', { setup_code: setupCode, password: password.value, email: email.value, code: code.value() });
+    await api('setup', { setup_code: setupCode, password: password.value, email: email.value, ...(hasCode ? { code: '' } : code.value()) });
     await start();
   }, t('finish'), account, el('h2', {}, t('passwordTitle')), field(t('password'), password, t('passwordHelp')), meter(password, 'password', setupCode)));
   if (!hasCode) code.make().catch(() => {});
@@ -106,17 +110,25 @@ async function route() {
 }
 window.addEventListener('hashchange', () => { if (top_.childElementCount) route(); });
 const count = n => n === 1 ? t('video') : t('videos', { n: n.toLocaleString() });
+const extras = ['suggest', 'contribute', 'ai'], opened = new Set();  // opened: libraries whose settings are unfolded
+// Said wherever details can be asked for or shared.
+const promise = more => el('div', { className: 'promise' }, el('h2', {}, t('anonymous')), el('p', {}, t('anonymousHelp')), more);
 async function libraries() {
   const list = el('div'), n = notice(), scan = el('button', { onclick: async () => { try { await api('scan', {}); setTimeout(draw, 150); } catch (e) { tell(n, e); } } }, t('scan'));
   const name = el('input', { required: true, maxLength: 100, id: 'name' }), type = el('select', { id: 'type' }, ['films', 'tv', 'home'].map(v => el('option', { value: v }, t(v)))), folders = el('textarea', { rows: 2, required: true, spellcheck: false, id: 'folders' });
   const none = el('p', { className: 'dim', hidden: true }, t('noLibraries'));
-  let adding = false;
+  const tick = what => el('input', { type: 'checkbox', checked: true, id: 'add-' + what }), ticks = Object.fromEntries(['online', ...extras].map(k => [k, tick(k)]));
+  const sharing = el('div', { className: 'sharing', hidden: true }, promise(), Object.entries(ticks).map(([k, i]) => el('label', { className: 'check' }, i, el('span', {}, t(k)), el('small', {}, t(k + 'Help')))));
+  const offer = () => { sharing.hidden = !lookups || type.value === 'home'; for (const k of extras) ticks[k].disabled = !ticks.online.checked; };
+  let adding = false, lookups = false;
+  type.addEventListener('change', offer); ticks.online.addEventListener('change', offer);
   const opener = el('button', { onclick: () => { adding = !adding; toggle(); if (adding) name.focus(); } }, t('addLibrary'));
-  const add = form(async () => { await api('libraries', { name: name.value.trim(), type: type.value, folders: folders.value.split('\n').map(s => s.trim()).filter(Boolean) }); name.value = folders.value = ''; adding = false; setTimeout(draw, 150); },
-    t('add'), el('h2', {}, t('addLibrary')), none, field(t('name'), name), field(t('type'), type), field(t('folders'), folders, t('readOnly')));
-  const toggle = () => { add.hidden = !adding && !opener.hidden; opener.textContent = t(adding ? 'cancel' : 'addLibrary'); opener.setAttribute('aria-expanded', String(adding)); };
+  const add = form(async () => { await api('libraries', { name: name.value.trim(), type: type.value, folders: folders.value.split('\n').map(s => s.trim()).filter(Boolean), online: !sharing.hidden && ticks.online.checked, ...Object.fromEntries(extras.map(k => [k, ticks[k].checked])) }); name.value = folders.value = ''; adding = false; setTimeout(draw, 150); },
+    t('add'), el('h2', {}, t('addLibrary')), none, field(t('name'), name), field(t('type'), type), field(t('folders'), folders, t('readOnly')), sharing);
+  const nudge = el('div'), about = el('div');  // nudge: a question about libraries from before these choices existed
+  const toggle = () => { add.hidden = !adding && !opener.hidden; nudge.hidden = about.hidden = !add.hidden; opener.textContent = t(adding ? 'cancel' : 'addLibrary'); opener.setAttribute('aria-expanded', String(adding)); };
   toggle();
-  show(false, el('div', { className: 'row title' }, el('h1', { className: 'grow' }, t('libraries')), scan, opener), n, add, list);
+  show(false, el('div', { className: 'row title' }, el('h1', { className: 'grow' }, t('libraries')), scan, opener), n, add, nudge, list, about);
   const mine = view;
   async function change(body) { try { await api('libraries/folders', body); setTimeout(draw, 150); } catch (e) { tell(n, e); } }
   async function draw() {
@@ -124,13 +136,19 @@ async function libraries() {
     let r; try { r = await api('libraries'); } catch (e) { if (mine === view) tell(n, e); return; }
     if (mine !== view) return;
     scan.disabled = r.scanning; scan.textContent = t(r.scanning ? 'scanning' : 'scan');
+    lookups = r.lookups; offer();
+    const off = r.lookups ? r.libraries.filter(l => l.type !== 'home' && !l.asked) : [], any = r.lookups && r.libraries.some(l => l.type !== 'home');
+    const answer = on => async () => { try { await api('libraries/answer', { ids: off.map(l => l.id), on }); } catch (e) { tell(n, e); } draw(); };
+    nudge.replaceChildren(...(off.length ? [promise([el('p', {}, t('onlineAll', { list: new Intl.ListFormat('en').format(off.map(l => `“${l.name}”`)) })), el('div', { className: 'row' }, el('button', { className: 'primary', onclick: answer(true) }, t('turnOn')), el('button', { className: 'quiet', onclick: answer(false) }, t('notNow')))])] : []));
+    about.replaceChildren(...(any && !off.length ? [promise()] : []));
     const empty = !r.libraries.length;
     none.hidden = !empty; scan.hidden = opener.hidden = empty; toggle();
     list.replaceChildren(...r.libraries.map(l => el('section', { className: 'library' },
       el('div', {}, el('h2', {}, l.name), el('p', {}, l.name === t(l.type) ? count(l.count) : `${t(l.type)}, ${count(l.count)}`),
         l.folders.map(f => el('div', { className: 'folder' }, el('small', {}, f.path), l.folders.length > 1 && el('button', { className: 'quiet small', ariaLabel: `${t('remove')}: ${f.path}`, onclick: () => confirm(t('confirmRemoveFolder', { folder: f.path, name: l.name })) && change({ id: l.id, remove: f.path }) }, t('remove')), !f.available && el('p', { className: 'notice' }, '⚠ ' + t('unavailable')))),
         el('div', {}, el('button', { className: 'quiet small', ariaLabel: `${t('addFolder')}: ${l.name}`, onclick: () => { const v = prompt(t('addFolderPrompt', { name: l.name }))?.trim(); if (v) change({ id: l.id, add: v }); } }, t('addFolder'))), l.unplayable > 0 && el('small', {}, l.unplayable === 1 ? t('unplayableOne') : t('unplayable', { n: l.unplayable.toLocaleString() })),
-        r.lookups && l.type !== 'home' && el('label', { className: 'check' }, el('input', { type: 'checkbox', checked: l.online, onchange: async e => { try { await api('libraries/online', { id: l.id, online: e.target.checked }); } catch (x) { tell(n, x); } draw(); } }), el('span', {}, t('online')), el('small', {}, t('onlineHelp')))),
+        r.lookups && l.type !== 'home' && el('label', { className: 'check' }, el('input', { type: 'checkbox', checked: l.online, onchange: async e => { try { await api('libraries/online', { id: l.id, online: e.target.checked }); } catch (x) { tell(n, x); } draw(); } }), el('span', {}, t('online')), el('small', {}, t('onlineHelp'))),
+        r.lookups && l.online && el('details', { className: 'more', open: opened.has(l.id), ontoggle: e => { if (e.target.open) opened.add(l.id); else opened.delete(l.id); } }, el('summary', {}, t('onlineMore')), extras.map(what => el('label', { className: 'check' }, el('input', { type: 'checkbox', checked: l[what], onchange: async e => { try { await api('libraries/sharing', { id: l.id, what, on: e.target.checked }); } catch (x) { tell(n, x); } draw(); } }), el('span', {}, t(what)), el('small', {}, t(what + 'Help')))))),
       el('div', { className: 'row' }, el('a', { className: 'button', href: '#library-' + l.id, ariaLabel: `${t('view')}: ${l.name}` }, t('view')),
       el('button', { className: 'quiet', ariaLabel: `${t('remove')}: ${l.name}`, onclick: async () => { if (confirm(t('confirmRemove', { name: l.name }))) { try { await api('libraries/remove', { id: l.id }); draw(); } catch (e) { tell(n, e); } } } }, t('remove'))))));
     if (r.scanning) refresh = setTimeout(draw, 1000);
@@ -156,7 +174,7 @@ async function items(l) {
     try { await api('items/match', { id: i.id, imdb: v.trim() }); polls = 20; await draw(); } catch (e) { alert(e.message); }
   } }, t('fixMatch'));
   const poster = (src, name) => {
-    const blank = () => el('div', { className: 'poster blank', ariaHidden: 'true' }, [...name][0]);
+    const blank = () => el('div', { className: `poster blank ink${[...name].reduce((n, c) => (n * 31 + c.codePointAt(0)) & 0xffff, 0) % 6}`, ariaHidden: 'true' }, el('span', {}, name));
     return src ? el('img', { className: 'poster', src: '/api/art?' + src, alt: '', loading: 'lazy', onerror: e => e.target.replaceWith(blank()) }) : blank();
   };
   const film = i => el('article', {}, poster(i.artwork && i.id, i.title), el('strong', {}, i.title),
@@ -177,7 +195,7 @@ async function items(l) {
       const shows = new Map(), rest = [];
       for (const i of r.items) if (l.type === 'tv' && i.show) { const k = i.show.toLowerCase(); shows.set(k, [...(shows.get(k) || []), i]); } else rest.push(i);
       show(false, el('a', { className: 'back', href: '#libraries' }, t('back')), el('div', { className: 'row title' }, el('h1', { className: 'grow' }, l.name), el('span', { className: 'dim' }, count(r.items.length))),
-        !r.items.length && el('p', { className: 'dim' }, t('emptyLibrary')), [...shows.values()].map(series), rest.length > 0 && el('div', { className: 'grid' }, rest.map(film)), l.online && el('p', {}, el('small', {}, t('credit'))));
+        !r.items.length && el('p', { className: 'dim' }, t('emptyLibrary')), [...shows.values()].map(series), rest.length > 0 && el('div', { className: 'grid' }, rest.map(film)), l.online && el('p', {}, el('small', {}, t('credit'), ' ', el('a', { href: 'https://creativecommons.org/licenses/by-sa/4.0/', rel: 'noreferrer', target: '_blank' }, 'CC BY-SA 4.0'))));
     }
     // After a correction, look again for a while so the result appears by itself.
     if (polls-- > 0 && r.items.some(i => i.match?.chosen && i.match.state === 'waiting')) refresh = setTimeout(() => draw().catch(() => {}), 2000);
@@ -239,7 +257,7 @@ async function devices() {
         list.replaceChildren(...(ds.length ? ds.sort((a, b) => b.status.localeCompare(a.status)).map(d => d.status === 'pending'
           ? el('section', { className: 'card pending' }, el('h2', {}, t('isMatch', { name: d.name })), el('p', { className: 'number' }, d.number.slice(0, 3) + ' ' + d.number.slice(3)), el('p', { className: 'dim' }, t('compare')),
             el('div', { className: 'row' }, el('button', { className: 'primary', onclick: act('approve', { id: d.id, number: d.number }) }, t('approve')), el('button', { onclick: act('revoke', { id: d.id }) }, t('reject'))))
-          : el('section', { className: 'device row' }, el('div', { className: 'grow' }, el('h2', {}, d.name), el('small', {}, t('approved'))),
+          : el('section', { className: 'device row' }, el('div', { className: 'grow' }, el('h2', {}, d.name), el('small', {}, d.since ? t('approvedOn', { date: new Date(d.since * 1000).toLocaleDateString(undefined, { dateStyle: 'medium' }) }) : t('approved'))),
             el('button', { className: 'quiet', ariaLabel: `${t('revoke')}: ${d.name}`, onclick: () => confirm(t('confirmRevoke', { name: d.name })) && act('revoke', { id: d.id })() }, t('revoke')))) : [el('p', { className: 'dim' }, t('noDevices'))]));
       }
     } catch (e) { if (mine !== view) return; tell(n, e); }
@@ -264,7 +282,7 @@ async function security() {
     part(t('codeStyle'), t('codeHelp'), t('changeCode'), done => {
       const email = el('input', { type: 'email', autocomplete: 'off', required: true, id: 'email' }), code = chooser(), old = current('code-current');
       code.make().catch(() => {});
-      return form(async () => { await api('code', { current: old.value, email: email.value, code: code.value() }); done('✓ ' + t('codeChanged', { email: email.value.trim() })); }, t('saveCode'),
+      return form(async () => { await api('code', { current: old.value, email: email.value, ...code.value() }); done('✓ ' + t('codeChanged', { email: email.value.trim() })); }, t('saveCode'),
         field(t('email'), email, t('codeEmailHelp')), code.fields, field(t('currentPassword'), old));
     }),
     part(t('adminPassword'), t('adminPasswordHelp'), t('changePassword'), done => {

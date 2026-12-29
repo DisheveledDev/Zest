@@ -1,4 +1,5 @@
 #include "embedded.hpp"
+#include "http.hpp"
 #include "sql.hpp"
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -6,11 +7,12 @@
 #include <algorithm>
 #include <cstdio>
 #include <functional>
+#include <map>
 #include <set>
 
 namespace zest {
 namespace {
-constexpr uint64_t kCoverLimit = 10 << 20, kTextLimit = 4 << 20, kTableLimit = 200000;
+constexpr uint64_t kCoverLimit = 10 << 20, kTextLimit = 4 << 20, kReadLimit = 64 << 20, kTableLimit = 200000;
 constexpr uint32_t tag(const char (&s)[5]) { return uint32_t(uint8_t(s[0])) << 24 | uint32_t(uint8_t(s[1])) << 16 | uint32_t(uint8_t(s[2])) << 8 | uint8_t(s[3]); }
 
 class File {
@@ -40,7 +42,7 @@ class File {
 };
 struct Part { uint64_t from = 0, to = 0; explicit operator bool() const { return to > from; } uint64_t size() const { return to - from; } };
 uint64_t number(const Bytes& b, size_t at, int n) { if (at > b.size() || size_t(n) > b.size() - at) throw Error("cut short"); uint64_t v = 0; for (int i = 0; i < n; ++i) v = v << 8 | b[at + size_t(i)]; return v; }
-bool picture(const Bytes& b) { return b.size() > 8 && ((b[0] == 0xff && b[1] == 0xd8 && b[2] == 0xff) || (b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G')); }
+bool picture(const Bytes& b) { return usablePicture(b); }
 
 // ---- MP4: boxes inside boxes, each with a length and a four-letter name
 void boxes(File& f, Part in, const std::function<bool(uint32_t, Part)>& each) {  // stops when `each` returns false
@@ -134,6 +136,35 @@ std::string utf8(const Bytes& b) {  // text in a sample may instead be UTF-16 wi
   }
   return out;
 }
+// Notes one description. Anything odd is dropped: these come from whoever made the file.
+void note(Json& tags, const std::string& key, std::string v) {
+  std::erase_if(v, [](char c) { return static_cast<unsigned char>(c) < 32 && c != '\n'; });
+  while (!v.empty() && (v.back() == ' ' || v.back() == '\n')) v.pop_back();
+  v.erase(0, v.find_first_not_of(" \n"));
+  if (v.empty() || v.size() > (key == "summary" ? 4000 : 300) || tags.contains(key)) return;
+  if (key == "season" || key == "episode" || key == "year") {
+    int n = 0; size_t i = 0;
+    for (; i < v.size() && i < 4 && isdigit(static_cast<unsigned char>(v[i])); ++i) n = n * 10 + (v[i] - '0');
+    if (!i || (key == "year" && (n < 1870 || n > 2100))) return;
+    tags[key] = n;
+  } else tags[key] = v;
+}
+void mp4Tags(File& f, Part moov, Json& tags) {
+  auto meta = box(f, moov, {tag("udta"), tag("meta")});
+  if (!meta || meta.size() < 8) return;
+  if (f.number(meta.from + 4, 4) != tag("hdlr")) meta.from += 4;
+  static const std::map<uint32_t, const char*> names{{tag("\xa9nam"), "title"}, {tag("tvsh"), "show"}, {tag("tvsn"), "season"}, {tag("tves"), "episode"}, {tag("\xa9" "day"), "year"}, {tag("ldes"), "summary"}, {tag("desc"), "summary"}, {tag("\xa9gen"), "genre"}};
+  if (auto list = box(f, meta, {tag("ilst")})) boxes(f, list, [&](uint32_t n, Part p) {
+    auto name = names.find(n);
+    if (name == names.end()) return true;
+    if (auto d = box(f, p, {tag("data")}); d && d.size() > 8 && d.size() < 20000) {
+      bool numeric = n == tag("tvsn") || n == tag("tves");
+      if (numeric && d.size() <= 16) { if (auto v = f.number(d.from + 8, int(d.size() - 8)); v < 10000) note(tags, name->second, std::to_string(v)); }
+      else if (!numeric) note(tags, name->second, str(f.read(d.from + 8, d.size() - 8)));
+    }
+    return true;
+  });
+}
 std::string stamp(double t) {
   auto ms = uint64_t(std::clamp(t, 0.0, 3e6) * 1000 + 0.5);
   char s[32]; snprintf(s, sizeof s, "%02llu:%02llu:%02llu.%03llu", static_cast<unsigned long long>(ms / 3600000), static_cast<unsigned long long>(ms / 60000 % 60), static_cast<unsigned long long>(ms / 1000 % 60), static_cast<unsigned long long>(ms % 1000));
@@ -180,7 +211,7 @@ Bytes mp4Subtitle(File& f, const Mp4& m, const Mp4Track& t) {
     }
   }
   std::string out = "WEBVTT\n\n";
-  uint64_t sample = 0, clock = 0;
+  uint64_t sample = 0, clock = 0, total = 0;  // many samples can point at the same large piece, so what is read is limited too
   size_t timeAt = 0, run = 0; uint64_t timeLeft = 0, length = 0;
   for (size_t c = 0; c < chunkCount && sample < count; ++c) {
     while (run + 1 < runCount && number(runs, (run + 1) * 12, 4) <= c + 1) ++run;
@@ -198,9 +229,10 @@ Bytes mp4Subtitle(File& f, const Mp4& m, const Mp4Track& t) {
       if (t.format == tag("tx3g")) {
         if (size <= 2) continue;  // nothing on screen
         auto n = f.number(where, 2);
+        if ((total += n + 256) > kReadLimit) throw Error("too long");
         if (n && n <= size - 2) add(cueText(utf8(f.read(where + 2, n)), true));
       } else boxes(f, {where, where + size}, [&](uint32_t n, Part p) {
-        if (n == tag("vttc")) if (auto x = box(f, p, {tag("payl")}); x && x.size() < 1 << 16) add(cueText(str(f.read(x.from, x.size())), false));
+        if (n == tag("vttc")) if (auto x = box(f, p, {tag("payl")}); x && x.size() < 1 << 16 && (total += x.size()) < kReadLimit) add(cueText(str(f.read(x.from, x.size())), false));
         return true;
       });
       if (out.size() > kTextLimit) throw Error("too long");
@@ -209,7 +241,7 @@ Bytes mp4Subtitle(File& f, const Mp4& m, const Mp4Track& t) {
   return bytes(out);
 }
 
-// ---- MKV: the same idea with variable-length numbers. Only attached pictures are read.
+// ---- MKV: the same idea with variable-length numbers. Only attached pictures and descriptions are read.
 struct Element { uint32_t id = 0; Part in; };
 std::optional<Element> element(File& f, uint64_t at, uint64_t to) {
   if (at >= to) return std::nullopt;
@@ -227,8 +259,11 @@ std::optional<Element> element(File& f, uint64_t at, uint64_t to) {
   if (n > to - from) return std::nullopt;
   return Element{uint32_t(f.number(at, a)), {from, from + n}};
 }
-void elements(File& f, Part in, const std::function<bool(Element)>& each) { for (auto at = in.from; auto e = element(f, at, in.to); at = e->in.to) if (!each(*e)) return; }
-Bytes mkvCover(File& f) {
+void elements(File& f, Part in, const std::function<bool(Element)>& each) {
+  // Not a for loop: GCC 13 ends the life of a variable declared in its condition before the last part of the loop uses it.
+  for (auto at = in.from;;) { auto e = element(f, at, in.to); if (!e || !each(*e)) return; at = e->in.to; }
+}
+Part mkvPart(File& f, uint32_t want) {  // one of the main sections, wherever it is
   auto head = element(f, 0, f.size());
   if (!head || head->id != 0x1A45DFA3) return {};
   auto seg = element(f, head->in.to, f.size());
@@ -236,16 +271,20 @@ Bytes mkvCover(File& f) {
   Part found;
   uint64_t told = 0;
   elements(f, seg->in, [&](Element e) {
-    if (e.id == 0x1941A469) found = e.in;
+    if (e.id == want) found = e.in;
     if (e.id == 0x114D9B74) elements(f, e.in, [&](Element s) {  // the index: attachments are often at the end of the file
       uint64_t id = 0, at = 0;
       if (s.id == 0x4DBB) elements(f, s.in, [&](Element x) { if (x.in.size() <= 8 && x.in) { if (x.id == 0x53AB) id = f.number(x.in.from, int(x.in.size())); if (x.id == 0x53AC) at = f.number(x.in.from, int(x.in.size())); } return true; });
-      if (id == 0x1941A469) told = at;
+      if (id == want) told = at;
       return true;
     });
     return !found && e.id != 0x1F43B675;  // stop where the film starts
   });
-  if (!found && told && told < seg->in.size()) if (auto e = element(f, seg->in.from + told, seg->in.to); e && e->id == 0x1941A469) found = e->in;
+  if (!found && told && told < seg->in.size()) if (auto e = element(f, seg->in.from + told, seg->in.to); e && e->id == want) found = e->in;
+  return found;
+}
+Bytes mkvCover(File& f) {
+  auto found = mkvPart(f, 0x1941A469);
   Part best; int score = 0;
   if (found) elements(f, found, [&](Element a) {
     std::string name, type; Part data;
@@ -264,6 +303,34 @@ Bytes mkvCover(File& f) {
   auto b = f.read(best.from, best.size());
   return picture(b) ? b : Bytes{};
 }
+void mkvTags(File& f, Json& tags) {
+  auto text = [&](Part p) { return p.size() < 20000 ? str(f.read(p.from, p.size())) : std::string(); };
+  // A tag says what it describes: 70 the series, 60 the season, 50 the film or episode.
+  if (auto all = mkvPart(f, 0x1254C367)) elements(f, all, [&](Element t) {
+    uint64_t level = 50;
+    std::vector<std::pair<std::string, std::string>> said;
+    if (t.id == 0x7373) elements(f, t.in, [&](Element x) {
+      if (x.id == 0x63C0) { bool track = false; elements(f, x.in, [&](Element y) { if (y.id == 0x68CA && y.in && y.in.size() <= 8) level = f.number(y.in.from, int(y.in.size())); if (y.id == 0x63C5) track = true; return true; }); if (track) level = 0; }
+      if (x.id == 0x67C8 && said.size() < 200) {
+        std::string name, value;
+        elements(f, x.in, [&](Element y) { if (y.id == 0x45A3) name = text(y.in); if (y.id == 0x4487) value = text(y.in); return true; });
+        for (auto& c : name) c = char(toupper(static_cast<unsigned char>(c)));
+        said.push_back({name, value});
+      }
+      return true;
+    });
+    for (auto& [n, v] : said) {
+      if (level == 70 && n == "TITLE") note(tags, "show", v);
+      else if (level == 60 && n == "PART_NUMBER") note(tags, "season", v);
+      else if (level == 50) {
+        if (n == "TITLE") note(tags, "title", v); else if (n == "PART_NUMBER" || n == "EPISODE_SORT" || n == "EPISODE_NUMBER") note(tags, "episode", v); else if (n == "SEASON_NUMBER") note(tags, "season", v); else if (n == "SHOW") note(tags, "show", v);
+        else if (n == "DATE_RELEASED" || n == "DATE") note(tags, "year", v); else if (n == "SUMMARY" || n == "SYNOPSIS" || n == "DESCRIPTION") note(tags, "summary", v); else if (n == "GENRE") note(tags, "genre", v);
+      }
+    }
+    return true;
+  });
+  if (auto about = mkvPart(f, 0x1549A966)) elements(f, about, [&](Element x) { if (x.id == 0x7BA9) note(tags, "title", text(x.in)); return true; });
+}
 std::string kindOf(const fs::path& p) {
   auto e = p.extension().string();
   for (auto& c : e) c = char(tolower(static_cast<unsigned char>(c)));
@@ -271,16 +338,33 @@ std::string kindOf(const fs::path& p) {
 }
 }  // namespace
 
+bool usablePicture(const Bytes& b) {
+  auto two = [&](size_t i) { return uint64_t(b[i]) << 8 | b[i + 1]; };
+  uint64_t w = 0, h = 0;
+  if (b.size() > 32 && b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G') { w = two(16) << 16 | two(18); h = two(20) << 16 | two(22); }
+  else if (b.size() > 12 && b[0] == 0xff && b[1] == 0xd8 && b[2] == 0xff) {
+    for (size_t i = 2; i + 9 < b.size() && b[i] == 0xff;) {
+      auto m = b[i + 1];
+      if (m == 0xff) { ++i; continue; }  // padding
+      if (m >= 0xc0 && m <= 0xcf && m != 0xc4 && m != 0xc8 && m != 0xcc) { h = two(i + 5); w = two(i + 7); break; }
+      i += 2 + (m == 1 || (m >= 0xd0 && m <= 0xd8) ? 0 : two(i + 2));
+    }
+  }
+  return w && h && w <= 20000 && h <= 20000 && w * h <= 50000000;
+}
 std::optional<Embedded> lookInside(const fs::path& p) {
   File f(p);
   if (!f.good()) return std::nullopt;
   Embedded out;
   auto kind = kindOf(p);
   try {
-    if (kind == "mkv") out.cover = !mkvCover(f).empty();
+    if (kind == "mkv") { out.cover = !mkvCover(f).empty(); mkvTags(f, out.tags); }
     if (kind == "mp4") {
       auto m = readMp4(f);
+      // A list of other addresses to play instead, or a compressed index that could hide one.
+      if (m.moov) boxes(f, m.moov, [&](uint32_t n, Part) { if (n == tag("rmra") || n == tag("cmov")) out.elsewhere = true; return !out.elsewhere; });
       for (auto& t : m.subtitles) out.subtitles.push_back({t.id, t.name});
+      mp4Tags(f, m.moov, out.tags);
       out.cover = !mp4Cover(f, m.moov).empty();
     }
   } catch (const Error&) {}  // damaged or not what its name says: keep what was found
@@ -303,15 +387,51 @@ std::optional<Bytes> embeddedSubtitle(const fs::path& p, uint32_t track) try {
 void Catalog::lookInsideFiles() {
   std::vector<std::pair<std::string, std::string>> todo;
   { std::lock_guard l(m_); Stmt q(db_, "SELECT item.id, item.stamp FROM item JOIN folder ON folder.library = item.library AND folder.path = item.root WHERE item.cover < 0 AND folder.available"); while (q.step()) todo.push_back({q.text(0), q.text(1)}); }
+  std::set<int64_t> changed;
   for (auto& [id, stamp] : todo) {
     auto p = safePath("rel", id);
     auto e = p ? lookInside(*p) : std::nullopt;
     if (!e) continue;  // tried again after the next scan
     std::lock_guard l(m_);
     Transaction t(db_);
-    { Stmt q(db_, "UPDATE item SET cover = ? WHERE id = ? AND stamp = ?"); q << int64_t(e->cover) << id << stamp; q.step(); if (!sqlite3_changes(db_)) continue; }  // changed meanwhile
+    { Stmt q(db_, "UPDATE item SET cover = ?, tags = ? WHERE id = ? AND stamp = ?"); q << int64_t(e->cover) << (e->tags.empty() ? "" : e->tags.dump(-1, ' ', false, Json::error_handler_t::replace)) << id << stamp; q.step(); if (!sqlite3_changes(db_)) continue; }  // changed meanwhile
+    if (e->elsewhere) { Stmt q(db_, "UPDATE item SET playable = 0 WHERE id = ?"); q << id; q.step(); }
     for (auto& s : e->subtitles) { Stmt q(db_, "INSERT OR IGNORE INTO subtitle VALUES(?,?,?,?)"); q << id << "/" + std::to_string(s.id) + ".vtt" << s.name.language << s.name.kind; q.step(); }
+    if (applyTags(id)) { Stmt q(db_, "SELECT library FROM item WHERE id = ?"); q << id; if (q.step()) changed.insert(q.num(0)); }
     t.commit();
   }
+  std::lock_guard l(m_);
+  for (auto library : changed) { Transaction t(db_); settleShows(library); t.commit(); }
+}
+// Uses what the file says about itself, but only where its name and any NFO file say nothing. Many of these descriptions are wrong or adverts.
+bool Catalog::applyTags(const std::string& item) {
+  std::string kind, rel, title, show, raw;
+  int64_t year, season, episode, named;
+  { Stmt q(db_, "SELECT CASE item.kind WHEN '' THEN library.type ELSE item.kind END, rel, title, found_show, year, season, episode, named, tags FROM item JOIN library ON library.id = item.library WHERE item.id = ? AND item.id NOT IN (SELECT item FROM identity)");
+    q << item; if (!q.step()) return false;
+    kind = q.text(0); rel = q.text(1); title = q.text(2); show = q.text(3); year = q.num(4); season = q.num(5); episode = q.num(6); named = q.num(7); raw = q.text(8); }
+  if (raw.empty() || kind == "home") return false;
+  auto t = parseJson(raw);
+  if (!t.is_object()) return false;
+  auto said = [&](const char* k) { return t.value(k, std::string()); };
+  auto number = [&](const char* k) { return t.value(k, int64_t(0)); };
+  auto sound = [](const std::string& s) {  // a name, not an advert or a release name
+    if (s.size() < 2 || s.size() > 200 || titleKey(s).size() < 2 || s.find("://") != s.npos || s.find("www.") != s.npos || s.find('@') != s.npos || namesEpisode(s)) return false;
+    return parseName(s + ".mp4", "films").title == s || s.find(' ') != s.npos;
+  };
+  auto stem = lower(fs::path(rel).stem().string());
+  bool changed = false;
+  auto name = said("title");
+  if (kind == "tv") {
+    if (show.empty() && sound(said("show"))) { show = said("show"); changed = true; }
+    if (!episode && number("episode")) { episode = number("episode"); season = t.contains("season") ? number("season") : season ? season : 1; changed = true; }
+    if (!named && (changed || title == "Episode " + std::to_string(episode)) && sound(name) && titleKey(name) != titleKey(show)) { title = name; changed = true; }
+  } else if (!year && !named && number("year") && sound(name)) {
+    // "VID_2041.mp4" says nothing, so the file's own title is better. Otherwise its year counts only if the titles agree: it is often the year of a copy.
+    bool vague = titleKey(stem).find_first_not_of("0123456789") == std::string::npos || stem.starts_with("vid") || stem.starts_with("img") || stem.starts_with("mvi") || stem.starts_with("title");
+    if (vague || titleKey(name) == titleKey(title)) { title = name; year = number("year"); changed = true; }
+  }
+  if (changed) { Stmt q(db_, "UPDATE item SET title = ?, found_show = ?, year = ?, season = ?, episode = ? WHERE id = ?"); q << title << show << year << season << episode << item; q.step(); }
+  return changed;
 }
 }  // namespace zest

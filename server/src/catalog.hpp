@@ -15,9 +15,14 @@ struct Parsed {
   int last = 0;                              // the last episode, in a file that holds several
   fs::path showDir;                          // the series' own folder, or empty
 };
+// The age ratings and genres people choose from. Only these are ever shared, so nothing typed by hand can be.
+const std::vector<std::string>& ageRatings();
+const std::vector<std::string>& genreNames();
+std::string usualGenre(const std::string& name);  // "Science-Fiction" is "Sci-Fi"
 Parsed parseName(const fs::path& relative, const std::string& type, bool alone = false);  // alone: the only video in its folder
 bool isExtra(const fs::path& relative, const std::string& type);                          // trailers, samples and bonus features
 std::string titleKey(const std::string& name);                                            // equal for different spellings of one title
+bool isSeries(const fs::path& relative);                                                  // an episode in a season folder, wherever it is kept
 bool namesEpisode(const std::string& stem);                                                // says which season and episode it is
 // Two series with the same name are told apart as "Doctor Who (1963)" and "Doctor Who (2005)". Lookups send the name alone.
 std::string withoutYear(const std::string& show, int64_t year);
@@ -26,6 +31,7 @@ struct SubtitleName { std::string language, kind; bool clear = true; };         
 SubtitleName parseSubtitle(const std::string& text);
 struct Nfo { std::string title, plot, certificate, imdb; int year = 0; double rating = 0; std::vector<std::string> genres; std::vector<std::pair<std::string, std::string>> cast; };
 std::optional<Nfo> parseNfo(const std::string& xml);
+bool soundReply(const Json& reply);  // whether an answer from the central service has the right shape
 
 // Someone in the household. Limits are enforced here on the server, never left to the app.
 struct Profile {
@@ -71,14 +77,26 @@ class Catalog {
   void setWatched(const Profile& who, const std::string& item, bool watched);                       // false forgets the item entirely
 
   // Saying what a video is. `kind` is films, tv or home, or empty to keep the name as it is.
-  struct Identification { std::string kind, title{}, imdb{}; int year = 0, season = 0, episode = 0, last = 0; bool whole = false, folder = false; };  // whole: the series it belongs to. folder: every unsure video beside it.
+  struct Identification { std::string kind, title{}, imdb{}; int year = 0, season = 0, episode = 0, last = 0; bool whole = false, folder = false; std::string image{}; std::optional<Json> edits{}; };  // whole: the series it belongs to. folder: every unsure video beside it.
+  // edits: {name, certificate, rating, genres, private}. They win over every other source. A blank one goes back to what Zest finds.
   Json unidentified(const Profile& who);                                                    // {videos, total}. Empty for a profile with limits.
   Json guess(const std::string& item, const std::string& kind, const std::string& query);   // {guess, title, year, online, suggestions}
   std::optional<Json> searched(const std::string& key);
+  // Pictures come from the central service, are chosen by reference, and are kept in the database here.
+  bool online(const std::string& item, bool* ai = nullptr);  // ai: whether its library lets AI read titles nobody knows
+  std::optional<Bytes> picture(const std::string& ref);
+  void storePicture(const std::string& ref, const std::string& base64);
+  // Sharing what files are, for libraries that have opted in. Only choices made by hand are contributed.
+  bool setSharing(int64_t library, const std::string& what, bool on);  // what: suggest, contribute or ai
+  std::string hashFor(const std::string& item);                        // empty unless its library asks for suggestions
+  struct Share { std::string item, what; int64_t library = 0; Json request; };
+  std::optional<Share> toShare();                                      // the next choice to send, or to take back
+  void shared(const Share& s);
   void identify(const std::string& item, const Identification& d);
   void keepNames();
   bool forgetIdentity(const std::string& item);  // takes effect at the next scan
   bool setOnline(int64_t library, bool on);  // home videos are always refused
+  bool answer(int64_t library, bool on);     // to being asked about all of it at once: turns everything on, or leaves it as it is
   // One thing to look up. Holds everything that leaves this machine, and nothing else.
   struct Lookup { std::string key; Json request; };
   std::vector<Lookup> wanted(size_t limit);  // corrections first, then in random order
@@ -106,6 +124,7 @@ class Catalog {
   void hashFiles();
   void lookInsideFiles();
   void applyIdentity(const std::string& item);
+  bool applyTags(const std::string& item);
   static Json unidentified(const Json& items);
   static std::string unsure(const Json& item, bool dated, bool named, bool settled);
   void scanFolder(int64_t library, const std::string& type, const std::string& folder);

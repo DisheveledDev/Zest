@@ -1,3 +1,4 @@
+#include <chrono>
 #include <set>
 #include "watch.hpp"
 #include <thread>
@@ -28,7 +29,19 @@ static void tv(const char* file, const char* show, int s, int e, const char* tit
   auto p = parseName(file, "tv"); ++checks;
   if (p.show != show || p.season != s || p.episode != e || p.title != title) { ++failures; std::cerr << file << " -> '" << p.show << "' " << p.season << "x" << p.episode << " '" << p.title << "'\n"; }
 }
+// Enough of a JPEG to be taken for one: 100 by 100
+static const std::string kJpeg("\xff\xd8\xff\xe0\0\x04\0\0\xff\xc0\0\x11\x08\0\x64\0\x64\x03", 18);
 int main() {
+  // Names of whole collections, years without brackets and release tags
+  auto year = [](const char* f, const char* show, int y) { auto p = parseName(f, "tv"); ++checks; if (p.show != show || p.year != y) { ++failures; std::cerr << f << " -> '" << p.show << "' " << p.year << "\n"; } };
+  year("Harbour.Lights.Season.1-8.S01-08.COMPLETE.1080p.BluRay-GRP/Season 1/Harbour.Lights.S01E01.1080p.mkv", "Harbour Lights", 0); year("Harbour.Lights.S01-S04.COMPLETE.SERIES.1080p/Harbour.Lights.S01.1080p/Harbour.Lights.S01E02.mkv", "Harbour Lights", 0);
+  year("Mr Robot (2015) Complete Series S01-S04 (1080p x265)/Season 1/Mr.Robot.S01E01.mkv", "Mr Robot", 2015); year("Chaos Theory (TV Series 2024/Season 3 (2025)/Chaos Theory S03E01 Baggage.mkv", "Chaos Theory", 2024);
+  year("The Outlaws 2021 S01 Complete 720p/The Outlaws S01E01 720p.mkv", "The Outlaws", 2021); year("Scrubs/Scrubs 2026 S01E04 1080p.mkv", "Scrubs", 2026); year("Scrubs/Season 1/Scrubs S01E04.mkv", "Scrubs", 0); year("Space 1999/Season 1/Space 1999 S01E01.mkv", "Space 1999", 0);
+  year("The Complete Guide/Season 1/S01E01.mkv", "The Complete Guide", 0); year("GODZILLA The Series (1998-2000) - Complete Animated TV Series - 480p/Season 1 (1998-1999)/GODZILLA (The Series) - S01 E01 - New Family.mkv", "GODZILLA The Series", 1998);
+  tv("Firefly/Season 5/Firefly S05X01 Life Lessons.mp4", "Firefly", 5, 1, "Life Lessons"); tv("Firefly/S04/Firefly.S04E01.REPACK.1080p.WEBRip.mp4", "Firefly", 4, 1, "Episode 1"); tv("Firefly/S04/Firefly.S04E02.Proper.Manners.1080p.mp4", "Firefly", 4, 2, "Proper Manners");
+  film("Studio/[Group] Castle Sky (1986) Other Name [1080p] [x265].mkv", "Castle Sky", 1986); film("[REC] 2 (2009).mkv", "[REC] 2", 2009); film("Zero Minus 1080.mkv", "Zero Minus", 0); film("Lizard.Vs..Ape.2021.1080p.mp4", "Lizard Vs. Ape", 2021);
+  film("Silicon.Story.1999-[WideScreen]-DVDRip.mkv", "Silicon Story", 1999); film("Wolves.DC.1990.720p.mp4", "Wolves", 1990);
+  CHECK(isSeries("G (1998)/Season 1/G - S01 E01 - A.mkv") && !isSeries("G S01E01.mkv") && !isSeries("Season of the Witch (2011)/film.mkv"));
   // Which addresses count as the home network
   auto six = [](const char* t) { in6_addr a{}; ::inet_pton(AF_INET6, t, &a); return a; };
   auto near = [&](const char* peer, const char* own, const char* mask) { return sameNetwork(six(peer), six(own), six(mask)); };
@@ -117,7 +130,7 @@ int main() {
   put(films / "The Matrix (1999)/The Matrix (1999).mp4", "0123456789");
   put(films / "The Matrix (1999)/The Matrix (1999).en.srt", "x");
   put(films / "The Matrix (1999)/The Matrix (1999).nfo", "<movie><title>The Matrix</title><genre>Science Fiction</genre><plot>Neo.</plot></movie>");
-  put(films / "The Matrix (1999)/poster.jpg", std::string("\xff\xd8\xff\xe0", 4) + "jpegdata");
+  put(films / "The Matrix (1999)/poster.jpg", kJpeg + "jpegdata");
   put(films / "Old.avi", "x"); put(films / "notes.txt", "secret"); put(films / ".hidden.mp4", "x"); put(dir / "outside.mp4", "secret");
   fs::create_symlink(dir / "outside.mp4", films / "Link.mp4");
   put(shows / "Show/Season 1/S01E01.mp4", "x");
@@ -146,10 +159,10 @@ int main() {
     CHECK(!page["items"][0].contains("summary") && page.dump().find(films.string()) == std::string::npos);  // brief, and no server folders
   }
   {
-    put(shows / "Show/poster.jpg", std::string("\xff\xd8\xff\xe0", 4) + "show poster");
+    put(shows / "Show/poster.jpg", kJpeg + "show poster");
     auto ep = c.page(0)["items"].back()["id"].get<std::string>();
     CHECK(c.artwork(ep, true) && !c.artwork(ep) && !c.artwork("nope", true));
-    fs::remove(shows / "Show/poster.jpg"); put(dir / "private.jpg", std::string("\xff\xd8\xff\xe0", 4) + "private");
+    fs::remove(shows / "Show/poster.jpg"); put(dir / "private.jpg", kJpeg + "private");
     fs::create_symlink(dir / "private.jpg", shows / "Show/poster.jpg");
     CHECK(!c.artwork(ep, true));  // a link out of the library is not followed
     for (int i = 0; i < 1500; ++i) put(dir / "many" / ("A film with quite a long name, so pages fill up sooner " + std::to_string(i) + ".mp4"), "x");
@@ -191,17 +204,58 @@ int main() {
   {  // a library made before series had their own year
     { Catalog old(dir / "old.db"); old.addLibrary("TV", "tv", {(dir / "tv2").string()}); old.scan(); }
     sqlite3* db; sqlite3_open((dir / "old.db").c_str(), &db);
-    CHECK(sqlite3_exec(db, "ALTER TABLE item DROP COLUMN cover; ALTER TABLE item DROP COLUMN hash; ALTER TABLE item DROP COLUMN kind; ALTER TABLE item DROP COLUMN named; DROP TABLE file; DROP TABLE identity; ALTER TABLE item DROP COLUMN found_show; ALTER TABLE item DROP COLUMN found_year; ALTER TABLE item DROP COLUMN imdb; ALTER TABLE item DROP COLUMN last; ALTER TABLE subtitle DROP COLUMN kind; DROP TABLE progress; DROP TABLE profile_library; DROP TABLE profile; DROP TABLE show_match; ALTER TABLE item DROP COLUMN show_year; PRAGMA user_version = 2;", nullptr, nullptr, nullptr) == SQLITE_OK); sqlite3_close(db);
+    CHECK(sqlite3_exec(db, "ALTER TABLE item DROP COLUMN tags; ALTER TABLE library DROP COLUMN suggest; ALTER TABLE library DROP COLUMN contribute; ALTER TABLE library DROP COLUMN ai; ALTER TABLE library DROP COLUMN asked; DROP TABLE picture; DROP TABLE poster; DROP TABLE show_poster; DROP TABLE sent; DROP TABLE edited; DROP TABLE edited_show; DROP TABLE own; ALTER TABLE item DROP COLUMN cover; ALTER TABLE item DROP COLUMN hash; ALTER TABLE item DROP COLUMN kind; ALTER TABLE item DROP COLUMN named; DROP TABLE file; DROP TABLE identity; ALTER TABLE item DROP COLUMN found_show; ALTER TABLE item DROP COLUMN found_year; ALTER TABLE item DROP COLUMN imdb; ALTER TABLE item DROP COLUMN last; ALTER TABLE subtitle DROP COLUMN kind; DROP TABLE progress; DROP TABLE profile_library; DROP TABLE profile; DROP TABLE show_match; ALTER TABLE item DROP COLUMN show_year; PRAGMA user_version = 2;", nullptr, nullptr, nullptr) == SQLITE_OK); sqlite3_close(db);
     Catalog now(dir / "old.db"); CHECK(now.items(std::nullopt, true).size() == 4); now.scan();
     int years = 0; for (auto& i : now.items(std::nullopt, true)) years += i["show_year"] == 2002;
     CHECK(years == 3);
+    auto lib = now.libraries()[0]; CHECK(lib["asked"] == false && lib["contribute"] == false && lib["suggest"] == false && lib["ai"] == false);  // nothing new is sent without asking
+    CHECK(now.answer(lib["id"], false) && now.libraries()[0]["asked"] == true && now.libraries()[0]["online"] == false && now.answer(lib["id"], true) && now.libraries()[0]["contribute"] == true && now.libraries()[0]["online"] == true);
+  }
+  {  // files made to do harm
+    auto h = dir / "harm"; using S = std::string;
+    auto p = parseNfo("<movie><title>Am\xe9lie</title><plot>" + S(50000, 'x') + "</plot><mpaa>" + S(900, 'U') + "</mpaa><genre>a\x01" "b</genre></movie>"); CHECK(p && p->title == "Amélie" && p->plot.size() == 10000 && p->certificate.size() == 40 && p->genres[0] == "ab");
+    S many = "<movie><title>"; for (int i = 0; i < 200000; ++i) many += "&lt;"; auto t0 = std::chrono::steady_clock::now();
+    CHECK(parseNfo(many + "</title></movie>")->title == S(300, '<') && !parseNfo("<movie><id>" + S(1000000, ' ') + "tt0133093</id></movie>")->imdb.size() && !certificateAge("UK:" + S(1000000, ' ')) && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(3));
+    CHECK(parseNfo("<movie><title>&amp;lt; &#39;x&apos;</title></movie>")->title == "&lt; 'x'");
+    auto png = [](uint32_t w, uint32_t hh) { S x("\x89PNG\r\n\x1a\n\0\0\0\rIHDR", 16); for (auto v : {w, hh}) for (int i = 3; i >= 0; --i) x += char(v >> (8 * i)); return bytes(x + S(20, 'z')); };
+    CHECK(usablePicture(png(1000, 1500)) && !usablePicture(png(65000, 65000)) && !usablePicture(png(20000, 20000)) && !usablePicture(png(0, 5)) && usablePicture(bytes(kJpeg + S(20, 'x'))) && !usablePicture(bytes("\xff\xd8\xff\xe0" + S(50, 'x'))));
+    put(h / ("a b" + S(100, 'c') + S(100, '_') + "!") / "a.mp4", "x"); put(h / "Firefly/S01E01.mp4", "x"); put(h / "Firefly/tvshow.nfo", "<tvshow><title>Fir\xe9" "fly</title></tvshow>");
+    fs::path deep = h; for (int i = 0; i < 9; ++i) { deep /= S(100, char('a' + i)); fs::create_directory(deep); } put(h / S(100, 'a') / "Lost S01E01.mp4", "x");
+    Catalog c(dir / "harm.db"); auto l = c.addLibrary("H", "tv", {h.string()}); c.scan();
+    CHECK(c.items(l, true).size() == 3 && c.libraries()[0]["folders"][0]["available"] == true);
+    for (auto bad : {Json{{"found", 1}}, Json{{"found", true}}, Json{{"found", true}, {"data", {{"kind", 5}}}}, Json{{"found", true}, {"data", {{"image", 1}}}}, Json{{"found", true}, {"data", {{"imdb", "x|y"}}}}, Json{{"found", true}, {"data", {{"genres", {1}}}}}, Json{{"found", true}, {"data", {{"episodes", {{{"episode", "1"}}}}}}}, Json{{"found", false}, {"partial", "y"}}, Json(5)}) {
+      CHECK(!soundReply(bad)); c.store("series|lost|0", bad); CHECK(c.page(0)["items"].size() == 3 && c.items(l, true)[0].contains("title"));
+    }
+    CHECK(soundReply({{"found", true}, {"data", {{"kind", "series"}, {"year", 2004}, {"rating", 8.1}, {"genres", {"Drama"}}, {"episodes", {{{"season", 1}, {"episode", 1}, {"title", "Pilot"}}}}}}}));
+    c.store("image|" + S(32, 'c'), {{"found", true}, {"data", {{"picture", b64(bytes("not a picture"))}}}}); CHECK(!c.picture(S(32, 'c')));
+  }
+  {  // a file that tells the player to fetch another address is never offered for playing
+    using S = std::string; auto b = [](const char* n, const S& in) { auto z = uint32_t(in.size() + 8); return S{char(z >> 24), char(z >> 16), char(z >> 8), char(z)} + n + in; };
+    auto f = dir / "elsewhere"; put(f / "Bait (2001).mp4", b("ftyp", "isom") + b("moov", b("mvhd", S(100, 0)) + b("rmra", b("rmda", b("rdrf", "x"))))); put(f / "Fine (2002).mp4", b("ftyp", "isom") + b("moov", b("mvhd", S(100, 0))));
+    Catalog c(dir / "elsewhere.db"); auto l = c.addLibrary("E", "films", {f.string()}); c.scan(); auto all = c.items(l, true); CHECK(all.size() == 1 && all[0]["title"] == "Fine" && c.items(l, false).size() == 2);
+    c.scan(); CHECK(c.items(l, true).size() == 1);
+  }
+  {  // choices about sharing hold for episodes added later, and everything can be taken back
+    auto h = dir / "private"; using S = std::string; auto big = [&](const char* n, char x) { put(h / n, S(70000, x)); };
+    big("Lost/Lost S01E01.mp4", 'a'); big("Lost/Lost S01E02.mp4", 'b');
+    Catalog c(dir / "private.db"); auto l = c.addLibrary("P", "tv", {h.string()}); c.setOnline(l, true); c.scan();
+    auto id = [&](const S& f) { for (auto& i : c.items(l, true)) if (i["file"] == f) return i["id"].get<S>(); return S(); };
+    auto drain = [&] { std::vector<Json> v; for (auto x = c.toShare(); x && v.size() < 20; x = c.toShare()) { v.push_back(x->request); c.shared(*x); } return v; };
+    Catalog::Identification d{"tv", "Lost", "tt0411008", 2004}; d.whole = true; d.edits = Json{{"name", ""}, {"certificate", "TV-14"}, {"rating", 0}, {"genres", {"Drama"}}, {"private", true}};
+    c.identify(id("Lost S01E01.mp4"), d); CHECK(drain().empty() && c.details(id("Lost S01E01.mp4"))->at("private") == true);
+    big("Lost/Lost S01E03.mp4", 'c'); c.scan(); CHECK(drain().empty() && c.details(id("Lost S01E03.mp4"))->at("private") == true);
+    c.forgetIdentity(id("Lost S01E02.mp4")); c.scan(); CHECK(drain().empty());
+    d.edits->at("private") = false; c.identify(id("Lost S01E01.mp4"), d); CHECK(drain().size() == 3 && c.details(id("Lost S01E03.mp4"))->at("private") == false);
+    fs::remove(h / "Lost/Lost S01E03.mp4"); big("Lost/copy/Lost S01E01.mp4", 'a'); c.scan(); CHECK(drain().size() == 1);  // the copy
+    c.setSharing(l, "contribute", false); auto back = drain(); CHECK(back.size() == 3 && std::all_of(back.begin(), back.end(), [](auto& x) { return x["imdb"] == ""; }) && drain().empty());
+    c.setSharing(l, "contribute", true); CHECK(drain().size() == 3); c.removeLibrary(l); c.addLibrary("Q", "tv", {(dir / "tv2").string()}); CHECK(drain().size() == 2 && drain().empty());
   }
   {  // covers and subtitles inside the file
     using S = std::string;
     auto n4 = [](uint64_t v) { S s; for (int i = 3; i >= 0; --i) s += char(v >> (8 * i)); return s; };
     auto n2 = [](unsigned v) { return S{char(v >> 8), char(v)}; };
     auto box = [&](const char* name, const S& in) { return n4(in.size() + 8) + name + in; };
-    const S jpeg = S("\xff\xd8\xff\xe0", 4) + "picture inside", z4(4, 0);
+    const S jpeg = kJpeg + "picture inside", z4(4, 0);
     struct T { unsigned id; S lang, title; unsigned flags; std::vector<std::pair<unsigned, S>> lines; const char* format = "tx3g"; S edit = "", role = ""; };  // lines: length in ms, text
     auto mp4 = [&](const std::vector<T>& tracks, const S& cover, unsigned chapters = 0, bool wide = false, const char* brand = "isom") {
       S data, traks, start = box("ftyp", brand);
@@ -239,9 +293,20 @@ int main() {
     put(v / "c.mkv", mkv(files, false)); put(v / "d.mkv", mkv(files, true)); put(v / "e.mkv", mkv(file("cover.jpg", "image/jpeg", "<html>not a picture"), true));
     CHECK(str(embeddedCover(v / "c.mkv").value_or(Bytes{})) == jpeg && str(embeddedCover(v / "d.mkv").value_or(Bytes{})) == jpeg && !embeddedCover(v / "e.mkv") && !lookInside(v / "missing.mp4") && !lookInside(v / "e.mkv")->cover);
     put(v / "f.mp4", mp4({}, "<svg>not a picture")); CHECK(!lookInside(v / "f.mp4")->cover);
+    // Descriptions inside the file
+    auto data = [&](unsigned type, const S& t) { return box("data", n4(type) + z4 + t); };
+    auto said = [&](const S& list) { return box("ftyp", "isom") + box("moov", box("udta", box("meta", z4 + box("hdlr", S(24, 0)) + box("ilst", list)))); };
+    auto tags4 = box("\xa9nam", data(1, "Shindig")) + box("tvsh", data(1, "Firefly")) + box("tvsn", data(21, n4(1))) + box("tves", data(21, n4(6))) + box("\xa9" "day", data(1, "2002-11-01T08:00:00Z")) + box("ldes", data(1, "Mal is challenged to a duel after a ball."));
+    put(v / "t.mp4", said(tags4));
+    auto simple = [&](const S& n, const S& val) { return el("\x67\xC8", el("\x45\xA3", n) + el("\x44\x87", val)); };
+    auto level = [&](char l) { return el("\x63\xC0", el("\x68\xCA", S(1, l))); };
+    auto tagsK = el("\x12\x54\xC3\x67", el("\x73\x73", level(70) + simple("TITLE", "Firefly")) + el("\x73\x73", level(60) + simple("PART_NUMBER", "1")) + el("\x73\x73", level(50) + simple("PART_NUMBER", "6") + simple("DATE_RELEASED", "2002") + simple("SYNOPSIS", "Mal is challenged to a duel after a ball.")));
+    put(v / "t.mkv", el("\x1A\x45\xDF\xA3", "head") + el("\x18\x53\x80\x67", el("\x15\x49\xA9\x66", el("\x7B\xA9", "Shindig")) + tagsK + el("\x1F\x43\xB6\x75", S(5000, 'v'))));
+    const Json both{{"title", "Shindig"}, {"show", "Firefly"}, {"season", 1}, {"episode", 6}, {"year", 2002}, {"summary", "Mal is challenged to a duel after a ball."}};
+    CHECK(lookInside(v / "t.mp4")->tags == both); CHECK(lookInside(v / "t.mkv")->tags == both);
     // Damaged files: whatever is in them, this must return, and quickly
     auto t0 = std::chrono::steady_clock::now(); unsigned rnd = 12345; auto next = [&] { return rnd = rnd * 1103515245 + 12345, rnd >> 8; };
-    for (auto name : {"a.mp4", "b.mov", "d.mkv"}) {
+    for (auto name : {"a.mp4", "b.mov", "d.mkv", "t.mp4", "t.mkv"}) {
       std::ifstream in(v / name, std::ios::binary); S good((std::istreambuf_iterator<char>(in)), {});
       auto broken = v / (S("broken") + fs::path(name).extension().string());
       for (int i = 0; i < 700; ++i) {
@@ -252,9 +317,44 @@ int main() {
       fs::remove(broken);
     }
     CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(60));
+    {  // They fill gaps, and never overrule a name or an NFO file
+      auto h = dir / "tagged tv", m = dir / "tagged films"; auto named = [&](const S& t, const S& y = "") { return said(box("\xa9nam", data(1, t)) + (y.empty() ? "" : box("\xa9" "day", data(1, y)))); };
+      put(h / "disc one.mp4", said(tags4)); put(h / "Lost/Lost S01E02.mp4", said(tags4)); put(h / "Lost/Lost S01E03.mp4", named("www.example.com"));
+      put(m / "VID_2041.mp4", named("Heat", "1995")); put(m / "Ronin.mp4", named("Ronin", "1998")); put(m / "Alien.mp4", named("Ripped by someone", "2020")); put(m / "Dune (1984).mp4", named("Dune", "2021"));
+      Catalog c(dir / "tagged.db"); auto tl = c.addLibrary("T", "tv", {h.string()}), fl = c.addLibrary("F", "films", {m.string()}); c.scan();
+      std::map<S, Json> by; for (auto& i : c.items(std::nullopt, true)) by[i["file"]] = i;
+      auto& d = by["disc one.mp4"]; CHECK(d["show"] == "Firefly" && d["season"] == 1 && d["episode"] == 6 && d["title"] == "Shindig" && d["summary"].get<S>().starts_with("Mal is"));
+      CHECK(by["Lost S01E02.mp4"]["show"] == "Lost" && by["Lost S01E02.mp4"]["episode"] == 2 && by["Lost S01E02.mp4"]["title"] == "Shindig" && by["Lost S01E03.mp4"]["title"] == "Episode 3");
+      CHECK(by["VID_2041.mp4"]["title"] == "Heat" && by["VID_2041.mp4"]["year"] == 1995 && by["Ronin.mp4"]["year"] == 1998 && by["Alien.mp4"]["title"] == "Alien" && by["Alien.mp4"]["year"] == 0 && by["Dune (1984).mp4"]["year"] == 1984);
+      c.scan(); CHECK(c.items(tl, true).size() == 3 && c.items(fl, true).size() == 4);
+      // A chosen poster is used, kept when the file moves, and dropped when the choice is undone
+      const S ref(32, 'a'), other(32, 'b'); auto pic = jpeg + " chosen"; c.storePicture(ref, b64(bytes(pic))); c.storePicture(other, b64(bytes(pic))); CHECK(throws([&] { c.storePicture(ref, b64(bytes(S("<html>nothing like it")))); }));
+      Catalog::Identification k{"films", "Ronin", "tt0122690", 1998}; k.image = ref; c.identify(by["Ronin.mp4"]["id"], k);
+      CHECK(str(c.artwork(by["Ronin.mp4"]["id"])->second) == pic && !c.picture(other) && !c.artwork(by["Dune (1984).mp4"]["id"]));
+      k.image = "../x"; CHECK(throws([&] { c.identify(by["Ronin.mp4"]["id"], k); }));
+      Catalog::Identification sh{"tv", "Lost", "tt0411008", 2004}; sh.whole = true; sh.image = other; c.storePicture(other, b64(bytes(pic))); c.identify(by["Lost S01E02.mp4"]["id"], sh);
+      for (auto f : {"Lost S01E02.mp4", "Lost S01E03.mp4"}) CHECK(str(c.artwork(by[f]["id"], true).value_or(std::pair<S, Bytes>{}).second) == pic);
+      CHECK(!c.toShare());  // nothing is shared while online details are off
+      // Edited details win over everything, and are given up again when blank or undone
+      auto now = [&](const S& f) { for (auto& i : c.items(std::nullopt, true)) if (i["file"] == f) return i; return Json(); };
+      put(m / "Big one.mp4", S(70000, 'b')); put(h / "Lost/Lost S01E04.mp4", S(70000, 'l')); c.scan();
+      Catalog::Identification e{"films", "My own title", "tt0113277", 1994}; e.edits = Json{{"name", ""}, {"certificate", "15"}, {"rating", 7.5}, {"genres", {"Crime", "Odd one"}}, {"private", false}};
+      auto big = now("Big one.mp4")["id"].get<S>(); c.identify(big, e);
+      auto n = now("Big one.mp4"); CHECK(n["title"] == "My own title" && n["year"] == 1994 && n["certificate"] == "15" && n["rating"] == 7.5 && n["genres"] == Json({"Crime", "Odd one"}) && n["edited"] == true && c.details(big)->at("imdb") == "tt0113277");
+      c.setOnline(fl, true); c.setOnline(tl, true);
+      std::vector<Json> sent; for (auto x = c.toShare(); x && sent.size() < 20; x = c.toShare()) { sent.push_back(x->request); c.shared(*x); }
+      CHECK(sent.size() == 2);
+      for (auto& x : sent) { CHECK(x.dump().find("My own") == S::npos && x.dump().find("Odd") == S::npos && x.dump().find("Lost") == S::npos); if (x["kind"] == "films") CHECK(x["certificate"] == "15" && x["genres"] == Json({"Crime"}) && x["hash"].get<S>().size() == 64); else CHECK(x["image"] == other && x["episode"] == 4); }
+      e.edits->at("private") = true; e.edits->at("certificate") = ""; c.identify(big, e); CHECK(now("Big one.mp4")["certificate"] == "");
+      auto back = c.toShare(); CHECK(back && back->request["imdb"] == ""); if (back) c.shared(*back); CHECK(!c.toShare());  // marked private: taken back
+      Catalog::Identification ep{"tv", "Lost", "tt0411008", 2004, 1, 4}; ep.edits = Json{{"name", "Walkabout"}, {"certificate", "TV-14"}, {"rating", 9}, {"genres", {"Drama"}}, {"private", false}};
+      c.identify(now("Lost S01E04.mp4")["id"], ep); CHECK(now("Lost S01E04.mp4")["title"] == "Walkabout" && now("Lost S01E04.mp4")["rating"] == 9 && now("Lost S01E02.mp4")["certificate"] == "TV-14" && now("Lost S01E02.mp4")["title"] == "Shindig");  // an age rating covers the series
+      for (auto bad : {Json{{"name", ""}}, Json{{"name", S(201, 'a')}, {"certificate", ""}, {"rating", 0}, {"genres", Json::array()}}, Json{{"name", ""}, {"certificate", ""}, {"rating", 11}, {"genres", Json::array()}}, Json{{"name", ""}, {"certificate", ""}, {"rating", 1}, {"genres", {1}}}}) { ep.edits = bad; bool threw = false; try { c.identify(big, ep); } catch (const std::exception&) { threw = true; } CHECK(threw); }
+      c.forgetIdentity(big); c.scan(); CHECK(now("Big one.mp4")["title"] == "Big one" && now("Big one.mp4")["edited"] == false);
+    }
     // In a library: files beside the video come first, and a series without a poster borrows an episode's cover
     auto l = dir / "inside films"; auto one = mp4({{3, "eng", "", 0, {{1000, "Inside"}}}}, jpeg);
-    put(l / "Heat (1995).mp4", one); put(l / "Ronin (1998).mp4", one); put(l / "Ronin (1998).en.srt", "beside"); put(l / "Ronin (1998).jpg", S("\xff\xd8\xff\xe0", 4) + "beside");
+    put(l / "Heat (1995).mp4", one); put(l / "Ronin (1998).mp4", one); put(l / "Ronin (1998).en.srt", "beside"); put(l / "Ronin (1998).jpg", kJpeg + "beside");
     auto s = dir / "inside tv"; put(s / "Lost/Lost S01E02.mp4", one); put(s / "Lost/Lost S01E01.mp4", mp4({}, ""));
     Catalog c(dir / "inside.db"); auto lib = c.addLibrary("F", "films", {l.string()}); auto tvl = c.addLibrary("T", "tv", {s.string()}); c.scan();
     auto it = c.items(lib, true); S heat = it[0]["id"], ronin = it[1]["id"], ep = c.items(tvl, true)[0]["id"];
@@ -286,7 +386,7 @@ int main() {
     s.stop(); run.join();
   }
   CHECK(c.wanted(10).empty() && c.setOnline(id, true));                                          // off until chosen
-  for (auto& w : c.wanted(10)) for (auto& [k, v] : w.request.items()) CHECK(k == "type" || k == "title" || k == "year");
+  for (auto& w : c.wanted(10)) for (auto& [k, v] : w.request.items()) CHECK(k == "type" || k == "title" || k == "year" || k == "ai");
   CHECK(c.wanted(10).size() == 2 && c.setOnline(id, false) && c.wanted(10).empty());
   put(films / "The Matrix (1999)/The Matrix (1999).nfo", "<movie><title>Changed</title></movie>");
   c.scan();
@@ -313,7 +413,7 @@ int main() {
   for (auto [text, age] : std::map<std::string, int>{{"U", 0}, {"PG", 8}, {"12A", 12}, {"15", 15}, {"UK:15", 15}, {"Rated PG-13 for violence", 13}, {"TV-MA", 17}, {"R", 17}, {"NC-17", 18}, {"FSK 12", 12}, {"DE:FSK 16", 16}, {"us:TV-Y7", 7}, {"16+", 16},
                                                       {"", -1}, {"N/A", -1}, {"Not Rated", -1}, {"Unrated", -1}, {"Approved", -1}, {"99", -1}, {"1984", -1}}) { auto a = certificateAge(text); CHECK(a.value_or(-1) == age); }
   {  // one series across several drives, spelled differently, with artwork and subtitles in the usual other places
-    auto one = dir / "drive1", two = dir / "drive2", three = dir / "drive3"; const std::string jpg("\xff\xd8\xff\xe0picture");
+    auto one = dir / "drive1", two = dir / "drive2", three = dir / "drive3"; const std::string jpg = kJpeg + "picture";
     put(one / "The Office (2005)/Season 1/S01E01.mp4", "x"); put(one / "The Office (2005)/Season 1/S01E02.mp4", "x");
     put(two / "the.office/s02/the.office.s02e01.mp4", "x"); put(two / "the.office/Poster.JPG", jpg); put(two / "The Office 2005/Season 3/S03E01.mp4", "x");
     Catalog m(dir / "multi.db"); auto lib = m.addLibrary("TV", "tv", {one.string(), two.string()}); m.scan();
@@ -467,7 +567,7 @@ int main() {
     send(fd, kApi, ch.sealApi({{"id", 2}, {"method", "media.read"}, {"params", {{"item", item}, {"offset", 0}, {"length", 4}}}}));
     CHECK(str(ch.openMedia(recv(fd)).data) == "0123" && activity().devices()[id].items == std::vector<std::string>{item});
     // Profiles: once there are two, nothing works until one is chosen, and its limits hold whatever is asked for.
-    put(dir / "live films/Cartoon.mp4", "abcdefghij"); put(dir / "live films/Cartoon.nfo", "<movie><title>Cartoon</title><mpaa>U</mpaa></movie>"); put(dir / "live films/Cartoon.jpg", "\xff\xd8picture"); put(dir / "live films/Private Title.jpg", "\xff\xd8secret"); put(dir / "live films/Private Title.srt", "secret"); lib.scan();
+    put(dir / "live films/Cartoon.mp4", "abcdefghij"); put(dir / "live films/Cartoon.nfo", "<movie><title>Cartoon</title><mpaa>U</mpaa></movie>"); put(dir / "live films/Cartoon.jpg", kJpeg + "picture"); put(dir / "live films/Private Title.jpg", kJpeg + "secret"); put(dir / "live films/Private Title.srt", "secret"); lib.scan();
     uint32_t rid = 10;
     auto ask = [&](const char* method, Json params) { send(fd, kApi, ch.sealApi({{"id", ++rid}, {"method", method}, {"params", params}})); };
     auto api = [&](const char* method, Json params) { ask(method, params); return ch.openApi(recv(fd)); };

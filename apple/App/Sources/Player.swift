@@ -18,7 +18,11 @@ struct PlayerScreen: View {
             Color.black.ignoresSafeArea()
             if let problem {
                 VStack(spacing: 16) { ProblemLabel(text: problem); Button("Close") { dismiss() } }.padding()
-            } else if let player { Player(player: player, subtitles: subtitles) { dismiss() }.ignoresSafeArea() } else { ProgressView() }
+            } else if let player { Player(player: player, subtitles: subtitles) { dismiss() }.ignoresSafeArea() } else {
+                ProgressView()
+                Button("Close", systemImage: "xmark") { dismiss() }.labelStyle(.iconOnly).font(.title3.weight(.semibold)).frame(width: 48, height: 48).contentShape(.circle).background(.white.opacity(0.14), in: .circle)
+                    .padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
         }
         .alert("Subtitles couldn’t be loaded", isPresented: $noSubtitles) { Button("Play without them") { player?.play() }; Button("Close", role: .cancel) { dismiss() } }
         .task {
@@ -32,7 +36,9 @@ struct PlayerScreen: View {
                         if t.cues.isEmpty { noSubtitles = true } else { subtitles = t }
                     } catch is CancellationError { return } catch { noSubtitles = true }
                 }
-                let p = AVPlayer(url: try await s.start())
+                if try await s.leadsElsewhere() { throw ZestError.unsafeVideo }
+                // It may not use any other file or address either.
+                let p = AVPlayer(playerItem: AVPlayerItem(asset: AVURLAsset(url: try await s.start(), options: [AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue])))
                 if subtitles != nil {  // the file may hold the same subtitles, which iOS would show as well
                     p.appliesMediaSelectionCriteriaAutomatically = false
                     if let i = p.currentItem, let g = try? await i.asset.loadMediaSelectionGroup(for: .legible) { i.select(nil, in: g) }

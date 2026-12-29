@@ -26,16 +26,16 @@ Everything also works from the command line: run `./build/zestd` for the list. `
 
 ## Registration service
 
-`zest-registration` is the central service. It stores encrypted server addresses, and looks films and TV up in [OMDb](https://www.omdbapi.com) and remembers the answers. To run your own:
+`zest-registration` is the central service. It stores encrypted server addresses, and looks films and TV up in [OMDb](https://www.omdbapi.com), [TVmaze](https://www.tvmaze.com), Wikipedia, Wikidata and Wikimedia Commons, and remembers the answers. Without an OMDb key it uses only the free sources. With a DeepSeek key in `DS_API_KEY`, it can also work out titles no database knows. To run your own:
 
     OMDB_API_KEY=yourkey ./build/zest-registration --data central.db --cert cert.pem --key key.pem
 
-That keeps its data in one SQLite file. For PostgreSQL, set `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER` and `PGPASSWORD` instead of `--data`. `deploy/zest-registration.env.example` lists every setting. It needs libpq when you build it, and a database of its own.
+That keeps its data in one SQLite file. For PostgreSQL, set `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER` and `PGPASSWORD` instead of `--data`. `deploy/zest-registration.env.example` lists every setting. Set `ZEST_CONTACT` to a page about your service, or Wikipedia answers only 10 requests a minute. It needs libpq when you build it, and a database of its own.
 
 Leave out the certificate to run it behind a web server on the same machine, as in `deploy/zest-registration.nginx`.
 
 Point a server at it with `zestd run --metadata-url https://registration.zestdeck.com`, or your own service's address, then switch on online details for a library in the web admin.
-OMDb data is licensed CC BY-NC 4.0: credit OMDb, and do not use it commercially. `deploy/` holds the setup used for registration.zestdeck.com.
+OMDb data is licensed CC BY-NC 4.0: credit OMDb, and do not use it commercially. TVmaze and Wikipedia text is CC BY-SA 4.0, which also needs credit. `deploy/` holds the setup used for registration.zestdeck.com.
 
 ## iOS app
 

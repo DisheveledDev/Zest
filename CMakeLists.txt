@@ -53,7 +53,7 @@ endif()
 
 add_executable(zest_tests tests/tests.cpp)
 target_link_libraries(zest_tests PRIVATE zestcore)
-add_executable(zest-registration central/src/main.cpp central/src/store.cpp)
+add_executable(zest-registration central/src/main.cpp central/src/reader.cpp central/src/sources.cpp central/src/store.cpp)
 target_link_libraries(zest-registration PRIVATE zestserver)
 # PostgreSQL's client library. Set PQ_ROOT to use a particular copy; a static one must use the same OpenSSL as Zest.
 find_path(PQ_INCLUDE libpq-fe.h HINTS ${PQ_ROOT}/include PATH_SUFFIXES postgresql)

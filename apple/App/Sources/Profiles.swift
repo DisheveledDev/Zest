@@ -55,11 +55,14 @@ struct ContinueTile: View {
             VStack(alignment: .leading, spacing: 3) {
                 Poster(item: item, name: name, show: series).fixedSize(horizontal: false, vertical: true)
                     .overlay(alignment: .bottom) { if let f = item.fraction { ProgressBar(fraction: f).padding(8) } }.padding(.bottom, 5)
-                Text(verbatim: name).font(.subheadline.weight(.semibold)).lineLimit(2).multilineTextAlignment(.leading)
-                if item.episode > 0 { Text("S\(item.season) E\(item.episodes)").font(.footnote).foregroundStyle(Color.zestDim).accessibilityLabel(Text("Season \(item.season), episode \(item.episode)")) }
-                if let m = item.minutesLeft { Text("\(m) min left").font(.footnote).foregroundStyle(Color.zestDim) }
+                CardText(name: name) {
+                    HStack(spacing: 8) {
+                        if item.episode > 0 { Text("S\(item.season) E\(item.episodes)").accessibilityLabel(Text("Season \(item.season), episode \(item.episode)")) }
+                        if let m = item.minutesLeft { Text("\(m) min left") } else if item.episode == 0 { Text(verbatim: " ") }
+                    }
+                }
             }
-            .frame(maxHeight: .infinity, alignment: .top).contentShape(.rect)
+            .contentShape(.rect)
         }
         .buttonStyle(.plain).accessibilityElement(children: .combine).accessibilityIdentifier("continue")
     }
@@ -80,7 +83,7 @@ extension MediaItem {
     /// "3", or "3–4" for a file that holds both.
     var episodes: String { if let last, last > episode { "\(episode)–\(last)" } else { String(episode) } }
     /// Where to resume, if it was started and not finished.
-    var resume: Double? { position.flatMap { $0 > 0 ? $0 : nil } }
+    var resume: Double? { position.flatMap { $0 > 0 && $0 < 604_800 ? $0 : nil } }  // a week, as no video is longer
     var fraction: Double? { if let resume, let duration, duration > 0 { min(1, resume / duration) } else { nil } }
-    var minutesLeft: Int? { if let resume, let duration, duration > resume { max(1, Int(((duration - resume) / 60).rounded())) } else { nil } }
+    var minutesLeft: Int? { if let resume, let duration, duration > resume, duration < 604_800 { max(1, Int(((duration - resume) / 60).rounded())) } else { nil } }
 }

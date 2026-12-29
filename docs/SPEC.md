@@ -46,7 +46,8 @@ Zest is a privacy-focused, self-hosted media system with three parts:
 ## 3. Private code
 
 - Three styles **[decided]**: number, multiple words, or password.
-- Codes below the minimum strength are blocked, not just warned about **[decided]**.
+- Codes below the minimum strength are refused unless the person ticks "Use this code anyway" **[decided]**. The page says why it is a bad idea. Even then a code needs 4 letters or numbers.
+- An easy code weakens the directory record too: someone who knows the email could work out the lookup ID. Remote access (section 8) must therefore refuse to switch on with a code below the minimum.
 - Minimum is about 64 bits **[decided]**: 20 random digits (66 bits) or 5 random words from a 7,776-word list (65 bits).
 - Setup generates a passing code by default.
 - User-written codes are rated by an estimator that checks common passwords, patterns, dates and repeated characters. Length alone is not sufficient.
@@ -99,7 +100,7 @@ The full handshake must be written up separately and independently reviewed befo
 3. The client and server run a key exchange authenticated with `pairing_key`.
 4. The client creates its own identity key and sends the public half.
 5. Both the client and web admin show the same short verification number.
-6. The admin approves the device **[decided]**.
+6. The admin approves the device **[decided]**. The app then asks whether the server showed the same number, and saves nothing until the person says yes. Someone who knows the code could otherwise answer in the server's place.
 7. Later connections use the device key, not the private code.
 
 - Each device can be revoked individually.
@@ -170,11 +171,13 @@ The two jobs share a program and database but no data: they use separate tables 
 
 ### Central metadata cache
 
-A central service looks up film and TV details in OMDb with the project's own key, and keeps them so the key is not used twice for the same title **[decided]**. This replaces direct lookups from each server. Lookups are opt-in per library, and home videos are never looked up **[decided]**.
+A central service looks up film and TV details in OMDb with the project's own key and in free sources, and keeps them so the key is not used twice for the same title **[decided]**. This replaces direct lookups from each server. Lookups are opt-in per library, and home videos are never looked up **[decided]**.
 
 How it works:
 
 - A request holds only type, title, year, season or IMDb ID, or for a search, whether it is for a film or a series. The cache refuses anything else, so a later mistake cannot send it private data.
+- Free sources fill what OMDb lacks **[decided]**: TVmaze for series, seasons, every episode's name and summary, and posters; Wikipedia and Wikidata for films; Wikimedia Commons for film posters. They work without an OMDb key. The service keeps within what each asks for: 20 requests in 10 seconds for TVmaze, and for all Wikimedia sites together 200 a minute, three at once. Wikimedia allows only 10 a minute unless the service names a contact page, which is the `ZEST_CONTACT` setting. If one cannot be reached, the answer is marked as partial and the home server asks again the next day.
+- Posters are fetched by the service, stored in its database in base64, and sent to home servers in encrypted messages. A home server can only ask for a picture the service has offered, by reference, so the service cannot be made to fetch any other address.
 - Titles travel in the encrypted body, never the address. The cache logs nothing about requests, and holds IP addresses only in memory for rate limiting.
 - Every request and reply is encrypted to the service itself with X25519 + ML-KEM-768, inside ordinary HTTPS. The web server in front sees only that an IP address sent a message, not its contents or kind. The service's keys are held in memory and replaced daily.
 - Each server uses a new connection per title, in random order with pauses, so a library is not one recognisable list.
@@ -182,17 +185,51 @@ How it works:
 - Details saved beside the media file win over online ones. A wrong film or series can be fixed by entering its IMDb ID. A series is fixed as a whole, including episodes added later.
 - The OMDb key is given to the cache when it starts, and is never in the code. Anyone hosting their own cache supplies their own.
 - Details are refreshed after 180 days when asked for again; missing titles are retried after 7 days. If the key runs out or OMDb is down, stored details are still served.
-- A daily limit protects the key, with a smaller limit per address.
+- A daily limit protects the key, with a smaller limit per visitor. An IPv6 visitor counts by network (/56), because one home has more addresses than anyone could count.
+- One visitor can have 12 questions waiting on other services, and everyone together 60, so nobody can take up every connection.
+- Each film, series and episode also has a row of its own under its IMDb number **[decided]**, with its details and the hashes of its files. See "Titles and their files" below.
+- The cache is tidied every hour. Titles not found go after 30 days, and only the newest 4,000 pictures and 500,000 free pages stay. OMDb and AI answers, and pictures people have chosen, are never dropped.
+
+### Titles and their files [decided]
+
+The database can be searched by IMDb number or by file hash. A view called `metadata` puts the two together, one row for each title:
+
+| Column | Example |
+|---|---|
+| `imdb`, `season`, `episode` | `tt0303461`, 1, 6. An episode goes under its series' number, and season and episode are 0 for a film or a whole series |
+| `kind`, `title`, `year` | `tv`, `Shindig`, 0 |
+| `file_hashes` | `abc123\|bcd321\|bbb411` |
+| `data` | Everything else known about it, as JSON, with where it came from |
+
+- The hashes come from people's corrections, one row for each in the `shared` table, and the list is made from those when it is read. So two people adding a hash at once cannot lose one, and taking back a correction removes its hash.
+- If people disagree about a file, its hash is listed only under the answer most of them gave. A file holding several episodes is listed under each.
+- The details come from lookups. An answer that lacks a source for the moment never replaces a whole one, nor does one without OMDb replace one that has it.
+- A number that people have used but nobody has looked up yet has a row with no title. It is filled at the first lookup.
+- Up to 500,000 rows with neither OMDb details nor a file are kept, newest first. The others are never dropped.
+- When a home server asks what a file is, the title now comes with the answer. Before, it had to ask about the IMDb number next, which hinted at which file it had.
+
+### AI reading [decided]
+
+When no database knows a title, or an article lists no genres, the service can ask DeepSeek. It is off unless the service has a `DS_API_KEY`.
+
+- It works out what a title might be, such as "fierfly", and picks genres and a two-sentence summary from a public article.
+- DeepSeek is sent only a title the service had already received, or a passage of a public article. It never gets a file name, a folder, or anything about who asked. It sees the service's address, not the home server's. DeepSeek is based in China, and people are told this before they switch it on.
+- A guess counts only if a database confirms the title exists. If it does not plainly fit the name, it is offered as a suggestion and never applied.
+- Thinking is off and answers are capped at a few dozen words. Measured on 2026-12-28: about 95 tokens for a title and 350 for an article. Each question is asked once and kept. There are daily limits, 300,000 tokens for the service and 200 questions for each visitor.
+- Text from outside is treated as data. Instructions hidden in a title or article can at worst produce a wrong guess, which still needs a database to confirm it.
+- Each library has a switch for it, "Let AI work out unknown titles".
 
 Licence, read 2026-12-28: OMDb's home page licenses its content under CC BY-NC 4.0, which permits keeping and sharing it with credit, for non-commercial use only. So:
 
 - Zest is free, which fits. Charging for the app or service later would need OMDb's agreement.
-- OMDb is credited wherever its details are shown.
+- Every source is credited wherever its details are shown. TVmaze and Wikipedia are CC BY-SA 4.0, and Wikidata is CC0.
+- Film posters are used only if Wikimedia marks them as public domain, because other free licences need the artist credited beside the picture. Few modern films have one. TMDB would fill that gap, with its permission and a key.
 - OMDb's separate terms page (2015) is stricter: it limits copying to personal use and bars redistribution, building an index or a business without written permission. The two pages conflict, so **get written confirmation from OMDb before public launch**.
-- Posters are not fetched. OMDb limits its poster service to patrons and does not state who owns the images. Posters saved beside media files still work.
+- Posters are not fetched from OMDb. It limits its poster service to patrons and does not state who owns the images. Posters saved beside media files still work.
 
 ## 8. Remote access
 
+- Not built yet. Must refuse a private code that is weaker than the minimum.
 - Direct connections only **[decided]**: IPv6, UPnP/NAT-PMP, or manual port forwarding.
 - Off by default. The admin page tests and reports whether the server is reachable.
 - Users behind CGNAT without IPv6 cannot connect remotely in v1. The interface must say so clearly.
@@ -204,7 +241,7 @@ Licence, read 2026-12-28: OMDb's home page licenses its content under CC BY-NC 4
 | Directory operator | Source IP of servers and clients when they connect, and timing | Email, code, record contents, media activity |
 | Internet provider | That two addresses communicate, timing and volume | Contents, titles, account |
 | Metadata cache operator (the project) | Server IP and each title looked up, while handling the request, if enabled | Email, code, account, file names, who is watching, profiles |
-| OMDb | Titles the cache has not already stored, and the cache's own IP | Which server or household asked |
+| OMDb, TVmaze, Wikimedia and DeepSeek | Titles the cache has not already stored, and the cache's own IP | Which server or household asked |
 
 The same service handles addresses and metadata. Not linking or logging them is a promise, not a technical guarantee: an operator who recorded IP addresses could link a household's registration to the titles it looks up. Hosting your own, or using an outbound proxy, avoids relying on it. The message encryption protects against recording traffic now and decrypting it later. The service's key is vouched for only by its HTTPS certificate, so it does not protect against someone who controls the web server and actively swaps the key.
 
@@ -264,20 +301,35 @@ Trailers, samples and folders such as `Extras` and `Featurettes` inside a film's
 - Films that only lack a year come last in the list, and can all be accepted together.
 - Videos Zest is unsure about go in a "Needs identifying" list. The app shows it as a row in the library, only to profiles with no age limit and access to every library.
 - The app shows the file name, asks for film, series or personal video, and offers suggestions from connected services, plus a search.
+- The same screen edits any video later. Titles and episode names come from what is found online, and year, season, episode, age rating, score and genres are chosen from lists. Typing is only for a title nobody knows and the IMDb number.
 - A video marked as another kind stays in its library and is shown as the chosen kind. Files are never moved.
 - A personal video in a film or TV library stays hidden from profiles with an age limit, so a wrong answer cannot show them something unsuitable. It is not looked up online from then on.
 - Searches happen only when someone opens a video to identify it or presses search, and only in libraries with online lookups on. They go through the central cache, and the home server keeps the answers for 30 days.
+- After choosing a title, a person can choose its poster from those found online. The choice covers the whole series, and wins over a poster beside the files.
 - Any video can be corrected later from its own page, or set back to its file name.
 
-### Sharing identifications [decided, not built]
+### Sharing identifications [decided]
 
-- Two settings per library, both off by default: get suggestions, and contribute corrections.
-- Only choices people make by hand are contributed: the hash, film or series, IMDb ID, season and episode. File names, accounts and server IDs are never sent.
+Built, but not for public release until the privacy page describes it.
+
+- Settings per library: get suggestions, contribute corrections, and AI reading. They start on **[decided]**, but do nothing until online details are switched on for the library.
+- Libraries made before this existed start with all three off. The web admin asks about them once, so nothing corrected earlier is sent without a question.
+- Only choices people make by hand are contributed: the hash, film or series, IMDb ID, season and episode, and the age rating, genres and poster if they were changed. File names, accounts and server IDs are never sent. A correction to a series is sent for each of its episodes.
+- Age ratings and genres come from fixed lists, and posters are ones the service has offered, so nobody can put their own words or pictures in front of other people.
+- The app shows a switch with each correction, to keep that one on the server.
 - Nothing about personal videos is ever sent, including that a file is one.
 - Lookups send only the first part of a hash, and the server picks the match from the results.
+- Each choice is sent with a random-looking number made from a secret on the home server and the hash. It stops one server counting twice, and cannot link a server's choices to each other. Undoing a choice, or switching the setting off, takes it back.
+- A network has one say about each file a day, and a file at most 100, so nobody can outvote everyone else. The service knows the network only in memory.
 - One server's answer is enough to be suggested. The number of servers that agree is shown, and nothing is applied automatically.
 - The privacy page must describe this before it goes live.
-- Sharing subtitles and cover images is an open item (section 16).
+- Sharing subtitles and cover images is an open item (section 17).
+
+**Linking to a series**
+
+- Tags such as "Complete Series", "S01-S04" and release details are dropped from series names, and a series found in a film library is treated as one.
+- An episode without a number is matched by its title against the series' full episode list, so `Firefly/Shindig.mp4` becomes season 1, episode 6. Only an exact match with one episode counts.
+- Descriptions stored inside MP4, M4V, MOV and MKV files (title, series, season, episode, year, summary, genre) fill gaps. They never overrule a name, an NFO file or a correction, because many are wrong or adverts.
 
 ### Files beside the videos
 
@@ -287,6 +339,8 @@ Trailers, samples and folders such as `Extras` and `Featurettes` inside a film's
 - Inside the video: a JPEG or PNG cover in MP4, M4V, MOV and MKV, and text subtitles in MP4, M4V and MOV. Files beside the video are used first. A series with no poster of its own uses the first episode that has a cover.
 - Subtitles inside MKV files wait for conversion (milestone 4), because the app cannot play MKV before then. Subtitles stored as pictures are not read.
 - Videos can come from anywhere, so the reader checks every length and limits the work for each file. Nothing is copied out of the video or kept.
+- An MP4 or MOV file can tell the player to fetch another address, which would show whoever made it when and where it is played. The server does not list these, and the app checks again before playing.
+- Pictures larger than 50 megapixels are not shown, because a small file can unpack to gigabytes.
 - A subtitle goes to the video whose name matches most of it. Full subtitles are listed before forced ones and those with sounds described.
 
 ### Metadata and subtitles [decided]
@@ -407,17 +461,19 @@ Status, 2026-12-28, first part built:
 - Choosing your own private code, with the strength checker
 - Resetting the password (`zestd set-password`) or private code (`zestd new-code`) on the server machine, or changing them in the web admin
 - Posters, details, series pages and subtitles in the iPhone and iPad app. Subtitle files (SRT, WebVTT, ASS) are drawn by the app and chosen before playing, so they do not appear over AirPlay or in picture in picture. Posters are kept in memory only
-- Online film and TV details through the central cache, off by default, and fixing a wrong film or series match. Film, series, season and ID lookups were checked against the real OMDb on 2026-12-28
+- Online film and TV details through the central cache, off until switched on for a library, and fixing a wrong film or series match. Film, series, season and ID lookups were checked against the real OMDb on 2026-12-28
 - Watching folders for changes on macOS and Linux. Scans start after 3 quiet seconds, or within 2 minutes if changes keep coming. Drives are checked every 30 seconds, and everything is rescanned every 15 minutes, because network drives do not always report changes
 - Activity and log pages in the web admin
 - Covers and subtitles stored inside video files
 
-Still to do: subtitles from OpenSubtitles and online posters.
+- Posters, summaries and episode names from free sources, choosing a poster, and descriptions stored inside video files
+
+Still to do: subtitles from OpenSubtitles.
 
 ### 3. Full client
 Layouts, profiles, search, continue watching, iPadOS and tvOS.
 
-Status, 2026-12-28: profiles, continue watching, libraries spread over several folders, and identifying videos in the app are built. Still to do: search, layouts, preferred languages and tvOS.
+Status, 2026-12-28: profiles, continue watching, libraries spread over several folders, identifying videos in the app, and search are built. Search ignores capitals, accents, punctuation and "the" at the start. A series opens to its seasons, then episodes. Still to do: layouts, preferred languages and tvOS.
 
 ### 4. Conversion
 Repackaging, transcoding, hardware acceleration.
@@ -428,10 +484,19 @@ Registering servers automatically, finding them from the app, port mapping, reac
 ### 6. Release
 External security review, fuzz testing, installers, documentation.
 
-## 16. Open items
+## 16. Known limits
+
+Found in the review of 2026-12-28 and accepted for now:
+
+- The registration service trusts the visitor's address given by the web server in front of it. Another program on the same machine could make one up, which only gets it past limits.
+- Limits count within fixed periods, so someone can use two periods' worth around the moment one ends.
+- Browsers share cookies between ports of one address. Another website run on the same machine as Zest would receive the web admin's sign-in cookie.
+- "Forget server" in the app does not remove the device from the server. The app says so.
+
+## 17. Open items
 
 1. Written confirmation from OMDb that a shared, central cache is allowed.
-2. A source for posters with clear rights.
+2. A source for modern film posters with clear rights, such as TMDB.
 3. OpenSubtitles' terms, and whether subtitles go through the central server or directly.
 4. A vector or 1024 x 1024 original of the logo is needed for the App Store icon.
 5. Whether subtitles and cover images can be shared between users. Needs legal advice and a takedown process first.

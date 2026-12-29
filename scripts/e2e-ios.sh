@@ -6,8 +6,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 SIM="${1:-iPhone 17}"; OUT="${2:-build/e2e-ios}"; W=$(mktemp -d)
 rm -rf "$OUT"; mkdir -p "$OUT" "$W/media/Films/Test Card (2024)" "$W/tv/Paper Lanterns/Season 1" "$W/tv/Paper Lanterns/Season 2" "$W/home/Summer"
-trap 'kill ${SERVER:-} ${APPROVER:-} 2>/dev/null || true; rm -rf "$W"' EXIT
-BUILD=(-quiet -project apple/App/Zest.xcodeproj -scheme Zest -destination "platform=iOS Simulator,name=$SIM,OS=latest" -derivedDataPath build/DerivedData)
+trap 'kill ${SERVER:-} ${APPROVER:-} ${WEB:-} ${CENTRAL:-} 2>/dev/null || true; rm -rf "$W"' EXIT
+BUILD=(-quiet -project apple/App/Zest.xcodeproj -scheme Zest -destination "platform=iOS Simulator,name=$SIM,OS=${SIM_OS:-latest}" -derivedDataPath build/DerivedData)
 xcodegen -q -s apple/App/project.yml
 # The app build, simulator boot and test video do not depend on each other.
 xcodebuild build-for-testing "${BUILD[@]}" & B=$!
@@ -30,13 +30,19 @@ rm "$W/media/Films/Copper Hill (1987).mp4"; ffmpeg -v error -i "$W/card.mp4" -i 
 ln "$W/card.mp4" "$W/home/Summer/Beach day.mp4"; ln "$W/card.mp4" "$W/home/Birthday.mp4"
 Z() { ./build/zestd --data-dir "$W/data" "$@"; }
 CODE=$(echo tester@example.com | Z setup --type films --media "$W/media/Films" | sed -n 's/.*Private code: //p')
-./build/zestd --data-dir "$W/data" run --port 42429 --admin-port 42428 --admin-local-only > "$OUT/server.log" 2>&1 & SERVER=$!
+# A registration service of its own, with a stand-in for TVmaze: posters to choose from, and nothing leaves this machine.
+openssl req -x509 -newkey rsa:2048 -nodes -keyout "$W/k.pem" -out "$W/c.pem" -days 2 -subj /CN=test -addext subjectAltName=IP:127.0.0.1,DNS:localhost 2>/dev/null
+mkdir "$W/posters"; art "$W/posters/0.jpg" 0x12355b 0xe08e45; art "$W/posters/1.jpg" 0x4a1942 0x7fb7be; art "$W/posters/2.jpg" 0x2d6a4f 0xf4d35e
+python3 scripts/standin-tv.py 42427 "$W/c.pem" "$W/k.pem" "$W/posters" & WEB=$!
+L=https://localhost:42427; env -u OMDB_API_KEY ./build/zest-registration --data "$W/central.db" --cert "$W/c.pem" --key "$W/k.pem" --port 42426 --upstream-ca "$W/c.pem" --tvmaze $L --wikipedia $L --wikidata $L --commons $L --web-pause 0 > "$OUT/central.log" 2>&1 & CENTRAL=$!
+./build/zestd --data-dir "$W/data" run --port 42429 --admin-port 42428 --admin-local-only --metadata-url https://127.0.0.1:42426 --metadata-ca "$W/c.pem" --metadata-pause 50 > "$OUT/server.log" 2>&1 & SERVER=$!
 # Adds the other libraries through the web admin, which only this machine can reach.
 sleep 1.5; PW="lantern harbour $RANDOM velvet"; echo "$PW" | Z set-password > /dev/null
 api() { curl -sSf -k -b "$W/jar" -c "$W/jar" -H 'Content-Type: application/json' -H 'X-Zest: 1' -d "$2" "https://127.0.0.1:42428/api/$1" > /dev/null; }
 api login "{\"password\":\"$PW\"}"
 mkdir -p "$W/tv2/paper.lanterns"; mv "$W/tv/Paper Lanterns/Season 2" "$W/tv2/paper.lanterns/S02"  # the same series, split between two folders
 api libraries "{\"name\":\"Series\",\"type\":\"tv\",\"folders\":[\"$W/tv\",\"$W/tv2\"]}"; api libraries "{\"name\":\"Family videos\",\"type\":\"home\",\"folders\":[\"$W/home\"]}"
+api libraries/online '{"id":1,"online":true}'
 # A child's profile, and a PIN on the open one, so the app has to ask who is watching.
 api profiles '{"name":"Kids","age":8,"restricted":false,"libraries":[],"history":true,"pin":""}'; api profiles '{"id":1,"name":"Everyone","age":-1,"restricted":false,"libraries":[],"history":true,"pin":"2468"}'
 ( while sleep 0.5; do ID=$(Z devices | awk '$2=="pending"{print $1}' | head -1); if [ -n "$ID" ]; then sleep 3; Z devices >> "$OUT/server.log"; Z approve "$ID" >> "$OUT/server.log"; fi; done ) & APPROVER=$!

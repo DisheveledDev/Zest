@@ -22,6 +22,7 @@ main { max-width: 1040px; margin: 0 auto; padding: 2rem 1.5rem 4rem; } main.narr
 .card { background: var(--raised); border-radius: 18px; padding: 1.5rem; margin: 0 0 2rem; }
 .notice { border-radius: 12px; padding: .75rem 1rem; background: var(--slate); }
 
+.promise { display: grid; gap: .75rem; justify-items: start; margin: 1.5rem 0; padding: 1.5rem; border-radius: 12px; background: var(--slate); } .promise h2 { margin: 0; } .promise p { margin: 0; max-width: 44rem; } .card .promise { margin: 0; background: var(--bg); } .sharing { display: grid; gap: 1.25rem; } .sharing[hidden] { display: none; }
 form { display: grid; gap: 1.25rem; } form h2:not(:first-of-type) { margin-top: 1.25rem; }
 label { display: block; } label > span { display: block; margin-bottom: .35rem; } label > small { display: block; margin-top: .35rem; }
 input, select, textarea { display: block; width: 100%; padding: .7rem .85rem; font: inherit; color: var(--ink); background-color: var(--bg); border: 1px solid #5f6c84; border-radius: 12px; }
@@ -52,7 +53,10 @@ meter.weak::-webkit-meter-optimum-value { background: var(--orange); } meter.wea
 .back { display: inline-block; padding: .6rem 0; margin-bottom: .25rem; color: var(--dim); text-underline-offset: .25em; } .back:hover { color: var(--ink); }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 2rem 1.25rem; margin-bottom: 2.5rem; }
 article { display: flex; flex-direction: column; align-items: flex-start; } article strong { margin-top: .6rem; line-height: 1.35; overflow-wrap: anywhere; } article .quiet { margin: auto 0 0 -.6rem; }
-.poster { display: block; aspect-ratio: 2/3; width: 100%; object-fit: cover; border-radius: 12px; background: var(--slate); } .blank { display: grid; place-items: center; font: 500 3.5rem 'Space Grotesk', system-ui; color: var(--dim); }
+.poster { display: block; aspect-ratio: 2/3; width: 100%; object-fit: cover; border-radius: 12px; background: var(--slate); } .blank { container-type: inline-size; padding: 10%; overflow: hidden; background: linear-gradient(135deg, var(--a), var(--b)); }
+.blank span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 7; overflow: hidden; font: 500 14cqi/1.12 'Space Grotesk', system-ui; overflow-wrap: break-word; }
+.ink0 { --a: #1f4e5f; --b: #12283a; } .ink1 { --a: #6b3a2a; --b: #2c1a22; } .ink2 { --a: #3d5a45; --b: #182a2b; } .ink3 { --a: #5b3b57; --b: #231a35; } .ink4 { --a: #3a4a78; --b: #181f3e; } .ink5 { --a: #6a5227; --b: #2b2320; }
+.more { margin-top: .75rem; } .more summary { display: inline-flex; align-items: center; min-height: 44px; color: var(--dim); } .more summary::before { content: ''; width: .4rem; height: .4rem; margin: 0 .7rem 0 .25rem; border: solid currentColor; border-width: 2px 2px 0 0; transform: rotate(45deg); } .more[open] summary::before { transform: rotate(135deg); } .more summary::-webkit-details-marker { display: none; } .more summary:hover { color: var(--ink); } .more .check:first-of-type { margin-top: .5rem; }
 
 .series { display: grid; grid-template-columns: 7rem 1fr; gap: 1.5rem; padding: 1.5rem 0; border-top: 1px solid var(--line); } .series h2 { font-size: 1.6rem; margin-bottom: .25rem; } .series .quiet { margin-left: -.6rem; }
 summary { padding: .6rem 0; cursor: pointer; } ul { list-style: none; margin: 0; padding: 0; } li { display: grid; grid-template-columns: 4.5rem 1fr auto; gap: .75rem; padding: .45rem 0; overflow-wrap: anywhere; }

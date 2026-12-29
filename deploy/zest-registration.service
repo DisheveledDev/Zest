@@ -15,11 +15,13 @@ DynamicUser=yes
 StateDirectory=zest-registration
 StateDirectoryMode=0700
 UMask=0077
+# A crash must not leave a copy of its memory, which holds keys, on the disk.
+LimitCORE=0
 
 # Shares its machine, so keep it small and boxed in.
 MemoryMax=512M
 CPUQuota=50%
-TasksMax=200
+TasksMax=256
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes

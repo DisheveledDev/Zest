@@ -1,10 +1,12 @@
 #include "store.hpp"
 #include <sqlite3.h>
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <ctime>
 #include <map>
 #include <set>
+#include <tuple>
 #include "zest/registration.hpp"
 #ifdef ZEST_POSTGRES
 #include <libpq-fe.h>
@@ -126,10 +128,69 @@ std::unique_ptr<Database> openPostgres() {
 Store::Store(std::unique_ptr<Database> db) : db_(std::move(db)) {
   db_->run("CREATE TABLE IF NOT EXISTS entry(key TEXT PRIMARY KEY, fetched BIGINT NOT NULL, data TEXT NOT NULL)");
   db_->run("CREATE TABLE IF NOT EXISTS usage(day BIGINT PRIMARY KEY, count BIGINT NOT NULL)");
+  db_->run("CREATE TABLE IF NOT EXISTS tokens(day BIGINT PRIMARY KEY, count BIGINT NOT NULL)");
   db_->run("CREATE TABLE IF NOT EXISTS address(lookup TEXT PRIMARY KEY, owner TEXT NOT NULL, time BIGINT NOT NULL, updated BIGINT NOT NULL, record TEXT NOT NULL)");
+  db_->run("CREATE TABLE IF NOT EXISTS shared(hash TEXT NOT NULL, vote TEXT NOT NULL, kind TEXT NOT NULL, imdb TEXT NOT NULL, season BIGINT NOT NULL, episode BIGINT NOT NULL, last BIGINT NOT NULL, extra TEXT NOT NULL, PRIMARY KEY(hash, vote))");
   db_->run("CREATE TABLE IF NOT EXISTS secret(id BIGINT PRIMARY KEY CHECK(id = 1), value TEXT NOT NULL)");
   db_->run("INSERT INTO secret VALUES(1, $1) ON CONFLICT(id) DO NOTHING", {b64(randomBytes(32))});
   db_->run("SELECT value FROM secret", {}, [&](auto& r) { secret_ = unb64(r[0]); });
+  db_->run("CREATE TABLE IF NOT EXISTS titles(imdb TEXT NOT NULL, season BIGINT NOT NULL, episode BIGINT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, year BIGINT NOT NULL, data TEXT NOT NULL, updated BIGINT NOT NULL, PRIMARY KEY(imdb, season, episode))");
+  db_->run("CREATE INDEX IF NOT EXISTS shared_imdb ON shared(imdb, season, episode)");
+  const bool postgres = db_->name() == "PostgreSQL";
+  const std::string view = postgres ? "CREATE OR REPLACE VIEW " : "CREATE VIEW IF NOT EXISTS ";
+  // A file belongs to whatever most people say it is.
+  db_->run(view + "files AS SELECT hash, kind, imdb, season, episode, last, servers FROM (SELECT hash, kind, imdb, season, episode, last, count(*) AS servers, "
+           "row_number() OVER (PARTITION BY hash ORDER BY count(*) DESC, imdb, season, episode, last, kind) AS place FROM shared GROUP BY hash, kind, imdb, season, episode, last) AS votes WHERE place = 1");
+  db_->run(view + "metadata AS SELECT t.imdb, t.season, t.episode, t.kind, t.title, t.year, coalesce(" + (postgres ? "string_agg(f.hash, '|' ORDER BY f.hash)" : "group_concat(f.hash, '|')") + ", '') AS file_hashes, t.data, t.updated "
+           "FROM titles t LEFT JOIN files f ON f.imdb = t.imdb AND f.season = t.season AND t.episode BETWEEN f.episode AND (CASE WHEN f.last > f.episode THEN f.last ELSE f.episode END) GROUP BY t.imdb, t.season, t.episode");
+  fillTitles();
+}
+// Once, for a database from before it had titles: from the answers and votes it already holds.
+void Store::fillTitles() {
+  bool any = false;
+  db_->run("SELECT 1 FROM titles LIMIT 1", {}, [&](auto&) { any = true; });
+  if (any) return;
+  std::vector<Title> found;
+  std::set<std::string> seen;
+  db_->run("SELECT data, key FROM entry WHERE data <> '' AND (key LIKE 'film|%' OR key LIKE 'series|%' OR key LIKE 'id|%') LIMIT 100000", {}, [&](auto& r) {
+    auto d = Json::parse(r[0], nullptr, false);
+    if (!d.is_object()) return;
+    auto text = [&](const char* k) { auto i = d.find(k); return i != d.end() && i->is_string() ? i->template get<std::string>() : ""; };
+    auto imdb = text("imdb"), kind = text("kind"), title = text("title");
+    if (kind.empty()) kind = r[1].starts_with("film|") ? "movie" : r[1].starts_with("series|") ? "series" : "";
+    if (imdb.empty() || title.empty() || (kind != "movie" && kind != "series") || !seen.insert(imdb).second) return;
+    d["sources"] = {"OMDb"};
+    found.push_back({imdb, kind == "series" ? "tv" : "films", title, d.dump(-1, ' ', false, Json::error_handler_t::replace), 0, 0, d.contains("year") && d["year"].is_number_integer() ? d["year"].template get<int64_t>() : 0});
+  });
+  for (size_t i = 0; i < found.size(); i += 500) keep({found.begin() + long(i), found.begin() + long(std::min(found.size(), i + 500))}, false);
+  db_->run("INSERT INTO titles SELECT DISTINCT imdb, season, episode, min(kind), '', 0, '', " + now() + " FROM shared GROUP BY imdb, season, episode ON CONFLICT(imdb, season, episode) DO NOTHING");
+}
+// An answer that lacks a source does not replace a whole one, nor does one without OMDb replace one that has it.
+void Store::keep(const std::vector<Title>& titles, bool partial) {
+  std::map<std::tuple<std::string, int64_t, int64_t>, const Title*> each;  // a row can be written only once in a statement
+  std::vector<std::string> marks;
+  {
+    std::lock_guard l(m_);
+    if (kept_.size() > 200000) kept_.clear();
+    for (auto& t : titles) {
+      auto h = sha256(bytes(t.imdb + "|" + std::to_string(t.season) + "|" + std::to_string(t.episode) + "|" + (partial ? "p" : "") + t.data));
+      std::string mark(h.begin(), h.begin() + 16);
+      if (!kept_.count(mark) && each.emplace(std::tuple{t.imdb, t.season, t.episode}, &t).second) marks.push_back(mark);
+    }
+  }
+  if (each.empty()) return;
+  std::string rows;
+  std::vector<std::string> values;
+  for (auto& [_, t] : each) {
+    auto n = values.size();
+    auto at = [&](size_t i) { return "$" + std::to_string(n + i); };
+    rows += (rows.empty() ? "(" : ", (") + at(1) + ", " + std::to_string(t->season) + ", " + std::to_string(t->episode) + ", " + at(2) + ", " + at(3) + ", " + std::to_string(t->year) + ", " + at(4) + ", " + now() + ")";
+    for (auto& v : {t->imdb, t->kind, t->title, t->data}) values.push_back(v);
+  }
+  db_->run("INSERT INTO titles VALUES " + rows + " ON CONFLICT(imdb, season, episode) DO UPDATE SET kind = excluded.kind, title = excluded.title, year = excluded.year, data = excluded.data, updated = excluded.updated WHERE titles.title = ''" +
+           (partial ? "" : " OR (titles.data <> excluded.data AND (titles.data NOT LIKE '%\"OMDb\"%' OR excluded.data LIKE '%\"OMDb\"%'))"), values);
+  std::lock_guard l(m_);
+  kept_.insert(marks.begin(), marks.end());
 }
 std::optional<Store::Entry> Store::get(const std::string& key) {
   std::optional<Entry> e;
@@ -157,6 +218,46 @@ std::string Store::locate(const std::string& lookup) {
   for (uint32_t i = 0; fake.size() < kRecordSize; ++i) fake = concat({fake, hkdfExpand(secret_, concat({bytes(lookup), be32(i)}))});
   fake.resize(kRecordSize);
   return record.empty() ? b64(fake) : record;
+}
+void Store::share(const Shared& s, const std::string& vote) {
+  // A hundred people are enough to settle what a file is, and a limit keeps anyone from filling the database.
+  db_->run("INSERT INTO shared SELECT $1, $2, $3, $4, " + std::to_string(s.season) + ", " + std::to_string(s.episode) + ", " + std::to_string(s.last) + ", $5 WHERE (SELECT count(*) FROM shared WHERE hash = $1) < 100 OR EXISTS(SELECT 1 FROM shared WHERE hash = $1 AND vote = $2) ON CONFLICT(hash, vote) DO UPDATE SET kind = excluded.kind, imdb = excluded.imdb, season = excluded.season, episode = excluded.episode, last = excluded.last, extra = excluded.extra",
+           {s.hash, vote, s.kind, s.imdb, s.extra});
+  // Its title may not have been looked up here yet.
+  db_->run("INSERT INTO titles VALUES($1, " + std::to_string(s.season) + ", " + std::to_string(s.episode) + ", $2, '', 0, '', " + now() + ") ON CONFLICT(imdb, season, episode) DO NOTHING", {s.imdb, s.kind});
+}
+void Store::tidy(int64_t pictures, int64_t pages) {
+  db_->run("DELETE FROM entry WHERE data = '' AND fetched < " + now() + " - " + std::to_string(kExpire));
+  std::set<std::string> chosen;
+  db_->run("SELECT DISTINCT extra FROM shared WHERE extra LIKE '%\"image\"%'", {}, [&](auto& r) { if (auto e = Json::parse(r[0], nullptr, false); e.is_object() && e.contains("image") && e["image"].is_string()) chosen.insert(e["image"]); });
+  for (auto [kind, keep] : {std::pair<std::string, int64_t>{"web|image|", pictures}, {"offer|", pages}, {"web|", pages}}) {
+    auto these = "substr(key, 1, " + std::to_string(kind.size()) + ") = '" + kind + "'" + (kind == "web|" ? " AND substr(key, 1, 10) <> 'web|image|'" : "");
+    std::vector<std::string> old;
+    db_->run("SELECT key FROM entry WHERE " + these + " ORDER BY fetched DESC, key LIMIT 20000 OFFSET " + std::to_string(keep), {}, [&](auto& r) { if (!chosen.count(r[0].substr(kind.size()))) old.push_back(r[0]); });
+    for (auto& k : old) db_->run("DELETE FROM entry WHERE key = $1", {k});
+  }
+  { std::lock_guard l(m_); kept_.clear(); }
+  db_->run("DELETE FROM titles WHERE title = '' AND NOT EXISTS (SELECT 1 FROM shared WHERE shared.imdb = titles.imdb AND shared.season = titles.season AND shared.episode = titles.episode)");
+  std::vector<std::vector<std::string>> spare;
+  db_->run("SELECT imdb, season, episode FROM titles WHERE data NOT LIKE '%\"OMDb\"%' AND NOT EXISTS (SELECT 1 FROM shared WHERE shared.imdb = titles.imdb) ORDER BY updated DESC, imdb, season, episode LIMIT 20000 OFFSET " + std::to_string(pages), {}, [&](auto& r) { spare.push_back(r); });
+  for (auto& r : spare) db_->run("DELETE FROM titles WHERE imdb = $1 AND season = " + r[1] + " AND episode = " + r[2], {r[0]});
+}
+void Store::unshare(const std::string& hash, const std::string& vote) { db_->run("DELETE FROM shared WHERE hash = $1 AND vote = $2", {hash, vote}); }
+std::vector<Store::Shared> Store::shared(const std::string& prefix) {
+  std::vector<Shared> out;
+  // With each title, so that the home server need not ask about its own file and so give away which one it has.
+  db_->run("SELECT s.hash, s.kind, s.imdb, s.season, s.episode, s.last, s.servers, s.extra, coalesce(t.title, ''), coalesce(t.year, 0) FROM (SELECT hash, kind, imdb, season, episode, last, count(*) AS servers, max(extra) AS extra "
+           "FROM shared WHERE hash >= $1 AND hash < $2 GROUP BY hash, kind, imdb, season, episode, last ORDER BY count(*) DESC, hash LIMIT 500) AS s LEFT JOIN titles t ON t.imdb = s.imdb AND t.season = 0 AND t.episode = 0 AND t.kind = s.kind ORDER BY s.servers DESC, s.hash",
+           {prefix, prefix + "g"}, [&](auto& r) { out.push_back({r[0], r[1], r[2], std::stoll(r[3]), std::stoll(r[4]), std::stoll(r[5]), std::stoll(r[6]), r[7], r[8], std::stoll(r[9])}); });
+  return out;
+}
+bool Store::tokens(int64_t used, int64_t limit) {
+  auto day = std::to_string(::time(nullptr) / 86400);
+  int64_t count = 0;
+  if (used) db_->run("DELETE FROM tokens WHERE day < " + day);
+  if (used) db_->run("INSERT INTO tokens VALUES(" + day + ", " + std::to_string(used) + ") ON CONFLICT(day) DO UPDATE SET count = tokens.count + excluded.count");
+  db_->run("SELECT count FROM tokens WHERE day = " + day, {}, [&](auto& r) { count = std::stoll(r[0]); });
+  return count < limit;
 }
 bool Store::spend(int limit) {  // counts a use of the key; survives restarts
   if (limit < 1) return false;

@@ -1,10 +1,13 @@
 #pragma once
+#include <string_view>
 #include <nlohmann/json.hpp>
 #include "zest/crypto.hpp"
 
 // See docs/PROTOCOL.md. Changes here need matching changes there and in apple/ZestKit.
 namespace zest {
 using Json = nlohmann::json;
+// Reads JSON from outside. Nothing useful is nested deeply, and copying something that is would run out of stack. Discarded if it is no good.
+Json parseJson(std::string_view text);
 inline const std::string kAlg = "X25519-MLKEM768/AES-256-GCM";
 enum FrameType : uint8_t { kHandshake = 1, kApi = 2, kMedia = 3 };
 

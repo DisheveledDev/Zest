@@ -3,6 +3,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 #include "zest/crypto.hpp"
@@ -31,9 +32,25 @@ class Store {
   bool registerAddress(const std::string& lookup, const std::string& owner, int64_t time, const std::string& record);
   std::string locate(const std::string& lookup);
   bool spend(int limit);
+  bool tokens(int64_t used, int64_t limit);  // adds to today's count, and says whether any are left
+  // One row for each film, series and episode, found by IMDb number. An episode goes under its series' number.
+  // The `metadata` view shows each with its files, as in "abc123|bcd321|bbb411".
+  struct Title { std::string imdb, kind, title, data; int64_t season = 0, episode = 0, year = 0; };
+  void keep(const std::vector<Title>& titles, bool partial);
+  // What people said a file is, by the file's hash. `vote` is different for every file, so choices from one server cannot be tied together.
+  struct Shared { std::string hash, kind, imdb; int64_t season = 0, episode = 0, last = 0, servers = 0; std::string extra{}, title{}; int64_t year = 0; };
+  void share(const Shared& s, const std::string& vote);
+  void unshare(const std::string& hash, const std::string& vote);
+  std::vector<Shared> shared(const std::string& prefix);
+  // Keeps the cache to a size that fits its machine: old misses go, then the oldest pictures and pages beyond these numbers.
+  // Never what OMDb or the AI was paid for, nor a picture that someone has chosen.
+  void tidy(int64_t pictures = 4000, int64_t pages = 500000);
   std::string name() const { return db_->name(); }
  private:
+  void fillTitles();
   std::unique_ptr<Database> db_;
   Bytes secret_;
+  std::mutex m_;
+  std::set<std::string> kept_;  // what has been written already, so that a popular title is not written each time
 };
 }  // namespace zest

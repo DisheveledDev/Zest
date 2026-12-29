@@ -15,7 +15,7 @@ Json openRecord(const Bytes& key, const Bytes& r) {
   if (r.size() != kRecordSize) throw Error("bad record");
   Bytes salt(r.begin(), r.begin() + 32);
   auto p = open(recordKeyFor(key, salt), 0, L("address"), Bytes(r.begin() + 32, r.end()));
-  auto j = Json::parse(p.begin(), p.end(), nullptr, false);
+  auto j = parseJson({reinterpret_cast<const char*>(p.data()), p.size()});
   if (j.is_discarded()) throw Error("bad record");
   return j;
 }
@@ -45,7 +45,7 @@ Bytes pad(const Json& j) {
   return bytes(s);
 }
 Json unpad(const Bytes& b) {
-  auto j = Json::parse(b.begin(), b.end(), nullptr, false);
+  auto j = parseJson({reinterpret_cast<const char*>(b.data()), b.size()});
   if (!j.is_object()) throw Error("bad message");
   return j;
 }

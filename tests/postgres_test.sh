@@ -13,9 +13,9 @@ start
 export PGPASSWORD="$PW"; "$B/createdb" -h 127.0.0.1 -p $P -U zest central; "$B/createdb" -h 127.0.0.1 -p $P -U zest second
 Q() { "$B/psql" -h 127.0.0.1 -p $P -U zest -d "$1" -Atc "$2"; }
 if [ -z "${NO_PYTHON:-}" ]; then  # every test of the service, on PostgreSQL instead of SQLite
-PGHOST=127.0.0.1 PGPORT=$P PGUSER=zest PGDATABASE=central python3 "$HERE/central_test.py" "$R" "$3" "$4" > "$W/out" 2>&1 || { cat "$W/out"; fail "the service tests"; }
+PSQL="$B/psql" PGHOST=127.0.0.1 PGPORT=$P PGUSER=zest PGDATABASE=central python3 "$HERE/central_test.py" "$R" "$3" "$4" > "$W/out" 2>&1 || { cat "$W/out"; fail "the service tests"; }
 [ "$(Q central 'SELECT count(*) > 3 FROM entry')" = t ] || fail "nothing was stored in PostgreSQL"; ok
-Q central "SELECT * FROM entry, usage, secret" > "$W/dump"; ! grep -qE 'abcd1234|127\.0\.0\.1' "$W/dump" || fail "a key or address was stored"; ok
+Q central "SELECT * FROM entry, usage, secret; SELECT * FROM metadata; SELECT * FROM shared" > "$W/dump"; ! grep -qE 'abcd1234|sk-test|127\.0\.0\.1' "$W/dump" || fail "a key or address was stored"; ok
 fi
 
 export PGHOST=127.0.0.1 PGPORT=$P PGUSER=zest PGDATABASE=second; H=$((P + 400))
@@ -36,6 +36,7 @@ grep -q "keeping its data in PostgreSQL" "$W/z.log" || fail "not using PostgreSQ
 [ "$(Q second "SELECT ssl FROM pg_stat_ssl JOIN pg_stat_activity USING(pid) WHERE application_name = 'zest-registration'")" = t ] || fail "not encrypted"; ok
 use() { "$4" "https://127.0.0.1:$H" "$W/c.pem" > "$W/use" 2>&1; }
 use "$@" || { cat "$W/use"; fail "registering"; }; ok
+[ "$(Q second "INSERT INTO titles VALUES('tt0000001', 1, 2, 'tv', 'Two', 0, '{}', 0); INSERT INTO shared SELECT h, v, 'tv', 'tt0000001', 1, 1, 2, '' FROM (VALUES('bcd321', 'a'), ('abc123', 'a'), ('abc123', 'b')) AS x(h, v); INSERT INTO shared VALUES('abc123', 'c', 'films', 'tt0000009', 0, 0, 0, ''); SELECT file_hashes FROM metadata WHERE imdb = 'tt0000001'" | tail -1)" = "abc123|bcd321" ] || fail "the list of file hashes"; ok
 "$B/pg_ctl" -D "$W/db" -m fast -w stop >/dev/null; ! use "$@" || fail "worked without a database"; ok
 kill -0 $Z || fail "the service stopped when the database did"; ok
 start; sleep 2.1; use "$@" || { cat "$W/use"; fail "registering after a restart"; }; ok

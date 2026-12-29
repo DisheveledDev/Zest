@@ -15,7 +15,7 @@ std::optional<int> certificateAge(const std::string& text) {
   static const std::map<std::string, int> known{
       {"u", 0}, {"uc", 0}, {"g", 0}, {"tv-y", 0}, {"tv-g", 0}, {"pg", 8}, {"tv-y7", 7}, {"tv-y7-fv", 7}, {"tv-pg", 10},
       {"12a", 12}, {"pg-13", 13}, {"tv-14", 14}, {"r", 17}, {"tv-ma", 17}, {"nc-17", 18}, {"x", 18}, {"r18", 18}};
-  auto s = lower(text);
+  auto s = lower(text.substr(0, 40));  // on Linux a regular expression can run out of stack on long text
   static const std::regex lead(R"(^\s*(?:[a-z]{2,3}\s*:\s*)?(?:rated\s+)?(?:fsk[ -]?)?)");  // "UK:15", "Rated PG-13 for…", "FSK 12"
   s = std::regex_replace(s, lead, "", std::regex_constants::format_first_only);
   s = s.substr(0, s.find_first_of(" \t,;("));

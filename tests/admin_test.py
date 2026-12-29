@@ -45,7 +45,7 @@ try:
     w = call("POST", "/api/strength", {**S, "kind": "code", "text": "letmein1234"})[1]; ok(not w["ok"] and w["years"] < 1e-6 and "common" in w["reasons"], "weak code explained")
     good = {**S, "password": "purple kettle orbit", "email": "me@example.com", "code": gen}
     ok(call("POST", "/api/setup", {**good, "code": "letmein1234"})[1]["error"] == "weak_code", "weak code blocked"); ok(call("POST", "/api/setup", {**good, "password": "password1"})[1]["error"] == "weak_password", "weak password blocked")
-    ok(call("POST", "/api/setup", {**good, "email": "nope"})[1]["error"] == "bad_email", "email"); ok(not (data / "server.json").exists(), "nothing saved yet")
+    ok(call("POST", "/api/setup", {**good, "code": "abc", "weak": True})[1]["error"] == "short_code" and call("POST", "/api/setup", {**good, "code": "abc"})[1]["error"] == "weak_code", "four characters at least"); ok(call("POST", "/api/setup", {**good, "email": "nope"})[1]["error"] == "bad_email", "email"); ok(not (data / "server.json").exists(), "nothing saved yet")
     s, _, r = call("POST", "/api/setup", good); ok(s == 200, "setup"); sc = r.getheader("Set-Cookie"); ok(all(x in sc for x in ("Secure", "HttpOnly", "SameSite=Strict")), "cookie flags"); C = sc.split(";")[0]
     ok(call("POST", "/api/setup", good)[1]["error"] == "already_setup", "setup only once")
     for f in data.iterdir(): ok(stat.S_IMODE(f.stat().st_mode) & 0o077 == 0, f"{f.name} is private")
@@ -104,6 +104,7 @@ try:
     ok(call("POST", "/api/generate", {"style": "words"})[0] == 409 and call("POST", "/api/code", change)[0] == 401 and call("POST", "/api/password", {"current": pw, "password": "x"})[0] == 401, "only when signed in")
     ok(call("POST", "/api/code", {**change, "current": "nope"}, C)[1]["error"] == "wrong_password" and call("POST", "/api/password", {"current": "nope", "password": "copper lantern voyage 58"}, C)[1]["error"] == "wrong_password", "the current password is needed")
     ok(call("POST", "/api/code", {"email": "a@b.c", "code": new}, C)[0] == 400 and call("POST", "/api/code", {**change, "code": "letmein1234"}, C)[1]["error"] == "weak_code" and call("POST", "/api/code", {**change, "email": "x"}, C)[1]["error"] == "bad_email", "bad changes")
+    before = (data / "server.json").read_bytes(); ok(call("POST", "/api/code", {**change, "code": "1212", "weak": True}, C)[0] == 200 and (data / "server.json").read_bytes() != before, "an easy code, on purpose"); old = json.loads((data / "server.json").read_text()); new = change["code"] = call("POST", "/api/generate", {"style": "words"}, C)[1]["code"]
     ok(call("POST", "/api/password", {"current": pw, "password": "password1"}, C)[1]["error"] == "weak_password" and json.loads((data / "server.json").read_text()) == old, "nothing changed yet")
     ok(call("POST", "/api/strength", {"kind": "code", "text": new}, C)[1]["ok"] and call("POST", "/api/code", change, C)[0] == 200, "new private code"); now = json.loads((data / "server.json").read_text())
     ok(all(old[x] != now[x] for x in ("pairing_key", "lookup_id", "record_key")) and all(old[x] == now[x] for x in ("ed_seed", "mldsa_seed", "access_key")), "paired devices keep working")

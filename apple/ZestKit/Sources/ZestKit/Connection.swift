@@ -49,11 +49,13 @@ public struct Unidentified: Codable, Sendable, Identifiable, Hashable {
 }
 public struct Suggestions: Codable, Sendable {
     public struct Guess: Codable, Sendable { public let kind: Library.Kind; public let title: String; public let year, season, episode, last: Int }
-    /// `source` is `library` or `omdb`.
+    /// `source` is `library`, `omdb` for anything found online, `ai` for a title worked out from the name and confirmed online, or `shared` for what `servers` other people said.
     public struct Choice: Codable, Sendable, Hashable {
         public let title: String
         public let year: Int
         public let imdb, source: String
+        public var season: Int?, episode: Int?, last: Int?, servers: Int?
+        public var certificate: String?, genres: [String]?, image: String?
         public init(title: String, year: Int, imdb: String, source: String) { self.title = title; self.year = year; self.imdb = imdb; self.source = source }
     }
     public let guess: Guess
@@ -62,6 +64,8 @@ public struct Suggestions: Codable, Sendable {
     public let year: Int
     public let file: String
     public let online: Bool
+    /// The library shares corrections.
+    public let sharing: Bool?
     public let trouble: Bool?
     public let suggestions: [Choice]
 }
@@ -70,7 +74,35 @@ public struct Identification: Sendable {
     public var kind: Library.Kind?, title = "", year = 0, imdb = "", season = 0, episode = 0, last = 0
     /// Every episode of the series, or every unsure video in the folder.
     public var whole = false, folder = false
+    /// A poster from `ZestClient.pictures`. Empty leaves it as it is.
+    public var image = ""
+    /// Details that win over everything else. Blank ones go back to what Zest finds.
+    public struct Edits: Codable, Sendable {
+        public var name = "", certificate = "", rating = 0.0, genres: [String] = []
+        /// Keeps this correction on the server, even if its library shares them.
+        public var `private` = false
+        public init() {}
+    }
+    public var edits: Edits?
     public init(kind: Library.Kind?) { self.kind = kind }
+}
+/// What is known online about a title, and the values to choose from.
+public struct TitleLookup: Codable, Sendable {
+    public struct Details: Codable, Sendable { public let title, imdb, certificate: String; public let year: Int; public let rating: Double; public let genres: [String] }
+    public struct Episode: Codable, Sendable, Hashable { public let season, episode: Int; public let title: String; public let rating: Double }
+    public let details: Details?
+    public let episodes: [Episode]
+    public let certificates, genres: [String]
+    public let trouble: Bool
+}
+/// Posters found online for a title.
+public struct Pictures: Codable, Sendable {
+    public struct Picture: Codable, Sendable, Hashable, Identifiable { public let image, from: String; public var id: String { image } }
+    public let pictures: [Picture]
+    /// The search could not be done just now.
+    public let trouble: Bool
+    /// What to show when even the server could not be asked.
+    public static let unreachable = Pictures(pictures: [], trouble: true)
 }
 public struct Library: Codable, Sendable, Identifiable, Hashable {
     public enum Kind: String, Codable, Sendable { case films, tv, home }
@@ -86,8 +118,17 @@ public struct MediaDetails: Codable, Sendable, Hashable {
     public let rating: Double
     public let genres, cast: [String]
     public let subtitles: [Subtitle]
-    /// OMDb details are included and must be credited.
+    /// Online details are included, and `sources` must be credited.
     public let credit: Bool
+    public let sources: [String]?
+    public let imdb: String?
+    /// Minutes, or 0.
+    public let runtime: Int?
+    public let director: String?
+    /// Someone has changed these by hand.
+    public let edited: Bool?
+    /// They asked for it not to be shared.
+    public let `private`: Bool?
 }
 
 /// One encrypted connection to a server.
@@ -118,7 +159,7 @@ actor Connection {
             return try await withTaskCancellationHandler {
                 nw.start(queue: .global(qos: .userInitiated))
                 try await send(nw, 1, handshake.hello())
-                let (t, reply) = try await receive(nw)
+                let (t, reply) = try await receive(nw, limit: 64 << 10)
                 guard t == 1 else { throw ZestError.badMessage }
                 let r = try handshake.finish(reply)
                 guard fp == nil || fp == r.serverFp else { throw ZestError.wrongServer }
@@ -179,6 +220,8 @@ actor Connection {
         nextID += 1
         let id = nextID
         let frame = try channel.sealApi(Request(id: id, method: method, params: params))
+        let timer = Task { try await Task.sleep(for: .seconds(60)); self.fail(ZestError.timedOut) }
+        defer { timer.cancel() }
         return try await withCheckedThrowingContinuation { c in
             waiting[id] = c
             // Queued here, before any other call can seal, so frames leave in sequence.
@@ -189,14 +232,14 @@ actor Connection {
     private struct None: Codable {}
     private func check<R: Decodable>(_ d: Data, _: R.Type) throws -> R {
         let a = try JSONDecoder().decode(Answer<R>.self, from: d)
-        if let e = a.error { throw ["not_found": .notFound, "choose_profile": .chooseProfile, "wrong_pin": .wrongPin, "too_many": .tooManyPins, "not_allowed": .notAllowed][e.code] ?? ZestError.remote(e.message) }
+        if let e = a.error { throw ["not_found": .missing, "choose_profile": .chooseProfile, "wrong_pin": .wrongPin, "too_many": .tooManyPins, "not_allowed": .notAllowed][e.code] ?? ZestError.remote(e.message) }
         guard let r = a.result else { throw ZestError.badMessage }
         return r
     }
     func list() async throws -> Listing {
         struct P: Encodable { let offset: Int }
         struct R: Decodable { let libraries: [Library]; let items: [MediaItem]; let next: Int?; let `continue`: [String]?; let unidentified: Int? }
-        var items: [MediaItem] = [], going: [String] = [], unsure = 0, seen = Set<String>(), offset = 0
+        var items: [MediaItem] = [], going: [String] = [], unsure = 0, seen = Set<String>(), offset = 0, pages = 0
         while true {
             guard case .api(let d) = try await call("library.list", P(offset: offset)) else { throw ZestError.badMessage }
             let r = try check(d, R.self)
@@ -204,7 +247,8 @@ actor Connection {
             unsure += r.unidentified ?? 0
             items += r.items.filter { seen.insert($0.id).inserted }  // a scan between pages can move things along
             guard let next = r.next else { return Listing(libraries: r.libraries, items: items, continue: going, unidentified: unsure) }
-            guard next > offset else { throw ZestError.badMessage }
+            pages += 1
+            guard next > offset, pages < 2000 else { throw ZestError.badMessage }
             offset = next
         }
     }
@@ -237,8 +281,20 @@ actor Connection {
         return try await ask("identify.suggest", P(item: item, kind: kind?.rawValue ?? "", query: query), Suggestions.self)
     }
     func identify(_ item: String, _ d: Identification) async throws {
-        struct P: Encodable { let item, kind, title, imdb: String; let year, season, episode, last: Int; let whole, folder: Bool }
-        _ = try await ask("identify.set", P(item: item, kind: d.kind?.rawValue ?? "", title: d.title, imdb: d.imdb, year: d.year, season: d.season, episode: d.episode, last: d.last, whole: d.whole, folder: d.folder), None.self)
+        struct P: Encodable { let item, kind, title, imdb, image: String; let year, season, episode, last: Int; let whole, folder: Bool; let edits: Identification.Edits? }
+        _ = try await ask("identify.set", P(item: item, kind: d.kind?.rawValue ?? "", title: d.title, imdb: d.imdb, image: d.image, year: d.year, season: d.season, episode: d.episode, last: d.last, whole: d.whole, folder: d.folder, edits: d.edits), None.self)
+    }
+    func pictures(_ item: String, kind: Library.Kind, title: String, year: Int, imdb: String) async throws -> Pictures {
+        struct P: Encodable { let item, kind, title, imdb: String; let year: Int }
+        return try await ask("identify.pictures", P(item: item, kind: kind.rawValue, title: title, imdb: imdb, year: year), Pictures.self)
+    }
+    func lookup(_ item: String, kind: Library.Kind, title: String, year: Int, imdb: String) async throws -> TitleLookup {
+        struct P: Encodable { let item, kind, title, imdb: String; let year: Int }
+        return try await ask("identify.lookup", P(item: item, kind: kind.rawValue, title: title, imdb: imdb, year: year), TitleLookup.self)
+    }
+    func picture(_ image: String) async throws -> Data {
+        struct P: Encodable { let image: String; let offset: Int }
+        return try await whole("picture.read", limit: 4 << 20) { P(image: image, offset: $0) }
     }
     func keepNames() async throws { _ = try await ask("identify.keep_all", None(), None.self) }
     func forgetIdentity(_ item: String) async throws {
@@ -287,9 +343,9 @@ actor Connection {
             enqueue(nw, type, body) { e in if let e { c.resume(throwing: e) } else { c.resume() } }
         }
     }
-    private static func receive(_ nw: NWConnection) async throws -> (UInt8, Data) {
+    private static func receive(_ nw: NWConnection, limit: Int = 2 << 20) async throws -> (UInt8, Data) {
         let n = Int(try await exactly(nw, 4).beValue)
-        guard n >= 1, n <= 2 << 20 else { throw ZestError.badMessage }
+        guard n >= 1, n <= limit else { throw ZestError.badMessage }
         let b = try await exactly(nw, n)
         return (b[b.startIndex], Data(b.dropFirst()))
     }
