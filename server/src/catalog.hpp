@@ -4,6 +4,7 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <set>
 #include "zest/protocol.hpp"
 struct sqlite3;
 
@@ -99,7 +100,7 @@ class Catalog {
   bool answer(int64_t library, bool on);     // to being asked about all of it at once: turns everything on, or leaves it as it is
   // One thing to look up. Holds everything that leaves this machine, and nothing else.
   struct Lookup { std::string key; Json request; };
-  std::vector<Lookup> wanted(size_t limit);  // corrections first, then in random order
+  std::vector<Lookup> wanted(size_t limit, const std::set<std::string>& except = {});  // corrections first, then in random order
   void store(const std::string& key, const Json& reply);
   // Corrects a film, or the whole series an episode belongs to. Empty goes back to automatic.
   bool setMatch(const std::string& item, const std::string& imdb);

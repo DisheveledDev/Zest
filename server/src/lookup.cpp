@@ -1,7 +1,9 @@
 #include <chrono>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <thread>
 #include "http.hpp"
 #include "server.hpp"
@@ -81,13 +83,23 @@ void lookupLoop(Catalog& catalog, LookupOptions o) {
   CentralClient central(o.url, {.ca = o.ca, .proxy = o.proxy});
   auto rest = [](int64_t ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); };
   bool failing = false;
+  using Clock = std::chrono::steady_clock;
+  std::map<std::string, Clock::time_point> later;  // what a busy source held up: tried again after a while, and the rest carry on
+  auto held = [&] { std::set<std::string> out; std::erase_if(later, [](auto& x) { return x.second < Clock::now(); }); for (auto& [k, _] : later) out.insert(k); return out; };
   for (;;) {
     bool trouble = false, worked = false;
+    int busy = 0;
     try {
       // One at a time, so a library switched off or a match just corrected takes effect at once.
-      for (auto next = catalog.wanted(1); !next.empty(); next = catalog.wanted(1)) {
+      for (auto next = catalog.wanted(1, held()); !next.empty(); next = catalog.wanted(1, held())) {
         auto& w = next[0];
         auto [status, reply] = central.call("metadata", w.request);
+        if (status == 503 && ++busy < 5) {  // five in a row, and it is the service itself
+          later[w.key] = Clock::now() + std::chrono::milliseconds(int64_t(o.pauseMs) * 200);
+          rest(o.pauseMs / 2 + randomBelow(uint32_t(o.pauseMs) + 1));
+          continue;
+        }
+        if (status != 503) busy = 0;
         if (status == 400) catalog.store(w.key, {{"found", false}});
         else if (status != 200) { trouble = true; break; }
         else catalog.store(w.key, reply);

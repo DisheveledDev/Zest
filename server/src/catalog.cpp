@@ -228,7 +228,8 @@ Catalog::Catalog(const fs::path& file) {
       CREATE TABLE sent(item TEXT PRIMARY KEY, library INTEGER NOT NULL, what TEXT NOT NULL, hash TEXT NOT NULL);
       CREATE TABLE own(secret TEXT NOT NULL);
       INSERT INTO own VALUES(hex(randomblob(32)));
-      DELETE FROM online WHERE key NOT LIKE 'search|%';
+      DELETE FROM online WHERE data = '' AND key NOT LIKE 'search|%';
+      UPDATE online SET checked = 0 WHERE key NOT LIKE 'search|%';
       UPDATE item SET stamp = '';
       PRAGMA user_version = 7;)");
     t.commit();
@@ -479,7 +480,7 @@ bool Catalog::answer(int64_t id, bool on) {
   q << id; q.step();
   return sqlite3_changes(db_) > 0;
 }
-std::vector<Catalog::Lookup> Catalog::wanted(size_t limit) {
+std::vector<Catalog::Lookup> Catalog::wanted(size_t limit, const std::set<std::string>& except) {
   std::lock_guard l(m_);
   std::map<std::string, Json> all;
   std::set<std::string> chosen;  // corrected by hand: someone may be waiting, so these go first
@@ -514,6 +515,7 @@ std::vector<Catalog::Lookup> Catalog::wanted(size_t limit) {
   // Found details are refreshed twice a year; misses are retried monthly.
   Stmt known(db_, "SELECT key FROM online WHERE checked > unixepoch() - CASE WHEN data = '' THEN 2592000 ELSE 15552000 END");
   while (known.step()) all.erase(known.text(0));
+  for (auto& k : except) all.erase(k);
   std::vector<Lookup> out;
   for (auto& [k, r] : all) out.push_back({k, r});
   for (size_t i = out.size(); i > 1; --i) std::swap(out[i - 1], out[randomBelow(uint32_t(i))]);

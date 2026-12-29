@@ -184,6 +184,9 @@ How it works:
 - TV uses one request per series and one per season, not one per episode. Season results have episode titles and ratings but no summaries.
 - Details saved beside the media file win over online ones. A wrong film or series can be fixed by entering its IMDb ID. A series is fixed as a whole, including episodes added later.
 - The OMDb key is given to the cache when it starts, and is never in the code. Anyone hosting their own cache supplies their own.
+- OMDb answers with its nearest title, which can be a podcast episode about the film. If its title is not the one asked for, or its entry is empty, a free source with that exact title decides which IMDb number is right. An empty entry with another title is never used.
+- If a source is too busy to say whether a title exists, the home server sets that title aside for 10 minutes and carries on with the rest. After five in a row it stops for 10 minutes.
+- When an update of Zest changes what is looked up, the old details stay until newer ones arrive.
 - Details are refreshed after 180 days when asked for again; missing titles are retried after 7 days. If the key runs out or OMDb is down, stored details are still served.
 - A daily limit protects the key, with a smaller limit per visitor. An IPv6 visitor counts by network (/56), because one home has more addresses than anyone could count.
 - One visitor can have 12 questions waiting on other services, and everyone together 60, so nobody can take up every connection.

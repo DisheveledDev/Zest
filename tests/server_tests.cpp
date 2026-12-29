@@ -179,6 +179,7 @@ int main() {
     auto lib = t.addLibrary("TV", "tv", {tvs.string()}); t.scan(); t.setOnline(lib, true);
     for (auto& w : t.wanted(99)) CHECK(w.request["year"] == 2002 && w.request["title"] == "Firefly");
     CHECK(t.wanted(99).size() == 3);
+    { auto one = t.wanted(1)[0].key; auto rest = t.wanted(99, {one}); CHECK(rest.size() == 2 && rest[0].key != one && rest[1].key != one); }  // one that has to wait does not hold up the others
     std::string ep, loose;
     for (auto& i : t.items(lib, true)) if (i["show"] == "Firefly") ep = i["id"]; else loose = i["id"];
     t.store("series|firefly|2002", {{"found", true}, {"data", {{"title", "Wrong Show"}, {"year", 2002}, {"summary", "Wrong."}}}});
@@ -204,8 +205,10 @@ int main() {
   {  // a library made before series had their own year
     { Catalog old(dir / "old.db"); old.addLibrary("TV", "tv", {(dir / "tv2").string()}); old.scan(); }
     sqlite3* db; sqlite3_open((dir / "old.db").c_str(), &db);
+    CHECK(sqlite3_exec(db, "INSERT INTO online VALUES('film|kept|0', unixepoch(), '{\"title\":\"Kept\"}'), ('film|gone|0', unixepoch(), '')", nullptr, nullptr, nullptr) == SQLITE_OK);
     CHECK(sqlite3_exec(db, "ALTER TABLE item DROP COLUMN tags; ALTER TABLE library DROP COLUMN suggest; ALTER TABLE library DROP COLUMN contribute; ALTER TABLE library DROP COLUMN ai; ALTER TABLE library DROP COLUMN asked; DROP TABLE picture; DROP TABLE poster; DROP TABLE show_poster; DROP TABLE sent; DROP TABLE edited; DROP TABLE edited_show; DROP TABLE own; ALTER TABLE item DROP COLUMN cover; ALTER TABLE item DROP COLUMN hash; ALTER TABLE item DROP COLUMN kind; ALTER TABLE item DROP COLUMN named; DROP TABLE file; DROP TABLE identity; ALTER TABLE item DROP COLUMN found_show; ALTER TABLE item DROP COLUMN found_year; ALTER TABLE item DROP COLUMN imdb; ALTER TABLE item DROP COLUMN last; ALTER TABLE subtitle DROP COLUMN kind; DROP TABLE progress; DROP TABLE profile_library; DROP TABLE profile; DROP TABLE show_match; ALTER TABLE item DROP COLUMN show_year; PRAGMA user_version = 2;", nullptr, nullptr, nullptr) == SQLITE_OK); sqlite3_close(db);
     Catalog now(dir / "old.db"); CHECK(now.items(std::nullopt, true).size() == 4); now.scan();
+    { sqlite3_stmt* q; sqlite3_open((dir / "old.db").c_str(), &db); sqlite3_prepare_v2(db, "SELECT count(*), max(checked), max(data) FROM online", -1, &q, nullptr); CHECK(sqlite3_step(q) == SQLITE_ROW && sqlite3_column_int(q, 0) == 1 && sqlite3_column_int(q, 1) == 0 && std::string(reinterpret_cast<const char*>(sqlite3_column_text(q, 2))) == R"({"title":"Kept"})"); sqlite3_finalize(q); sqlite3_close(db); }  // old details stay until newer ones arrive
     int years = 0; for (auto& i : now.items(std::nullopt, true)) years += i["show_year"] == 2002;
     CHECK(years == 3);
     auto lib = now.libraries()[0]; CHECK(lib["asked"] == false && lib["contribute"] == false && lib["suggest"] == false && lib["ai"] == false);  // nothing new is sent without asking

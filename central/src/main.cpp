@@ -348,8 +348,21 @@ class Central {
       if (!a.data.is_null()) a.data["sources"] = used;
       return keptEpisodes(reply(a, b, a.data), id.empty() && !show.data.is_null() ? text(show.data, "imdb") : id, q.season);
     }
+    // OMDb gives its nearest title, which can be a podcast about the film. A free source with the very title knows the right number.
+    bool named = q.imdb.empty() && !a.data.is_null() && (q.type == "film" || q.type == "series"), settled = false;
+    auto bare = [](const Json& d) { return blank(d.value("genres", Json())) && blank(d.value("cast", Json())) && blank(d.value("rating", Json())); };
+    if (bool same = named && sameTitle(q.title, text(a.data, "title")) == 3; named && (!same || bare(a.data))) {
+      auto other = q.type == "series" ? series("", q.title, q.year, peer) : film("", q.title, q.year, peer);
+      auto right = other.data.is_null() || sameTitle(q.title, text(other.data, "title")) != 3 ? "" : text(other.data, "imdb");
+      if (validId(right) && right != text(a.data, "imdb")) {
+        a = omdb(parse({{"type", "id"}, {"imdb", right}}), peer);
+        b = other; settled = true;
+      } else if (!same && bare(a.data) && right.empty()) { a = {}; b = other; settled = true; }
+      else if (other.trouble) { b = other; settled = true; }  // it stays, and is looked at again tomorrow
+    }
     auto id = a.data.is_null() ? q.imdb : text(a.data, "imdb"), kind = a.data.is_null() ? "" : text(a.data, "kind");
-    if (q.type == "series" || kind == "series") b = series(id, q.title, q.year, peer);
+    if (settled) {}
+    else if (q.type == "series" || kind == "series") b = series(id, q.title, q.year, peer);
     else if (q.type == "film" || kind == "movie") b = film(id, q.title, q.year, peer);
     else if (q.type == "id" && kind.empty()) { b = series(id, "", 0, peer); if (b.data.is_null() && !b.trouble) b = film(id, "", 0, peer); }
     Json used = Json::array();

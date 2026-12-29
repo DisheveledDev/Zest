@@ -8,6 +8,9 @@ def ok(x, why):
     assert x, why
 subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", root / "k.pem", "-out", root / "c.pem", "-days", "2", "-subj", "/CN=test", "-addext", "subjectAltName=IP:127.0.0.1,DNS:localhost"], check=True, capture_output=True)
 FILMS = {"the matrix": {"Title": "The Matrix", "Year": "1999", "Rated": "R", "Runtime": "136 min", "Genre": "Action, Sci-Fi", "Director": "X", "Actors": "Keanu Reeves, Carrie-Anne Moss", "Plot": "A hacker.", "imdbRating": "8.7", "imdbID": "tt0133093", "Poster": "https://example.com/p.jpg", "Response": "True"}}
+BARE = {"Rated": "N/A", "Runtime": "N/A", "Genre": "N/A", "Director": "N/A", "Actors": "N/A", "Plot": "N/A", "imdbRating": "N/A", "Response": "True", "Type": "movie"}
+FILMS["metropolis!"] = {**BARE, "Title": "138 - Metropolis (1927)", "Year": "1927", "imdbID": "tt2407884"}; FILMS["lost reel"] = {**BARE, "Title": "99 - Lost Reel, with Friends of the Show", "Year": "2001", "imdbID": "tt2174972"}
+FILMS["big heist"] = {**FILMS["the matrix"], "Title": "The Big Heist: A Tale of Several Very Careful Thieves", "Year": "2001", "imdbID": "tt0111111"}; FILMS["plain name"] = {**BARE, "Title": "Plain Name", "Year": "2001", "imdbID": "tt0222222"}
 FILMS["tt0133093"] = FILMS["the matrix"]; asked = []; mode = {"fail": False}
 class Omdb(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
@@ -110,6 +113,9 @@ try:
     ok(d["certificate"] == "PG" and d["runtime"] == 153 and d["cast"] == ["Brigitte Helm"] and d["director"] == "Fritz Lang" and len(d["image"]) == 32 and not {"article", "from", "poster", "file"} & set(d), f"facts from Wikidata {d}")
     d = L(type="film", title="Die Stadt der Zukunft")[1]["data"]; ok(d["title"] == "Metropolis" and d["imdb"] == "tt0017136" and d["summary"] == "Metropolis is a silent film.", f"found in another language {d}")
     d = L(type="search", kind="film", title="stadt der zukunft")[1]["data"]["results"]; ok(d == [{"title": "Metropolis", "year": 1927, "imdb": ""}], f"film search without OMDb {d}")
+    d = L(type="film", title="Metropolis!", year=1927)[1]["data"]; ok(d["title"] == "Metropolis" and d["imdb"] == "tt0017136" and d["genres"] and "OMDb" not in d["sources"], f"a podcast about a film is not the film {d}")
+    ok(L(type="film", title="Lost Reel", year=2001)[1] == {"found": False}, "nor is an empty entry with another name"); ok(L(type="film", title="Big Heist", year=2001)[1]["data"]["imdb"] == "tt0111111" and L(type="film", title="Plain Name", year=2001)[1]["data"]["title"] == "Plain Name", "a longer title or an empty entry can still be right")
+    down["web"] = True; d = L(type="film", title="Big Heist")[1]; ok(L(type="film", title="Lost Reel")[0] == 503 and d["found"] and d["partial"], f"when the other source is busy, a likely answer is used for now and an empty one waits {d}"); down["web"] = False
     s, d = L(type="season", title="Firefly", season=1); e = d["data"]["episodes"]; ok([x["episode"] for x in e] == [3, 6] and e[0]["rating"] == 8.8 and e[0]["summary"] == "A derelict." and e[1]["title"] == "Shindig", f"season {d}")
     s, d = L(type="episodes", imdb="tt0303461"); ok(len(d["data"]["episodes"]) == 2 and d["data"]["episodes"][1]["season"] == 1, "every episode")
     s, d = L(type="pictures", kind="series", title="Firefly", imdb="tt0303461"); pics = d["data"]["pictures"]; ok(len(pics) == 3 and all(len(x["image"]) == 32 and x["from"] == "TVmaze" for x in pics), f"posters only {d}")
@@ -203,6 +209,8 @@ try:
     ok(A("libraries/sharing", {"id": libs["home"], "what": "contribute", "on": True})[0] == 400 and A("libraries/sharing", {"id": libs["tv"], "what": "x", "on": True})[0] == 400, "never for home videos"); ok(A("libraries/sharing", {"id": libs["films"], "what": "contribute", "on": True})[0] == 200, "sharing on"); ok({l["name"]: l["online"] for l in A("libraries")[1]["libraries"]}["off"] is False, "an older library is left alone")
     fh = db("SELECT hash FROM item WHERE id = '" + other["id"] + "'")[0][0]; until(lambda: any(x["hash"] == fh and x["imdb"] == "tt0133093" for x in S("shared", prefix=fh[:5])[1]["files"])); ok(db("SELECT DISTINCT i.show FROM sent JOIN item i ON i.id = sent.item WHERE i.show <> ''") in ([], [("Mystery",)]), "only choices made by hand")
     A("libraries/sharing", {"id": libs["films"], "what": "contribute", "on": False}); until(lambda: not any(x["hash"] == fh for x in S("shared", prefix=fh[:5])[1]["files"]))
+    down["web"] = True; [(root / "films" / f).write_bytes(f.encode()) for f in ("Unheard One (1991).mp4", "Unheard Two (1992).mp4", "Unheard Three (1993).mp4", "Big Heist (2001).mp4")]; state = lambda t: next((i["match"]["state"] for i in get("films") if i["file"].startswith(t)), None)
+    until(lambda: state("Big Heist") == "found"); ok({state(f"Unheard {x}") for x in ("One", "Two", "Three")} == {"waiting"}, "titles a busy source holds up do not stop the others"); down["web"] = False; until(lambda: {state(f"Unheard {x}") for x in ("One", "Two", "Three")} == {"missing"})
     (root / "films" / "Dropped In (2020).mp4").write_bytes(b"x"); until(lambda: any(i["title"] == "Dropped In" and i["match"]["state"] != "waiting" for i in get("films"))); n = steady(relayed); time.sleep(1.5); ok(len(relayed) == n, "nothing is asked twice")
     for line, h, b in relayed:
         if line == "reply": continue
