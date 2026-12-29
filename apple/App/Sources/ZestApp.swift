@@ -14,7 +14,10 @@ import ZestKit
                 case .library: LibraryView().id(model.server?.id)  // nothing left over from another server
                 }
             }
-            .environment(model).tint(.zestBright).foregroundStyle(Color.zestInk).preferredColorScheme(.dark)
+            .environment(model).preferredColorScheme(.dark)
+#if os(iOS)
+            .tint(.zestBright).foregroundStyle(Color.zestInk)  // on a TV, words have to turn dark while their row is lit
+#endif
         }
     }
 }

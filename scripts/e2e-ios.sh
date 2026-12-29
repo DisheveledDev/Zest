@@ -2,13 +2,14 @@
 # Pairs the iOS app in the simulator with a real, temporary server and plays a video.
 # Uses Bonjour, so the server is briefly reachable on the home network.
 # Usage: scripts/e2e-ios.sh [simulator name] [results folder]
+# PLATFORM=tvOS does the same for the Apple TV app: PLATFORM=tvOS scripts/e2e-ios.sh "Apple TV 4K (3rd generation)" build/e2e-tv
 # PART=servers tries only pairing, settings and a second server, which takes about a minute. PART=next tries only going on to the next episode.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 SIM="${1:-iPhone 17}"; OUT="${2:-build/e2e-ios}"; W=$(mktemp -d)
 rm -rf "$OUT"; mkdir -p "$OUT" "$W/media/Films/Test Card (2024)" "$W/tv/Paper Lanterns/Season 1" "$W/tv/Paper Lanterns/Season 2" "$W/home/Summer"
 trap 'kill ${SERVER:-} ${SECOND:-} ${APPROVER:-} ${WEB:-} ${CENTRAL:-} 2>/dev/null || true; rm -rf "$W"' EXIT
-BUILD=(-quiet -project apple/App/Zest.xcodeproj -scheme Zest -destination "platform=iOS Simulator,name=$SIM,OS=${SIM_OS:-latest}" -derivedDataPath build/DerivedData)
+BUILD=(-quiet -project apple/App/Zest.xcodeproj -scheme "$([ "${PLATFORM:-iOS}" = tvOS ] && echo ZestTV || echo Zest)" -destination "platform=${PLATFORM:-iOS} Simulator,name=$SIM,OS=${SIM_OS:-latest}" -derivedDataPath build/DerivedData)
 xcodegen -q -s apple/App/project.yml
 # The app build, simulator boot and test video do not depend on each other.
 xcodebuild build-for-testing "${BUILD[@]}" & B=$!
@@ -57,5 +58,5 @@ api profiles '{"name":"Kids","age":8,"restricted":false,"libraries":[],"history"
 TEST_RUNNER_ZEST_PART="${PART:-}" TEST_RUNNER_ZEST_SECOND="127.0.0.1:42431" TEST_RUNNER_ZEST_CODE2="$CODE2" TEST_RUNNER_ZEST_CODE="$CODE" TEST_RUNNER_ZEST_EMAIL=tester@example.com xcodebuild test-without-building "${BUILD[@]}" -test-timeouts-enabled YES -maximum-test-execution-time-allowance 900 -resultBundlePath "$OUT/result.xcresult"
 xcrun xcresulttool export attachments --path "$OUT/result.xcresult" --output-path "$OUT/shots" >/dev/null
 # The poster chosen from the simulator's photos is on the server, and did not go to the service.
-[ -n "${PART:-}" ] || [ "$(sqlite3 "$W/data/library.db" "SELECT count(*) FROM poster JOIN picture USING(ref) WHERE ref LIKE 'own%'")" = 1 ] || { echo "The person's own poster is not on the server"; exit 1; }
+[ -n "${PART:-}" ] || [ "${PLATFORM:-iOS}" = tvOS ] || [ "$(sqlite3 "$W/data/library.db" "SELECT count(*) FROM poster JOIN picture USING(ref) WHERE ref LIKE 'own%'")" = 1 ] || { echo "The person's own poster is not on the server"; exit 1; }
 echo "Passed. Screenshots: $OUT/shots"

@@ -449,7 +449,9 @@ Json Catalog::items(std::optional<int64_t> library, bool playableOnly, const std
       if (o["season"] != 0 && asking.count(std::to_string(o["library"].get<int64_t>()))) o["steps"]["episode"] = e2 || missing.count(seasonOf) ? "none" : "waiting";
       if (e2) for (auto& e : e2->value("episodes", Json::array())) if (e.value("episode", 0) == o["episode"]) {
         o["credit"] = true; o["steps"]["episode"] = "added";
-        if (o["title"] == "Episode " + std::to_string(o["episode"].get<int>())) o["title"] = e.value("title", o["title"].get<std::string>());
+        auto mine = o["title"].get<std::string>(), key = titleKey(mine);
+        // The usual spelling of the same name as well: "eps1.0_hellofriend.mov", not "eps1 0 hellofriend mov".
+        if (mine == "Episode " + std::to_string(o["episode"].get<int>()) || (!key.empty() && key == titleKey(e.value("title", "")))) o["title"] = e.value("title", o["title"].get<std::string>());
         fill(e, "rating"); fill(e, "summary");
         for (auto& s : e2->value("sources", Json::array())) if (o["sources"].is_array() && std::find(o["sources"].begin(), o["sources"].end(), s) == o["sources"].end()) o["sources"].push_back(s);
       }

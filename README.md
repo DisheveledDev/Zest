@@ -44,7 +44,7 @@ Zest has not been signed by Apple as a known developer. If the macOS firewall is
 
 ### The app
 
-The iPhone and iPad app isn't in the App Store yet. For now you need a Mac with Xcode 27 and [XcodeGen](https://github.com/yonaskolb/XcodeGen). Run `xcodegen -s apple/App/project.yml`, open `apple/App/Zest.xcodeproj`, choose your own development team, and run it on your device. It needs iOS or iPadOS 26.
+The app for iPhone, iPad and Apple TV isn't in the App Store yet. For now you need a Mac with Xcode 27 and [XcodeGen](https://github.com/yonaskolb/XcodeGen). Run `xcodegen -s apple/App/project.yml`, open `apple/App/Zest.xcodeproj`, choose the scheme (`Zest` for iPhone and iPad, `ZestTV` for Apple TV), choose your own development team, and run it on your device. It needs version 26 of iOS, iPadOS or tvOS.
 
 In the app, enter the same email and private code. The app shows a six-digit number, and so does the web admin. If they match, approve the device.
 
@@ -59,7 +59,7 @@ In the app, enter the same email and private code. The app shows a six-digit num
 - **Lets you fix anything it got wrong** in the app: the title, season, episode and poster, including a poster from your own photos.
 - **Works away from home** without a company in the middle: your devices connect straight to your server. The app can switch between several servers, such as yours and a relative's.
 
-It doesn't do music, live TV or offline downloads, and there is no Apple TV app yet.
+It doesn't do music, live TV or offline downloads, and the Apple TV app is new and has only been tried in a simulator.
 
 ## How it works
 
@@ -224,6 +224,7 @@ Ubuntu 24.04's OpenSSL is too old. `packaging/openssl.sh deps` builds one, and `
 ```
 cd apple/ZestKit && ZESTD=$PWD/../../build/zestd swift test    # the app against a real server
 scripts/e2e-ios.sh                                             # the app in the simulator
+PLATFORM=tvOS scripts/e2e-ios.sh "Apple TV 4K (3rd generation)"  # the Apple TV app in the simulator
 python3 tests/remote_test.py build/zest-registration build/zestd build/zest_register_test \
   swift test --package-path apple/ZestKit --filter away        # the app finding a server from outside
 ```

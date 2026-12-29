@@ -435,6 +435,9 @@ Pages: setup, libraries, metadata matching, profiles, devices and approvals, set
 - Standard features: continue watching, next episode, search, subtitle and audio selection.
 - Playback uses Apple's native player.
 - A device can be paired with several servers, and is connected to one at a time **[decided]**. Settings adds, renames, switches and forgets them. Each has its own Keychain entry, kept on this device only, and the app opens the one used last.
+- The code is in `apple/App`: `Sources` is shared, `Touch` is for iPhone and iPad, and `TV` is for Apple TV. All three use ZestKit.
+- The Apple TV app pairs, plays, searches, goes on to the next episode and has settings, all with the remote. Identifying videos, editing details and choosing posters are left to iPhone and iPad.
+- The Apple TV app does not use the email keyboard, because tvOS remembers addresses typed there and offers them to every app.
 - When an episode ends, the next one starts after a 10-second countdown that can be cancelled. It goes on into the next season, skips other copies of the same episode, and leaves out specials unless a special was playing. Subtitles stay in the chosen language.
 - Settings on the device: servers, subtitle language and size, whether to play the next episode, and whether to use mobile data **[decided]**. Servers are not told about them. With mobile data off, personal hotspots and VPNs over mobile data are not used either.
 - Anything that loads or is being saved shows a spinner, and says what it is doing where it covers the screen.

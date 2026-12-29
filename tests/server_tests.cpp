@@ -204,6 +204,12 @@ int main() {
     t.store("idseason|tt0303461|2", {{"found", true}, {"data", {{"episodes", {{{"episode", 1}, {"title", "Right"}, {"rating", 8.0}}}}}}});
     int right = 0; for (auto& i : t.items(lib, true)) right += i["title"] == "Right" && i["show_summary"] == "Space." && i["match"]["state"] == "found";
     CHECK(right == 1);
+    {  // names that look like files are shown as they are usually written, but a different name is kept
+      auto root = dir / "spelling"; put(root / "Mr Robot (2015)/Season 1/Mr.Robot.S01E01.eps1.0.hellofriend.mov.1080p.mp4", "x"); put(root / "Mr Robot (2015)/Season 1/Mr.Robot.S01E02.Another.Name.1080p.mp4", "x");
+      Catalog m(dir / "spelling.db"); auto l = m.addLibrary("TV", "tv", {root.string()}); m.scan(); m.setOnline(l, true);
+      m.store("season|mr robot|2015|1", {{"found", true}, {"data", {{"episodes", {{{"episode", 1}, {"title", "eps1.0_hellofriend.mov"}}, {{"episode", 2}, {"title", "eps1.1_ones-and-zer0es.mpeg"}}}}}}});
+      auto all = m.items(l, true); CHECK(all.size() == 2 && all[0]["title"] == "eps1.0_hellofriend.mov" && all[1]["title"] == "Another Name");
+    }
     put(tvs / "Firefly (2002)/Season 2/S02E02.mp4", "x"); t.scan();
     int all = 0; for (auto& i : t.items(lib, true)) all += i["show"] == "Firefly" && i["match"]["chosen"] == true;
     CHECK(all == 3);  // new episodes follow the correction

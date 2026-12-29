@@ -41,10 +41,14 @@ private struct VideoScreen: View {
             Color.black.ignoresSafeArea()
             if let problem {
                 VStack(spacing: 16) { ProblemLabel(text: problem); Button("Close") { dismiss() } }.padding()
-            } else if let player { Player(player: player, subtitles: subtitles) { dismiss() }.ignoresSafeArea() } else {
+            } else if let player {
+                Player(player: player, subtitles: subtitles) { dismiss() }.ignoresSafeArea().disabled(next != nil)  // the remote goes to what is on top
+            } else {
                 Working(text: from > 0 ? "Finding your place" : "Loading")
+#if os(iOS)
                 Button("Close", systemImage: "xmark") { dismiss() }.labelStyle(.iconOnly).font(.title3.weight(.semibold)).frame(width: 48, height: 48).contentShape(.circle).background(.white.opacity(0.14), in: .circle)
                     .padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+#endif
             }
             if let next { NextEpisode(item: next) { goOn(next) } cancel: { dismiss() } }
         }
@@ -54,6 +58,9 @@ private struct VideoScreen: View {
             Task { await save(place) }  // in case the app is closed
             next = model.next(after: item)
         }
+#if os(tvOS)
+        .onExitCommand { dismiss() }
+#endif
         .alert("Subtitles couldn’t be loaded", isPresented: $noSubtitles) { Button("Play without them") { player?.play() }; Button("Close", role: .cancel) { dismiss() } }
         .task {
             do {
@@ -125,6 +132,12 @@ private struct NextEpisode: View {
     let play: () -> Void, cancel: () -> Void
     @Environment(\.scenePhase) private var phase
     @State private var left = 10
+    @FocusState private var ready: Bool
+#if os(tvOS)
+    private static let poster = 240.0, width = 900.0, title = 56.0
+#else
+    private static let poster = 96.0, width = 460.0, title = 28.0
+#endif
     var body: some View {
         ZStack {
             Color.black.opacity(0.85).ignoresSafeArea()
@@ -143,20 +156,24 @@ private struct NextEpisode: View {
     private var card: some View {
         VStack(alignment: .leading, spacing: 24) {
             HStack(alignment: .top, spacing: 18) {
-                Poster(item: item, name: item.title, show: !item.artwork).frame(width: 96)
+                Poster(item: item, name: item.title, show: !item.artwork).frame(width: Self.poster)
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Next episode").foregroundStyle(Color.zestDim)
-                    Text(verbatim: item.title).font(.zest(28).weight(.medium)).accessibilityAddTraits(.isHeader)
+                    Text(verbatim: item.title).font(.zest(Self.title).weight(.medium)).accessibilityAddTraits(.isHeader)
                     Text("Season \(item.season), episode \(item.episodes)").foregroundStyle(Color.zestDim)
                     Text("Starts in ^[\(left) second](inflect: true)").monospacedDigit().foregroundStyle(Color.zestDim).padding(.top, 6)
                 }
             }
             VStack(spacing: 6) {
-                Button(action: play) { Label("Play now", systemImage: "play.fill") }.buttonStyle(ZestButton()).accessibilityIdentifier("next-play")
+                Button(action: play) { Label("Play now", systemImage: "play.fill") }.buttonStyle(ZestButton()).focused($ready).accessibilityIdentifier("next-play")
+#if os(tvOS)
+                Button("Cancel", action: cancel).buttonStyle(ZestButton()).padding(.top, 12).accessibilityIdentifier("next-cancel")
+#else
                 Button(action: cancel) { Text("Cancel").foregroundStyle(Color.zestBright).frame(maxWidth: .infinity, minHeight: 44).contentShape(.rect) }.accessibilityIdentifier("next-cancel")
+#endif
             }
         }
-        .padding(24).frame(maxWidth: 460)
+        .padding(24).frame(maxWidth: Self.width).onAppear { ready = true }
     }
 }
 
@@ -175,12 +192,14 @@ private struct Player: UIViewControllerRepresentable {
     func updateUIViewController(_ v: AVPlayerViewController, context: Context) {}
     static func dismantleUIViewController(_ v: AVPlayerViewController, coordinator: Coordinator) { coordinator.stop() }
 
-    @MainActor final class Coordinator: NSObject, @preconcurrency AVPlayerViewControllerDelegate {
+    @MainActor final class Coordinator: NSObject, @MainActor AVPlayerViewControllerDelegate {
         let onClose: () -> Void
         private var observer: Any?
         private var player: AVPlayer?
         init(_ f: @escaping () -> Void) { onClose = f }
+#if os(iOS)
         func playerViewController(_: AVPlayerViewController, willEndFullScreenPresentationWithAnimationCoordinator c: any UIViewControllerTransitionCoordinator) { onClose() }
+#endif
 
         /// Drawn over the picture and under the controls, following the user's text size.
         func show(_ s: Subtitles, in v: AVPlayerViewController, _ p: AVPlayer) {
@@ -197,7 +216,12 @@ private struct Player: UIViewControllerRepresentable {
                 MainActor.assumeIsolated {
                     guard let v, let label else { return }
                     label.show(s.text(at: t.seconds))
+#if os(tvOS)
+                    let shape = p.currentItem?.presentationSize ?? .zero
+                    let box = shape.height > 0 ? AVMakeRect(aspectRatio: shape, insideRect: v.view.bounds) : .zero
+#else
                     let box = v.videoBounds
+#endif
                     if box.height > 0 { picture.constant = box.maxY - v.view.bounds.midY - 10 }
                 }
             }
@@ -207,11 +231,12 @@ private struct Player: UIViewControllerRepresentable {
 }
 
 private final class SubtitleLabel: UILabel {
+    private static var size: Double { switch UIDevice.current.userInterfaceIdiom { case .tv: 46; case .pad: 28; default: 20 } }
     private let pad = UIEdgeInsets(top: 4, left: 10, bottom: 4, right: 10)
     init() {
         super.init(frame: .zero)
         numberOfLines = 0; textAlignment = .center; textColor = .white; isHidden = true
-        font = UIFontMetrics(forTextStyle: .title3).scaledFont(for: .systemFont(ofSize: (UIDevice.current.userInterfaceIdiom == .pad ? 28 : 20) * Preferences.subtitleScale, weight: .semibold), maximumPointSize: 44 * max(1, Preferences.subtitleScale))
+        font = UIFontMetrics(forTextStyle: .title3).scaledFont(for: .systemFont(ofSize: Self.size * Preferences.subtitleScale, weight: .semibold), maximumPointSize: max(44, Self.size * 1.3) * max(1, Preferences.subtitleScale))
         adjustsFontForContentSizeCategory = true
         backgroundColor = .black.withAlphaComponent(0.6); layer.cornerRadius = 8; clipsToBounds = true
         accessibilityIdentifier = "subtitle"

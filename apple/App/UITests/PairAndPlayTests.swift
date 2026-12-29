@@ -229,10 +229,11 @@ import XCTest
         sleep(1)
         if app.navigationBars["Subtitles"].exists { app.navigationBars["Subtitles"].buttons.element(boundBy: 0).tap() }  // choosing the same one again leaves the list open
         XCTAssert(app.switches["next"].firstMatch.waitForExistence(timeout: 5))
+        turn(app, on: true)  // an earlier run may have left it off
         sleep(1)
         shot("31-next-setting")
         app.buttons["Done"].tap()
-        app.buttons.matching(NSPredicate(format: "identifier == 'item' AND label CONTAINS 'Paper Lanterns'")).firstMatch.tap()
+        app.buttons.matching(NSPredicate(format: "identifier == 'item' AND label CONTAINS 'Paper Lanterns' AND label CONTAINS '3 episodes'")).firstMatch.tap()
         app.buttons["season"].firstMatch.tap()
         app.buttons["episode"].firstMatch.tap()
         let now = app.buttons["next-play"].firstMatch, cancel = app.buttons["next-cancel"].firstMatch
@@ -252,10 +253,9 @@ import XCTest
         XCTAssert(app.buttons["play"].waitForExistence(timeout: 10))
         for _ in 0..<3 { app.navigationBars.buttons.element(boundBy: 0).tap(); sleep(1) }
         settings(app)
-        app.switches["next"].switches.firstMatch.tap()
-        XCTAssertEqual(app.switches["next"].firstMatch.value as? String, "0")
+        turn(app, on: false)
         app.buttons["Done"].tap()
-        app.buttons.matching(NSPredicate(format: "identifier == 'item' AND label CONTAINS 'Paper Lanterns'")).firstMatch.tap()
+        app.buttons.matching(NSPredicate(format: "identifier == 'item' AND label CONTAINS 'Paper Lanterns' AND label CONTAINS '3 episodes'")).firstMatch.tap()
         app.buttons["season"].firstMatch.tap()
         app.buttons["episode"].firstMatch.tap()
         XCTAssert(app.buttons["play"].waitForExistence(timeout: 10))
@@ -264,6 +264,14 @@ import XCTest
         close(app)
         XCTAssert(app.buttons["play"].waitForExistence(timeout: 10))
         for _ in 0..<3 { app.navigationBars.buttons.element(boundBy: 0).tap(); sleep(1) }
+        settings(app)
+        turn(app, on: true)
+        app.buttons["Done"].tap()
+    }
+    private func turn(_ app: XCUIApplication, on: Bool) {
+        let s = app.switches["next"].firstMatch, want = on ? "1" : "0"
+        if s.value as? String != want { app.switches["next"].switches.firstMatch.tap() }
+        XCTAssertEqual(s.value as? String, want)
     }
     /// Settings, and a second server
     private func servers(_ app: XCUIApplication, _ env: [String: String], _ email: String) {

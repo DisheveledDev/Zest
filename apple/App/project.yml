@@ -1,7 +1,7 @@
 name: Zest
 options:
   bundleIdPrefix: com.zestdeck
-  deploymentTarget: { iOS: "26.0" }
+  deploymentTarget: { iOS: "26.0", tvOS: "26.0" }
   developmentLanguage: en
 packages:
   ZestKit: { path: ../ZestKit }
@@ -15,7 +15,7 @@ targets:
   Zest:
     type: application
     platform: iOS
-    sources: [Sources, Resources]
+    sources: [Sources, Touch, Resources]
     dependencies: [{ package: ZestKit }]
     settings:
       base:
@@ -36,6 +36,34 @@ targets:
         NSBonjourServices: [_zest._tcp]
         NSLocalNetworkUsageDescription: Zest looks for your media server on your home network.
         NSAppTransportSecurity: { NSAllowsLocalNetworking: true }
+  ZestTV:
+    type: application
+    platform: tvOS
+    sources:
+      - Sources
+      - TV
+      - { path: Resources, excludes: [Assets.xcassets] }
+    dependencies: [{ package: ZestKit }]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.zestdeck.zest
+        PRODUCT_NAME: Zest
+        PRODUCT_MODULE_NAME: ZestTV
+        TARGETED_DEVICE_FAMILY: "3"
+        ASSETCATALOG_COMPILER_APPICON_NAME: "App Icon & Top Shelf Image"
+    info:
+      path: TV-Info.plist
+      properties:
+        CFBundleDisplayName: Zest
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UIAppFonts: [SpaceGrotesk.ttf]
+        UIUserInterfaceStyle: Dark
+        UIBackgroundModes: [audio]
+        NSBonjourServices: [_zest._tcp]
+        NSLocalNetworkUsageDescription: Zest looks for your media server on your home network.
+        NSAppTransportSecurity: { NSAllowsLocalNetworking: true }
   ZestUITests:
     type: bundle.ui-testing
     platform: iOS
@@ -43,7 +71,17 @@ targets:
     dependencies: [{ target: Zest }]
     settings:
       base: { GENERATE_INFOPLIST_FILE: YES, PRODUCT_BUNDLE_IDENTIFIER: com.zestdeck.zest.uitests }
+  ZestTVUITests:
+    type: bundle.ui-testing
+    platform: tvOS
+    sources: [TVUITests]
+    dependencies: [{ target: ZestTV }]
+    settings:
+      base: { GENERATE_INFOPLIST_FILE: YES, PRODUCT_BUNDLE_IDENTIFIER: com.zestdeck.zest.tvuitests }
 schemes:
+  ZestTV:
+    build: { targets: { ZestTV: all, ZestTVUITests: [test] } }
+    test: { targets: [ZestTVUITests] }
   Zest:
     build: { targets: { Zest: all, ZestUITests: [test] } }
     test: { targets: [ZestUITests] }

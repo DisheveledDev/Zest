@@ -74,4 +74,5 @@ DerivedData/
 xcuserdata/
 .DS_Store
 apple/App/Info.plist
+apple/App/TV-Info.plist
 __pycache__/

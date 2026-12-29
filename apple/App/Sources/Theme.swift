@@ -11,10 +11,13 @@ extension Font {
     static func zest(_ size: CGFloat, _ style: TextStyle = .title) -> Font { .custom("Space Grotesk", size: size, relativeTo: style) }
 }
 @MainActor func useZestTitles() {
+#if os(iOS)
     let d = UIFontDescriptor(fontAttributes: [.family: "Space Grotesk", .traits: [UIFontDescriptor.TraitKey.weight: UIFont.Weight.medium]])
     UINavigationBar.appearance().largeTitleTextAttributes = [.font: UIFontMetrics(forTextStyle: .largeTitle).scaledFont(for: UIFont(descriptor: d, size: 34))]
     UINavigationBar.appearance().titleTextAttributes = [.font: UIFontMetrics(forTextStyle: .headline).scaledFont(for: UIFont(descriptor: d, size: 18))]
+#endif
 }
+#if os(iOS)
 struct ZestButton: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
     func makeBody(configuration: Configuration) -> some View {
@@ -24,3 +27,22 @@ struct ZestButton: ButtonStyle {
             .opacity(configuration.isPressed ? 0.8 : 1)
     }
 }
+#else
+/// Orange while the remote is on it. A quieter one is for everything but the main thing to do.
+struct ZestButton: ButtonStyle {
+    var wide = true
+    func makeBody(configuration: Configuration) -> some View { Face(configuration: configuration, wide: wide) }
+    private struct Face: View {
+        let configuration: Configuration, wide: Bool
+        @Environment(\.isFocused) private var focused
+        @Environment(\.isEnabled) private var enabled
+        @Environment(\.accessibilityReduceMotion) private var still
+        var body: some View {
+            configuration.label.font(.body.weight(.semibold)).foregroundStyle(focused ? Color.zestOnOrange : enabled ? .zestInk : .zestDim)
+                .padding(.vertical, 20).padding(.horizontal, 40).frame(maxWidth: wide ? .infinity : nil)
+                .background(focused ? AnyShapeStyle(LinearGradient(colors: [Color(hex: 0xffb04d), Color(hex: 0xff8a1f), Color(hex: 0xf4511e)], startPoint: .topLeading, endPoint: .bottomTrailing)) : AnyShapeStyle(Color.zestSlate), in: .capsule)
+                .scaleEffect(focused && !still ? (configuration.isPressed ? 1.01 : 1.05) : 1).animation(still ? nil : .easeOut(duration: 0.15), value: focused)
+        }
+    }
+}
+#endif
