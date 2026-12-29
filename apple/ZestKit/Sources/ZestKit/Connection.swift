@@ -34,6 +34,25 @@ public struct Profile: Codable, Sendable, Identifiable, Hashable {
     public let unlimited: Bool
     /// When an episode ends, the next one may start by itself. Missing from servers up to 0.1.2.
     public let next_episode: Bool?
+    /// What it starts with, wherever it is used: a language code, `off` for no subtitles, or empty if nobody has chosen. Missing from servers up to 0.1.2.
+    public var audio: String?, subtitles: String?
+    /// `library`, `categories`, or empty for the server’s own choice.
+    public var layout: String?
+}
+public struct Profiles: Codable, Sendable {
+    public let profiles: [Profile]
+    /// For profiles that have not chosen. Missing from servers up to 0.1.2.
+    public let layout: String?
+}
+/// The groups titles can be browsed by.
+public struct Categories: Codable, Sendable {
+    public enum Kind: String, Sendable { case genre, actor, age, best }
+    /// `item` is one of its titles, for a picture.
+    public struct Group: Codable, Sendable, Identifiable, Hashable { public let name: String; public let count: Int; public let item: String; public var id: String { name } }
+    public let genre, actor, age: [Group]
+    /// How many titles are among the highest rated.
+    public let best: Int
+    public func list(_ k: Kind) -> [Group] { switch k { case .genre: genre; case .actor: actor; case .age: age; case .best: [] } }
 }
 public struct Listing: Sendable {
     public let libraries: [Library], items: [MediaItem]
@@ -297,9 +316,16 @@ actor Connection {
         guard case .api(let d) = try await call(method, params) else { throw ZestError.badMessage }
         return try check(d, R.self)
     }
-    func profiles() async throws -> [Profile] {
-        struct R: Decodable { let profiles: [Profile] }
-        return try await ask("profile.list", None(), R.self).profiles
+    func profiles() async throws -> Profiles { try await ask("profile.list", None(), Profiles.self) }
+    func choose(audio: String?, subtitles: String?, layout: String?) async throws {
+        struct P: Encodable { let audio, subtitles, layout: String? }
+        _ = try await ask("profile.set", P(audio: audio, subtitles: subtitles, layout: layout), None.self)
+    }
+    func categories() async throws -> Categories { try await ask("category.list", None(), Categories.self) }
+    func category(_ kind: Categories.Kind, _ name: String) async throws -> [String] {
+        struct P: Encodable { let kind, name: String }
+        struct R: Decodable { let items: [String] }
+        return try await ask("category.get", P(kind: kind.rawValue, name: name), R.self).items
     }
     func use(_ profile: Int, pin: String) async throws {
         struct P: Encodable { let profile: Int; let pin: String }

@@ -76,3 +76,5 @@ xcuserdata/
 apple/App/Info.plist
 apple/App/TV-Info.plist
 __pycache__/
+*.p8
+*.mobileprovision

@@ -26,8 +26,43 @@ import XCTest
         XCTAssert(app.staticTexts["That PIN isn’t right."].waitForExistence(timeout: 10))
         choose(app, "Everyone", pin: "2468")
         if env["ZEST_PART"] == "next" { return nextEpisode(app) }
+        if env["ZEST_PART"] == "layout" { return layout(app) }
         if env["ZEST_PART"] != "servers" { library(app); nextEpisode(app) }
         servers(app, env, email)
+    }
+    /// Languages and layout, which the server keeps with the profile
+    private func layout(_ app: XCUIApplication) {
+        XCTAssert(app.buttons["item"].firstMatch.waitForExistence(timeout: 30))
+        settings(app)
+        XCTAssert(app.buttons["layout"].waitForExistence(timeout: 10))
+        shot("40-settings")
+        for (row, choice) in [("sound", "French"), ("layout", "Simple Categories")] {
+            app.buttons[row].tap()
+            let c = app.buttons[choice].firstMatch.exists ? app.buttons[choice].firstMatch : app.staticTexts[choice].firstMatch
+            XCTAssert(c.waitForExistence(timeout: 5))
+            for _ in 0..<6 where !c.isHittable { app.swipeUp() }
+            c.tap()
+            XCTAssert(app.buttons["layout"].waitForExistence(timeout: 5))
+        }
+        sleep(1)
+        shot("41-chosen")
+        app.buttons["Done"].firstMatch.tap()
+        let genres = app.buttons.matching(NSPredicate(format: "identifier == 'category' AND label CONTAINS 'Genres'")).firstMatch
+        XCTAssert(genres.waitForExistence(timeout: 10))
+        sleep(2)
+        shot("42-categories")
+        genres.tap()
+        let drama = app.buttons.matching(NSPredicate(format: "identifier == 'category' AND label CONTAINS 'Drama'")).firstMatch
+        XCTAssert(drama.waitForExistence(timeout: 10))
+        sleep(1)
+        shot("43-genres")
+        drama.tap()
+        XCTAssert(app.buttons["item"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertEqual(app.buttons.matching(identifier: "item").count, 2)
+        sleep(1)
+        shot("44-drama")
+        app.buttons["item"].firstMatch.tap()
+        XCTAssert(app.buttons["play"].waitForExistence(timeout: 10))
     }
     private func library(_ app: XCUIApplication) {
         let item = app.buttons["item"].firstMatch

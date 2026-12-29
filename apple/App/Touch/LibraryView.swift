@@ -64,7 +64,8 @@ struct LibraryView: View {
                     if let p = model.problem { ProblemLabel(text: p).padding(.horizontal, 16) }
                     if model.unidentified > 0 { NeedsIdentifyingRow().padding(.horizontal, 16) }
                     if !model.going.isEmpty { going }
-                    if model.shelves.count == 1 { ShelfGrid(shelf: model.shelves[0]).padding(.horizontal, 16) }
+                    if model.byCategory { CategoryHome().padding(.horizontal, 16) }
+                    else if model.shelves.count == 1 { ShelfGrid(shelf: model.shelves[0]).padding(.horizontal, 16) }
                     else { ForEach(model.shelves) { section($0) } }
                 }
                 .padding(.vertical, 12)
@@ -77,7 +78,8 @@ struct LibraryView: View {
                     if model.loading { Working(text: model.profile == nil ? "Connecting" : "Loading your library") } else { ContentUnavailableView("No videos yet", systemImage: "film", description: Text("Add a library in your server’s web admin. MP4 and MOV videos will appear here.")) }
                 }
             }
-            .navigationTitle(model.shelves.count == 1 ? Text(verbatim: model.shelves[0].library.name) : Text("Library"))
+            .categoryPages()
+            .navigationTitle(model.shelves.count == 1 && !model.byCategory ? Text(verbatim: model.shelves[0].library.name) : Text("Library"))
             .navigationDestination(for: Title.self) { t in if t.series { SeriesView(title: t) } else { DetailsView(item: t.first) } }
             .navigationDestination(for: Season.self) { SeasonView(season: $0) }
             .navigationDestination(for: MediaItem.self) { DetailsView(item: $0) }

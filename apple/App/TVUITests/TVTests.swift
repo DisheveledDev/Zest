@@ -31,6 +31,7 @@ import XCTest
         XCTAssert(series.waitForExistence(timeout: 30))
         sleep(2)
         shot("4-library")
+        if env["ZEST_PART"] == "layout" { return layout(app) }
         if env["ZEST_PART"] != "film" { episodes(app, series) }  // PART=film leaves this out
         film(app)
         tabs(app)
@@ -77,6 +78,37 @@ import XCTest
         back(app, until: app.buttons["all-episodes"])
         back(app, until: app.buttons["continue"].firstMatch)
     }
+    private func layout(_ app: XCUIApplication) {
+        for _ in 0..<4 { remote.press(.up); usleep(300_000) }
+        for _ in 0..<2 { remote.press(.right); sleep(1) }
+        for (row, choice) in [("sound", "French"), ("layout", "Simple Categories")] {
+            press(app, app.buttons[row].firstMatch.exists ? app.buttons[row].firstMatch : app.descendants(matching: .any)[row].firstMatch)
+            sleep(2)
+            shot("20-" + row)
+            let c = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", choice)).firstMatch
+            for _ in 0..<45 where !(c.exists && focused(app, choice)) { remote.press(.down); usleep(200_000) }
+            remote.press(.select)
+            sleep(2)
+        }
+        shot("21-settings")
+        for _ in 0..<14 { remote.press(.up); usleep(200_000) }
+        for _ in 0..<2 { remote.press(.left); sleep(1) }
+        let genres = app.buttons.matching(NSPredicate(format: "identifier == 'category' AND label CONTAINS 'Genres'")).firstMatch
+        XCTAssert(genres.waitForExistence(timeout: 10))
+        sleep(2)
+        shot("22-categories")
+        press(app, genres)
+        let drama = app.buttons.matching(NSPredicate(format: "identifier == 'category' AND label CONTAINS 'Drama'")).firstMatch
+        XCTAssert(drama.waitForExistence(timeout: 10))
+        sleep(1)
+        shot("23-genres")
+        press(app, drama)
+        XCTAssert(app.buttons["item"].firstMatch.waitForExistence(timeout: 10))
+        sleep(1)
+        shot("24-drama")
+        XCTAssertEqual(app.buttons.matching(identifier: "item").count, 2)
+    }
+    private func focused(_ app: XCUIApplication, _ label: String) -> Bool { app.descendants(matching: .any).matching(NSPredicate(format: "hasFocus == true AND label CONTAINS %@", label)).firstMatch.exists }
     /// Subtitles, and going on from where it stopped
     private func film(_ app: XCUIApplication) {
         let film = app.buttons.matching(NSPredicate(format: "identifier == 'item' AND label CONTAINS 'Copper Hill'")).firstMatch

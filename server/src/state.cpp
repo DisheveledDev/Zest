@@ -5,6 +5,7 @@
 #include <unistd.h>
 #include <ctime>
 #include <fstream>
+#include "keychain.hpp"
 
 namespace zest {
 namespace {
@@ -51,21 +52,58 @@ void saveDevices(const fs::path& dir, const std::vector<Device>& ds) {
 }
 }  // namespace
 
-State::State(fs::path dir) : dir_(std::move(dir)) {
+namespace {
+constexpr const char* kSecrets[]{"ed_seed", "mldsa_seed", "access_key", "lookup_id", "record_key", "pairing_key"};
+}
+Json State::server() const {
+  auto j = read(dir_ / "server.json");
+  auto id = j.value("keychain", "");
+  if (id.empty()) return j;
+  auto s = keychainGet(keychainFile_, id);
+  std::lock_guard l(m_);
+  if (s) last_ = {id, *s}; else if (last_.first == id) s = last_.second;
+  if (!s) throw Error("this server's keys are in the macOS Keychain, which is locked or no longer has them. Sign in to this Mac and unlock the login keychain, then try again");
+  j.update(Json::parse(*s));
+  return j;
+}
+void State::saveServer(Json j) {
+  auto id = j.value("keychain", "");
+  const bool there = !id.empty();
+  j.erase("keychain");
+  if (there || keychain_) {
+    if (!there) id = hex(randomBytes(16));
+    Json secret = Json::object(), rest = j;
+    for (auto k : kSecrets) { secret[k] = j.at(k); rest.erase(k); }
+    // It is read back and compared before the file lets go of anything.
+    if (keychainPut(keychainFile_, id, secret.dump())) { rest["keychain"] = id; writePrivate(dir_ / "server.json", rest); return; }
+    if (there) throw Error("the macOS Keychain is locked, so nothing was changed");
+  }
+  writePrivate(dir_ / "server.json", j);
+}
+bool State::protect() {
+  if (!keychain_ || !exists()) return false;
+  Lock l(dir_);
+  if (auto j = read(dir_ / "server.json"); !j.value("keychain", "").empty()) return true;
+  else saveServer(j);
+  return !read(dir_ / "server.json").value("keychain", "").empty();
+}
+Json State::settings() const { return fs::exists(dir_ / "settings.json") ? read(dir_ / "settings.json") : Json::object(); }
+void State::saveSetting(const char* k, const Json& v) { Lock l(dir_); auto j = settings(); j[k] = v; writePrivate(dir_ / "settings.json", j); }
+State::State(fs::path dir, bool keychain, std::string keychainFile) : dir_(std::move(dir)), keychain_(keychain), keychainFile_(std::move(keychainFile)) {
   fs::create_directories(dir_);
   ::chmod(dir_.c_str(), 0700);
 }
 void State::create(const Config& c) {
   Lock l(dir_);
   if (exists()) throw Error("already set up");
-  writePrivate(dir_ / "server.json", {{"ed_seed", b64(c.edSeed)}, {"mldsa_seed", b64(c.mldsaSeed)}, {"access_key", b64(c.access)},
+  saveServer({{"ed_seed", b64(c.edSeed)}, {"mldsa_seed", b64(c.mldsaSeed)}, {"access_key", b64(c.access)},
     {"lookup_id", b64(c.lookup)}, {"record_key", b64(c.record)}, {"pairing_key", b64(c.pairing)}, {"media", c.media}, {"strong", c.strong}});
 }
 void State::setAccount(const AccountKeys& k, bool strong) {
   Lock l(dir_);
-  auto j = read(dir_ / "server.json");
+  auto j = server();
   j["lookup_id"] = b64(k.lookup); j["record_key"] = b64(k.record); j["pairing_key"] = b64(k.pairing); j["strong"] = int(strong);
-  writePrivate(dir_ / "server.json", j);
+  saveServer(j);
 }
 RemoteSetting State::remote() const {
   if (!fs::exists(dir_ / "remote.json")) return {};
@@ -82,8 +120,10 @@ uint64_t State::registering() {
   saveRemote(r);
   return r.time;
 }
-bool State::letIn() const { return fs::exists(dir_ / "settings.json") && read(dir_ / "settings.json").value("let_in", false); }
-void State::setLetIn(bool on) { Lock l(dir_); writePrivate(dir_ / "settings.json", {{"let_in", on}}); }
+bool State::letIn() const { return settings().value("let_in", false); }
+void State::setLetIn(bool on) { saveSetting("let_in", on); }
+std::string State::layout() const { return settings().value("layout", "library"); }
+void State::setLayout(const std::string& layout) { saveSetting("layout", layout); }
 void State::setPassword(const std::string& p) {
   auto salt = randomBytes(32), hash = argon2id(bytes(p), salt);
   Lock l(dir_);
@@ -97,7 +137,7 @@ bool State::checkPassword(const std::string& p) const {
 std::string State::passwordId() const { return hasPassword() ? read(dir_ / "admin.json").at("salt").get<std::string>() : ""; }
 Config State::load() const {
   if (!exists()) throw Error("not set up yet: run 'zestd setup' first");
-  auto j = read(dir_ / "server.json");
+  auto j = server();
   auto b = [&](const char* k) { return unb64(j.at(k).get<std::string>()); };
   return {b("ed_seed"), b("mldsa_seed"), b("access_key"), b("lookup_id"), b("record_key"), b("pairing_key"), j.at("media"), j.value("strong", -1)};
 }

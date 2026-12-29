@@ -176,7 +176,7 @@ private final class Tap: Sendable {
     _ = try run(["revoke", String(try run(["devices"]).1.prefix(8))])
     let paired = try await ZestClient.pair(email: " ME@example.com", code: code, address: address, deviceName: "Test phone", onNumber: approve, confirm: { n, alone in n.count == 6 && !alone })
     let client = ZestClient(paired, directory: nil)
-    #expect(try await client.profiles().map(\.name) == ["Everyone"])
+    #expect(try await client.profiles().profiles.map(\.name) == ["Everyone"])
     let listing = try await client.list(), items = listing.items
     #expect(listing.libraries.count == 1 && listing.continue.isEmpty)
     #expect(items.map(\.title) == ["Film"])
@@ -190,9 +190,17 @@ private final class Tap: Sendable {
     try await client.progress(item.id, position: 1234.5, duration: 5000)
     let later = try await client.list()
     #expect(later.continue == [item.id] && later.items.first?.position == 1234.5 && later.items.first?.watched == false)
-    let everyone = try #require(try await client.profiles().first)
+    let everyone = try #require(try await client.profiles().profiles.first)
     #expect(!everyone.pin)
     try await client.use(everyone)
+    #expect(everyone.audio == "" && everyone.layout == "")
+    try await client.choose(audio: "fr", layout: "categories")
+    let kept = try await client.profiles()
+    #expect(kept.layout == "library" && kept.profiles[0].audio == "fr" && kept.profiles[0].subtitles == "" && kept.profiles[0].layout == "categories")
+    await #expect(throws: (any Error).self) { try await client.choose(layout: "grid") }
+    let groups = try await client.categories()
+    #expect(groups.actor.isEmpty && groups.best == 0)
+    #expect(try await client.category(.genre, "None").isEmpty)
     await client.leaveProfile()  // drops the connection too
     try await client.setWatched(item.id, true)
     let done = try await client.list()

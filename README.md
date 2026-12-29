@@ -1,6 +1,8 @@
+<img src="assets/brand/zest-logo.svg" alt="" width="96">
+
 # Zest
 
-Zest is a private media server for your own films, TV series and home videos. It runs on a Mac or an Ubuntu machine at home and plays on your iPhone and iPad. There is no account to create with anyone, no advertising and no tracking, and it is free and open source.
+Zest is a private media server for your own films, TV series and home videos. It runs on a Mac or an Ubuntu machine at home and plays on your iPhone, iPad and Apple TV. There is no account to create with anyone, no advertising and no tracking, and it is free and open source.
 
 It is made by [ZestDeck](https://zestdeck.com).
 
@@ -36,7 +38,8 @@ You may prefer to [read the script](install.sh) before running it. It downloads 
 |---|---|---|
 | Installed as | A package called `zest`, managed by apt | A program in your own account. It doesn't need an administrator |
 | Program | `/opt/zest` | `~/Library/Application Support/Zest/program` |
-| Library, settings and keys | `/var/lib/zest` | `~/Library/Application Support/Zest` |
+| Library and settings | `/var/lib/zest` | `~/Library/Application Support/Zest` |
+| Keys | `/var/lib/zest` | Your login Keychain, as "Zest server" |
 | Starts | With the machine | When you log in |
 | Processors | Intel and AMD, or Arm | Apple silicon, or Intel |
 
@@ -55,7 +58,9 @@ In the app, enter the same email and private code. The app shows a six-digit num
 - **Looks up posters, summaries, casts and episode names**, for the libraries where you allow it. Home videos are never looked up.
 - **Plays MP4, MOV and most MKV files as they are**, with no loss of quality. The app repackages MKV on your device as it plays.
 - **Converts the rest** to something Apple devices can play, for the libraries where you turn that on. The original is deleted, but only after the new copy has been read from start to finish and compared with it.
-- **Profiles for everyone at home**, each with its own place in every video. A profile can have a PIN, an age limit and a list of libraries it can see, and the server enforces them.
+- **Two layouts.** Library shows rows of posters. Simple Categories shows a few large tiles for your libraries, genres, actors and ratings. You set the usual one, and each profile can choose its own.
+- **Shows a season as large cards**, with a picture, the length, a summary and how far you've got. The server takes the picture from the middle of an episode that has none. When an episode ends, the next one can start by itself.
+- **Profiles for everyone at home**, each with its own place in every video and its own languages for sound and subtitles. A profile can have a PIN, an age limit and a list of libraries it can see, and the server enforces them.
 - **Lets you fix anything it got wrong** in the app: the title, season, episode and poster, including a poster from your own photos.
 - **Works away from home** without a company in the middle: your devices connect straight to your server. The app can switch between several servers, such as yours and a relative's.
 
@@ -115,7 +120,7 @@ We didn't invent any of these. They come from OpenSSL on the server and Apple's 
 
 This is off until you turn it on. When you do:
 
-- The server asks your router to open port 42420, and only that. If your router won't, the web admin tells you what to set. The web admin itself can't be reached from outside.
+- The server asks your router to open a port to its port 42420, and only that. It tries NAT-PMP, then UPnP. If your router won't, the web admin tells you what to set. The web admin itself can't be reached from outside.
 - It registers its address with the registration service, encrypted so that only your devices can read it.
 - The service tests the port by connecting back to you, and sends nothing.
 - A stranger who finds the port gets no name, no version and no page to look at. The server stays silent until they prove they hold a key, limits how many can try, and keeps separate limits for home so that nobody outside can lock you out.
@@ -125,7 +130,7 @@ There is no relay. If your internet provider shares one address between several 
 ### On the server
 
 - The web admin needs its own password, uses HTTPS, slows down repeated guesses, and refuses requests that come from other websites. Changing who can get in needs the password again.
-- Keys and settings are in files that only the server's account can read.
+- On a Mac, the server's keys are in your login Keychain. On Ubuntu they are in a file that only the server's account can read. Settings and the library are in files like that on both.
 - On Ubuntu, the server runs as a user with no rights of its own. It can't change your videos or write outside its own folder. The converter, which also takes a picture from each episode, is a separate service. It has to be able to replace videos, so it has no access to the network.
 - Video files can come from anywhere, so every part that reads one checks each length and limits how much work it will do. FFmpeg runs separately, with less access still.
 - Zest won't play a video that tells the player to fetch something from another address, since that would show whoever made the file when and where you watched it.
@@ -145,7 +150,8 @@ The install script checks checksums but not this statement. It trusts GitHub to 
 - **Someone who controls your server or your unlocked phone.** They can see what you can.
 - **Being seen to use it.** Your internet provider can see that two addresses are talking, when, and how much. It can't see what.
 - **An easy private code**, if you choose to use one anyway. Someone on your network could guess it, or anyone who knows your email if remote access is on. They could then find your home's internet address and ask to join. They still can't get in unless you approve their device, so leave automatic approval off with an easy code.
-- **A backup in the wrong hands.** The library and its keys aren't encrypted on the server's disk. Use FileVault or full-disk encryption if that matters to you.
+- **Other programs on your Mac.** While you're logged in, any program running in your account can read the server's keys from the Keychain. Without a signature from Apple, each update of Zest looks like a new program, and stricter access would lock it out of its own keys.
+- **A backup in the wrong hands.** The library isn't encrypted on the server's disk, and on Ubuntu neither are the keys. Use FileVault or full-disk encryption if that matters to you.
 
 [The specification](docs/SPEC.md) lists the smaller limits we know about.
 
@@ -173,7 +179,7 @@ Details come from [OMDb](https://www.omdbapi.com) and [TVmaze](https://www.tvmaz
 
 ## Using the server
 
-The web admin is at port 42421 of the server, for example `https://localhost:42421`. Each library has an Edit button for its name, type, folders and choices. Settings has automatic approval, remote access, the private code and the admin password.
+The web admin is at port 42421 of the server, for example `https://localhost:42421`. Each library has an Edit button for its name, type, folders and choices, and each profile has one for its PIN, limits, languages and layout. Settings has the usual layout, automatic approval, remote access, the private code and the admin password.
 
 If converting says it can't find FFmpeg, install it with `brew install ffmpeg` on a Mac or `sudo apt install ffmpeg` on Ubuntu.
 
@@ -191,6 +197,8 @@ On Ubuntu, start commands with `zest`. On a Mac, use `~/Library/Application\ Sup
 ### Ports and other options
 
 On Ubuntu, put options in `/etc/default/zest`, which lists them, then run `sudo systemctl restart zestd`. On a Mac, add them to the end of the list in `~/Library/LaunchAgents/com.zestdeck.zest.plist`, then run the install command again.
+
+On a Mac, copying the Zest folder to another machine doesn't copy the keys, because they stay in the Keychain. Set the new server up again and pair your devices with it.
 
 To see what the server is saying, use `journalctl -u zestd` on Ubuntu or open `~/Library/Logs/Zest.log` on a Mac.
 
@@ -230,6 +238,8 @@ python3 tests/remote_test.py build/zest-registration build/zestd build/zest_regi
 ```
 
 Add `-DPQ_ROOT=/path/to/postgresql` to test the registration service on PostgreSQL, or `-DZEST_SANITIZE=address,undefined` to look for memory errors.
+
+`PART=layout`, `PART=next` or `PART=servers` before `scripts/e2e-ios.sh` runs one part of the app's test. `scripts/icons.sh` draws the app icons again after a change to `assets/brand/zest-logo.svg`.
 
 ### Releases
 

@@ -32,6 +32,10 @@ import ZestKit
     private(set) var index = SearchIndex([])
     private(set) var going: [MediaItem] = []  // to continue watching
     private var items: [String: MediaItem] = [:]
+    private var titles: [String: Title] = [:]  // by each of their items
+    private(set) var categories: Categories?
+    private(set) var usualLayout = "library"  // for profiles that have not chosen one
+    private var deviceSubtitles = UserDefaults.standard.string(forKey: Preferences.subtitles) ?? ""
     private var jobs = 0
     var loading: Bool { jobs > 0 }
     /// Every server this device is paired with, and the one in use.
@@ -115,23 +119,29 @@ import ZestKit
         defer { done(client) }
         do {
             if profile == nil {
-                let all = try await client.profiles()
+                let got = try await client.profiles(), all = got.profiles
                 guard client === self.client else { return }  // another server was chosen meanwhile
-                profiles = all
+                profiles = all; usualLayout = got.layout ?? "library"
                 // One open profile needs no choosing.
                 guard profiles.count == 1, !profiles[0].pin else { problem = nil; stage = .profiles; return }
                 try await client.use(all[0])
                 guard client === self.client else { return }
                 profile = all[0]
-            } else if let p = try await client.profiles().first(where: { $0.id == profile?.id }), client === self.client, p.id == profile?.id, p != profile {
-                profile = p  // changed on the server since it was chosen
+            } else {
+                let got = try await client.profiles()
+                guard client === self.client else { return }
+                usualLayout = got.layout ?? "library"
+                if let p = got.profiles.first(where: { $0.id == profile?.id }), p != profile { profile = p }  // changed on the server since it was chosen
             }
             let l = try await client.list()
+            let groups = byCategory ? try? await client.categories() : nil
             guard client === self.client else { return }
+            categories = groups
             items = Dictionary(l.items.map { ($0.id, $0) }) { a, _ in a }
             going = l.continue.compactMap { items[$0] }
             unidentified = l.unidentified
             shelves = Shelf.make(l.libraries, l.items)
+            titles = Dictionary(shelves.flatMap(\.titles).flatMap { t in t.episodes.map { ($0.id, t) } }) { a, _ in a }
             index = SearchIndex(shelves)
             posterRound += 1
             problem = nil
@@ -157,11 +167,32 @@ import ZestKit
         defer { done(client) }
         await client.leaveProfile()
         do {
-            let all = try await client.profiles()
+            let all = try await client.profiles().profiles
             if client === self.client { profiles = all; problem = nil }
         } catch { if client === self.client { problem = Self.describe(error) } }
     }
-    private func clearLibrary() { unidentified = 0; shelves = []; index = SearchIndex([]); going = []; items = [:]; posters.clear() }
+    private func clearLibrary() { unidentified = 0; shelves = []; index = SearchIndex([]); going = []; items = [:]; titles = [:]; categories = nil; posters.clear() }
+    func title(_ item: String) -> Title? { titles[item] }
+    var byCategory: Bool { let own = profile?.layout ?? ""; return (own.isEmpty ? usualLayout : own) == "categories" }
+    /// The language subtitles start in, or empty for none. The profile’s choice comes before this device’s.
+    var subtitles: String { switch profile?.subtitles ?? "" { case "": deviceSubtitles; case "off": ""; case let l: l } }
+    /// Kept with the profile, where the server can, and on this device for the servers that cannot.
+    func choose(audio: String? = nil, subtitles: String? = nil, layout: String? = nil) {
+        if let subtitles {
+            guard subtitles != self.subtitles else { return }
+            deviceSubtitles = subtitles; UserDefaults.standard.set(subtitles, forKey: Preferences.subtitles)
+        }
+        guard let client, var p = profile, p.layout != nil else { return }
+        let said = subtitles.map { $0.isEmpty ? "off" : $0 }
+        if let audio { p.audio = audio }
+        if let said { p.subtitles = said }
+        if let layout { p.layout = layout }
+        profile = p
+        Task {
+            do { try await client.choose(audio: audio, subtitles: said, layout: layout) } catch { if client === self.client { problem = Self.describe(error) } }
+            if layout != nil || problem != nil { await refresh() }
+        }
+    }
     /// The latest copy of an item, with where this profile stopped.
     func latest(_ i: MediaItem) -> MediaItem { items[i.id] ?? i }
     /// The episode to go on to, if both this device and the profile are set to.
@@ -169,7 +200,7 @@ import ZestKit
         guard Preferences.nextEpisode, profile?.next_episode != false else { return nil }
         return series(of: i)?.episodes.next(after: latest(i))
     }
-    func series(of i: MediaItem) -> Title? { shelves.lazy.flatMap(\.titles).first { $0.series && $0.episodes.contains { $0.id == i.id } } }
+    func series(of i: MediaItem) -> Title? { titles[i.id].flatMap { $0.series ? $0 : nil } }
     func setWatched(_ i: MediaItem, _ watched: Bool) async {
         do { try await client?.setWatched(i.id, watched); await refresh() } catch { problem = Self.describe(error) }
     }

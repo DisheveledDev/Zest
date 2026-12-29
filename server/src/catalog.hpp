@@ -43,6 +43,8 @@ struct Profile {
   std::vector<int64_t> libraries;
   bool history = true;             // keep watched marks and resume points
   bool nextEpisode = true;         // when an episode ends, clients start the next one, unless the device is set not to
+  std::string audio, subtitles;     // languages to start with: a code, "off" for no subtitles, or empty if nobody has chosen
+  std::string layout;              // "library", "categories", or empty for the server's own choice
   bool unlimited() const { return age < 0 && !restricted; }
   bool sees(int64_t library) const;
   bool allows(const Json& item) const;
@@ -74,6 +76,8 @@ class Catalog {
   // What paired devices see. Folder locations on this machine are never included.
   // {libraries, items, next}: brief, in pages that fit in one message. With a profile, only what it may see, and `continue` on the first page.
   Json page(size_t offset, const Profile* who = nullptr);
+  Json categories(const Profile& who);  // the names of genres, actors and age ratings, with how many titles each has
+  Json category(const Profile& who, const std::string& kind, const std::string& name);  // the items in one; the first episode found stands for a series
   std::optional<Json> details(const std::string& item, const Profile* who = nullptr);
   std::optional<Json> season(const std::string& item, const Profile* who = nullptr);  // {"episodes": [...]} of the season this one is in
   void findPosters(Json& items);  // marks the series that have one beside their videos
@@ -81,6 +85,7 @@ class Catalog {
   // Profiles. There is always at least one.
   std::vector<Profile> profiles();
   std::optional<Profile> profile(int64_t id);
+  void setLook(int64_t profile, const char* what, const std::string& to);  // audio, subtitles or layout, and nothing else about it
   int64_t saveProfile(Profile p, const std::optional<std::string>& newPin);  // id 0 adds one. No newPin keeps the old one; empty removes it.
   bool removeProfile(int64_t id);                                             // false for the last one
   uint64_t profileChanges() const { return changes_; }                         // rises whenever limits may have changed
@@ -133,6 +138,7 @@ class Catalog {
   std::atomic<uint64_t> changes_{0};
   struct Progress { double position, duration; bool watched; int64_t order; };
   Json visible(const Profile* who, const std::string& item = "");
+  std::map<std::string, std::map<std::string, std::vector<std::string>>> grouped(const Profile& who);  // m_ is held
   std::map<std::string, Progress> progress(int64_t profile);
   static Json continueWatching(const Json& items, const std::map<std::string, Progress>& seen);
   void insertFolder(int64_t library, const std::string& folder);

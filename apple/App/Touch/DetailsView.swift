@@ -132,7 +132,6 @@ struct EpisodeRow: View {
 
 struct DetailsView: View {
     @Environment(AppModel.self) private var model
-    @AppStorage(Preferences.subtitles) private var language = ""  // remembered for the next video; empty means off
     let item: MediaItem
     var listed = false  // opened from the list of its season
     @State private var details: MediaDetails?
@@ -169,7 +168,7 @@ struct DetailsView: View {
                     }
                     if let subs = details?.subtitles, !subs.isEmpty {
                         Menu {
-                            Picker("Subtitles", selection: $chosen) {
+                            Picker("Subtitles", selection: Binding { chosen } set: { i in chosen = i; model.choose(subtitles: i.map { subs[$0].language } ?? "") }) {
                                 Text("Off").tag(Int?.none)
                                 ForEach(subs.indices, id: \.self) { Text(verbatim: subs.name($0)).tag(Int?.some($0)) }
                             }
@@ -226,16 +225,15 @@ struct DetailsView: View {
             defer { loading = false }
             do {
                 let d = try await c.details(item.id)
-                chosen = language.isEmpty ? nil : d.subtitles.firstIndex { $0.language == language }
+                chosen = startingSubtitles(d)
                 details = d
             } catch is CancellationError {} catch { if !Task.isCancelled { problem = AppModel.describe(error) } }
         }
-        .onChange(of: chosen) { if let subs = details?.subtitles { language = chosen.flatMap { subs.indices.contains($0) ? subs[$0].language : nil } ?? "" } }
         .sheet(isPresented: $editing, onDismiss: { Task {
             loading = true
             defer { loading = false }
             guard let d = try? await model.client?.details(item.id) else { return }
-            if d.subtitles != details?.subtitles { chosen = language.isEmpty ? nil : d.subtitles.firstIndex { $0.language == language } }  // the list has changed
+            if d.subtitles != details?.subtitles { chosen = startingSubtitles(d) }  // the list has changed
             details = d
         } }) {
             NavigationStack { IdentifyView(video: Unidentified(model.latest(item)), item: model.latest(item)) }.environment(model).tint(.zestBright).foregroundStyle(Color.zestInk).interactiveDismissDisabled()
@@ -244,6 +242,7 @@ struct DetailsView: View {
             if let c = model.client { PlayerScreen(client: c, now: p).environment(model) }
         }
     }
+    private func startingSubtitles(_ d: MediaDetails) -> Int? { let l = model.subtitles; return l.isEmpty ? nil : d.subtitles.firstIndex { $0.language == l } }
     private func play(_ from: Double) { playing = Playing(item: item, from: from, subtitle: chosen.flatMap { i in details.flatMap { $0.subtitles.indices.contains(i) ? (i, $0.subtitles[i].format) : nil } }) }
     private func mark(_ watched: Bool) { marking = true; Task { await model.setWatched(item, watched); marking = false } }
 }

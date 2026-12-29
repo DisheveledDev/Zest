@@ -3,7 +3,7 @@
 # Uses Bonjour, so the server is briefly reachable on the home network.
 # Usage: scripts/e2e-ios.sh [simulator name] [results folder]
 # PLATFORM=tvOS does the same for the Apple TV app: PLATFORM=tvOS scripts/e2e-ios.sh "Apple TV 4K (3rd generation)" build/e2e-tv
-# PART=servers tries only pairing, settings and a second server, which takes about a minute. PART=next tries only going on to the next episode.
+# PART=servers tries only pairing, settings and a second server, which takes about a minute. PART=next tries only going on to the next episode, and PART=layout only languages and Simple Categories.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 SIM="${1:-iPhone 17}"; OUT="${2:-build/e2e-ios}"; W=$(mktemp -d)
@@ -32,6 +32,8 @@ printf '1\n00:00:00,000 --> 00:00:58,000\nThis line belongs to the second episod
 # The second has a picture of its own. The server takes a frame from the others.
 art "$P/S01E02 The Crossing-thumb.jpg" 0x12355b 0xe08e45
 echo '<episodedetails><title>First Light</title><plot>Mara opens the lantern shop before dawn and finds a letter that was never meant for her. By the evening the whole harbour knows what it says.</plot></episodedetails>' > "$P/S01E01 First Light.nfo"
+# Something to group films by, for PART=layout
+[ "${PART:-}" != layout ] || for n in "Test Card (2024)/Test Card (2024)" "Copper Hill (1987)"; do echo '<movie><genre>Drama</genre><genre>Mystery</genre><mpaa>PG</mpaa><rating>7.9</rating><actor><name>Ada Fenn</name></actor></movie>' > "$W/media/Films/$n.nfo"; done
 # One film with its cover and subtitles stored inside it
 art "$W/cover.jpg" 0x3b1c5a 0xf08a5d; printf '1\n00:00:00,000 --> 00:00:58,000\nThis line is stored inside the film.\n' > "$W/in.srt"
 rm "$W/media/Films/Copper Hill (1987).mp4"; ffmpeg -v error -i "$W/card.mp4" -i "$W/in.srt" -i "$W/cover.jpg" -map 0 -map 1 -map 2 -c copy -c:s mov_text -metadata:s:s:0 language=eng -disposition:v:1 attached_pic -movflags +faststart "$W/media/Films/Copper Hill (1987).mp4"
@@ -60,7 +62,8 @@ api profiles '{"name":"Kids","age":8,"restricted":false,"libraries":[],"history"
 ( while sleep 0.5; do for z in Z Z2; do ID=$($z devices | awk '$2=="pending"{print $1}' | head -1); if [ -n "$ID" ]; then sleep 3; $z devices >> "$OUT/server.log"; $z approve "$ID" >> "$OUT/server.log"; fi; done; done ) & APPROVER=$!
 TEST_RUNNER_ZEST_PART="${PART:-}" TEST_RUNNER_ZEST_SECOND="127.0.0.1:42431" TEST_RUNNER_ZEST_CODE2="$CODE2" TEST_RUNNER_ZEST_CODE="$CODE" TEST_RUNNER_ZEST_EMAIL=tester@example.com xcodebuild test-without-building "${BUILD[@]}" -test-timeouts-enabled YES -maximum-test-execution-time-allowance 900 -resultBundlePath "$OUT/result.xcresult"
 xcrun xcresulttool export attachments --path "$OUT/result.xcresult" --output-path "$OUT/shots" >/dev/null
-[ "$(sqlite3 "$W/data/library.db" "SELECT count(*) FROM frame WHERE length > 5 AND length(data) > 1000")" -ge 3 ] || { echo "The server took no pictures from the episodes"; exit 1; }
+[ "${PART:-}" = layout ] || [ "$(sqlite3 "$W/data/library.db" "SELECT count(*) FROM frame WHERE length > 5 AND length(data) > 1000")" -ge 3 ] || { echo "The server took no pictures from the episodes"; exit 1; }
+[ "${PART:-}" != layout ] || [ "$(sqlite3 "$W/data/library.db" "SELECT audio || layout FROM profile WHERE id = 1")" = frcategories ] || { echo "The profile's choices are not on the server"; exit 1; }
 # The poster chosen from the simulator's photos is on the server, and did not go to the service.
 [ -n "${PART:-}" ] || [ "${PLATFORM:-iOS}" = tvOS ] || [ "$(sqlite3 "$W/data/library.db" "SELECT count(*) FROM poster JOIN picture USING(ref) WHERE ref LIKE 'own%'")" = 1 ] || { echo "The person's own poster is not on the server"; exit 1; }
 echo "Passed. Screenshots: $OUT/shots"

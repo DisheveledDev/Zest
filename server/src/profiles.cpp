@@ -8,6 +8,10 @@ namespace zest {
 namespace {
 constexpr double kWatched = 0.92;    // past this share of a video, only the credits are left
 constexpr double kStarted = 10;      // seconds; less than this was probably just a look
+void checkLook(const std::string& what, const std::string& to) {
+  if (what == "layout") { if (!to.empty() && to != "library" && to != "categories") throw Error("layout"); return; }
+  if (to.size() > 12 || to.size() == 1 || !std::all_of(to.begin(), to.end(), [](unsigned char c) { return isalnum(c) || c == '-'; })) throw Error("language");
+}
 std::string lower(std::string s) { for (auto& c : s) c = char(tolower(static_cast<unsigned char>(c))); return s; }
 }  // namespace
 
@@ -43,9 +47,9 @@ bool Profile::checkPin(const std::string& given) const {
 std::vector<Profile> Catalog::profiles() {
   std::lock_guard l(m_);
   std::vector<Profile> out;
-  Stmt q(db_, "SELECT id, name, pin, age, restricted, history, next_episode FROM profile ORDER BY id");
+  Stmt q(db_, "SELECT id, name, pin, age, restricted, history, next_episode, audio, subtitles, layout FROM profile ORDER BY id");
   while (q.step()) {
-    Profile p{q.num(0), q.text(1), q.text(2), int(q.num(3)), q.num(4) != 0, {}, q.num(5) != 0, q.num(6) != 0};
+    Profile p{q.num(0), q.text(1), q.text(2), int(q.num(3)), q.num(4) != 0, {}, q.num(5) != 0, q.num(6) != 0, q.text(7), q.text(8), q.text(9)};
     Stmt x(db_, "SELECT library FROM profile_library WHERE profile = ? ORDER BY library");
     x << p.id;
     while (x.step()) p.libraries.push_back(x.num(0));
@@ -57,9 +61,17 @@ std::optional<Profile> Catalog::profile(int64_t id) {
   for (auto& p : profiles()) if (p.id == id) return p;
   return std::nullopt;
 }
+void Catalog::setLook(int64_t profile, const char* what, const std::string& to) {
+  checkLook(what, to);
+  std::lock_guard l(m_);
+  Stmt q(db_, what == std::string("audio") ? "UPDATE profile SET audio = ? WHERE id = ?" : what == std::string("subtitles") ? "UPDATE profile SET subtitles = ? WHERE id = ?" : "UPDATE profile SET layout = ? WHERE id = ?");
+  q << to << profile; q.step();
+  ++changes_;
+}
 int64_t Catalog::saveProfile(Profile p, const std::optional<std::string>& newPin) {
   if (p.name.empty() || p.name.size() > 50) throw Error("name");
   if (p.age < -1 || p.age > 21) throw Error("age");
+  checkLook("audio", p.audio); checkLook("subtitles", p.subtitles); checkLook("layout", p.layout);
   if (newPin && !newPin->empty() && (newPin->size() < 4 || newPin->size() > 8 || newPin->find_first_not_of("0123456789") != newPin->npos)) throw Error("pin");
   if (newPin && !newPin->empty()) { auto salt = randomBytes(16); p.pin = b64(salt) + ":" + b64(argon2id(bytes(*newPin), salt)); }  // slow, so before the lock
   std::lock_guard l(m_);
@@ -69,7 +81,7 @@ int64_t Catalog::saveProfile(Profile p, const std::optional<std::string>& newPin
   for (auto& o : profiles()) if (o.id != p.id && lower(o.name) == lower(p.name)) throw Error("same_name");
   Transaction t(db_);
   if (!p.id) { Stmt q(db_, "INSERT INTO profile(name) VALUES(?)"); q << p.name; q.step(); p.id = sqlite3_last_insert_rowid(db_); }
-  { Stmt q(db_, "UPDATE profile SET name = ?, pin = ?, age = ?, restricted = ?, history = ?, next_episode = ? WHERE id = ?"); q << p.name << p.pin << p.age << int64_t(p.restricted) << int64_t(p.history) << int64_t(p.nextEpisode) << p.id; q.step(); }
+  { Stmt q(db_, "UPDATE profile SET name = ?, pin = ?, age = ?, restricted = ?, history = ?, next_episode = ?, audio = ?, subtitles = ?, layout = ? WHERE id = ?"); q << p.name << p.pin << p.age << int64_t(p.restricted) << int64_t(p.history) << int64_t(p.nextEpisode) << p.audio << p.subtitles << p.layout << p.id; q.step(); }
   { Stmt q(db_, "DELETE FROM profile_library WHERE profile = ?"); q << p.id; q.step(); }
   if (p.restricted) for (auto lib : std::set<int64_t>(p.libraries.begin(), p.libraries.end())) { Stmt q(db_, "INSERT INTO profile_library SELECT ?, id FROM library WHERE id = ?"); q << p.id << lib; q.step(); }
   if (!p.history) { Stmt q(db_, "DELETE FROM progress WHERE profile = ?"); q << p.id; q.step(); }  // switching it off forgets what was kept

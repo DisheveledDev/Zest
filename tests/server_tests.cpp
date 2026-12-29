@@ -1,3 +1,7 @@
+#ifdef __APPLE__
+#include <Security/Security.h>
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+#endif
 #include <future>
 #include <chrono>
 #include <set>
@@ -232,7 +236,7 @@ int main() {
     { Catalog old(dir / "old.db"); old.addLibrary("TV", "tv", {(dir / "tv2").string()}); old.scan(); }
     sqlite3* db; sqlite3_open((dir / "old.db").c_str(), &db);
     CHECK(sqlite3_exec(db, "INSERT INTO online VALUES('film|kept|0', unixepoch(), '{\"title\":\"Kept\"}'), ('film|gone|0', unixepoch(), '')", nullptr, nullptr, nullptr) == SQLITE_OK);
-    CHECK(sqlite3_exec(db, "ALTER TABLE item DROP COLUMN needs; ALTER TABLE library DROP COLUMN convert; DROP TABLE conversion; DROP TABLE frame; ALTER TABLE item DROP COLUMN tags; ALTER TABLE library DROP COLUMN suggest; ALTER TABLE library DROP COLUMN contribute; ALTER TABLE library DROP COLUMN ai; ALTER TABLE library DROP COLUMN asked; DROP TABLE picture; DROP TABLE poster; DROP TABLE show_poster; DROP TABLE sent; DROP TABLE edited; DROP TABLE edited_show; DROP TABLE own; ALTER TABLE item DROP COLUMN cover; ALTER TABLE item DROP COLUMN hash; ALTER TABLE item DROP COLUMN kind; ALTER TABLE item DROP COLUMN named; DROP TABLE file; DROP TABLE identity; ALTER TABLE item DROP COLUMN found_show; ALTER TABLE item DROP COLUMN found_year; ALTER TABLE item DROP COLUMN imdb; ALTER TABLE item DROP COLUMN last; ALTER TABLE subtitle DROP COLUMN kind; DROP TABLE progress; DROP TABLE profile_library; DROP TABLE profile; DROP TABLE show_match; ALTER TABLE item DROP COLUMN show_year; PRAGMA user_version = 2;", nullptr, nullptr, nullptr) == SQLITE_OK); sqlite3_close(db);
+    CHECK(sqlite3_exec(db, "ALTER TABLE profile DROP COLUMN audio; ALTER TABLE profile DROP COLUMN subtitles; ALTER TABLE profile DROP COLUMN layout; ALTER TABLE item DROP COLUMN needs; ALTER TABLE library DROP COLUMN convert; DROP TABLE conversion; DROP TABLE frame; ALTER TABLE item DROP COLUMN tags; ALTER TABLE library DROP COLUMN suggest; ALTER TABLE library DROP COLUMN contribute; ALTER TABLE library DROP COLUMN ai; ALTER TABLE library DROP COLUMN asked; DROP TABLE picture; DROP TABLE poster; DROP TABLE show_poster; DROP TABLE sent; DROP TABLE edited; DROP TABLE edited_show; DROP TABLE own; ALTER TABLE item DROP COLUMN cover; ALTER TABLE item DROP COLUMN hash; ALTER TABLE item DROP COLUMN kind; ALTER TABLE item DROP COLUMN named; DROP TABLE file; DROP TABLE identity; ALTER TABLE item DROP COLUMN found_show; ALTER TABLE item DROP COLUMN found_year; ALTER TABLE item DROP COLUMN imdb; ALTER TABLE item DROP COLUMN last; ALTER TABLE subtitle DROP COLUMN kind; DROP TABLE progress; DROP TABLE profile_library; DROP TABLE profile; DROP TABLE show_match; ALTER TABLE item DROP COLUMN show_year; PRAGMA user_version = 2;", nullptr, nullptr, nullptr) == SQLITE_OK); sqlite3_close(db);
     Catalog now(dir / "old.db"); CHECK(now.items(std::nullopt, true).size() == 4); now.scan();
     { sqlite3_stmt* q; sqlite3_open((dir / "old.db").c_str(), &db); sqlite3_prepare_v2(db, "SELECT count(*), max(checked), max(data) FROM online", -1, &q, nullptr); CHECK(sqlite3_step(q) == SQLITE_ROW && sqlite3_column_int(q, 0) == 1 && sqlite3_column_int(q, 1) == 0 && std::string(reinterpret_cast<const char*>(sqlite3_column_text(q, 2))) == R"({"title":"Kept"})"); sqlite3_finalize(q); sqlite3_close(db); }  // old details stay until newer ones arrive
     int years = 0; for (auto& i : now.items(std::nullopt, true)) years += i["show_year"] == 2002;
@@ -453,6 +457,25 @@ int main() {
   CHECK(st.checkPassword("one") && !st.checkPassword("two"));
   st.setPassword("two");
   CHECK(st.checkPassword("two") && !st.checkPassword("one") && st.passwordId() != a);
+  st.setLetIn(true); st.setLayout("categories");
+  CHECK(st.letIn() && st.layout() == "categories"); st.setLetIn(false); CHECK(!st.letIn() && st.layout() == "categories");
+#ifdef __APPLE__
+  {  // keys move to a keychain of the test's own, and the file lets go of them only once they are safely there
+    auto chain = (dir / "test.keychain").string(); SecKeychainRef k = nullptr;
+    CHECK(SecKeychainCreate(chain.c_str(), 4, "test", false, nullptr, &k) == 0);
+    State plain(dir / "keys"); auto id = Identity::generate(); auto a = deriveAccount("a@example.com", "one 1234");
+    plain.create({id.ed.seedBytes(), id.mldsa.seedBytes(), randomBytes(32), a.lookup, a.record, a.pairing, "", 1});
+    auto file = [&] { std::ifstream f(dir / "keys/server.json"); return Json::parse(f); };
+    auto was = file(); State missing(dir / "keys", true, (dir / "none.keychain").string());
+    CHECK(!plain.protect() && !missing.protect() && file() == was && missing.load().access == plain.load().access);  // no keychain, so nothing moves
+    State kept(dir / "keys", true, chain); auto before = plain.load();
+    CHECK(kept.protect() && kept.protect() && !file().contains("ed_seed") && !file().contains("access_key") && file().contains("keychain"));
+    auto after = kept.load(); CHECK(after.edSeed == before.edSeed && after.access == before.access && after.pairing == before.pairing && after.strong == before.strong);
+    kept.setAccount(deriveAccount("a@example.com", "two 1234"), true); CHECK(kept.load().pairing != before.pairing && kept.load().edSeed == before.edSeed && !file().contains("pairing_key"));
+    SecKeychainLock(k); CHECK(kept.load().edSeed == before.edSeed && throws([&] { State(dir / "keys", true, chain).load(); }) && throws([&] { kept.setAccount(deriveAccount("a@example.com", "one 1234"), true); }));  // a running server carries on
+    SecKeychainDelete(k); CFRelease(k);
+  }
+#endif
   for (auto [text, age] : std::map<std::string, int>{{"U", 0}, {"PG", 8}, {"12A", 12}, {"15", 15}, {"UK:15", 15}, {"Rated PG-13 for violence", 13}, {"TV-MA", 17}, {"R", 17}, {"NC-17", 18}, {"FSK 12", 12}, {"DE:FSK 16", 16}, {"us:TV-Y7", 7}, {"16+", 16},
                                                       {"", -1}, {"N/A", -1}, {"Not Rated", -1}, {"Unrated", -1}, {"Approved", -1}, {"99", -1}, {"1984", -1}}) { auto a = certificateAge(text); CHECK(a.value_or(-1) == age); }
   {  // one series across several drives, spelled differently, with artwork and subtitles in the usual other places
@@ -629,7 +652,7 @@ int main() {
     send(fd, kApi, ch.sealApi({{"id", 2}, {"method", "media.read"}, {"params", {{"item", item}, {"offset", 0}, {"length", 4}}}}));
     CHECK(str(ch.openMedia(recv(fd)).data) == "0123" && activity().devices()[id].items == std::vector<std::string>{item});
     // Profiles: once there are two, nothing works until one is chosen, and its limits hold whatever is asked for.
-    put(dir / "live films/Cartoon.mp4", "abcdefghij"); put(dir / "live films/Cartoon.nfo", "<movie><title>Cartoon</title><mpaa>U</mpaa></movie>"); put(dir / "live films/Cartoon.jpg", kJpeg + "picture"); put(dir / "live films/Private Title.jpg", kJpeg + "secret"); put(dir / "live films/Private Title.srt", "secret"); lib.scan();
+    put(dir / "live films/Cartoon.mp4", "abcdefghij"); put(dir / "live films/Cartoon.nfo", "<movie><title>Cartoon</title><mpaa>U</mpaa><genre>Animation</genre><genre>Family</genre><rating>8.1</rating></movie>"); put(dir / "live films/Cartoon.jpg", kJpeg + "picture"); put(dir / "live films/Private Title.jpg", kJpeg + "secret"); put(dir / "live films/Private Title.srt", "secret"); lib.scan();
     uint32_t rid = 10;
     auto ask = [&](const char* method, Json params) { send(fd, kApi, ch.sealApi({{"id", ++rid}, {"method", method}, {"params", params}})); };
     auto api = [&](const char* method, Json params) { ask(method, params); return ch.openApi(recv(fd)); };
@@ -644,8 +667,15 @@ int main() {
     CHECK(error("profile.use", {{"profile", 1}}) == "wrong_pin" && error("profile.use", {{"profile", 1}, {"pin", "1111"}}) == "wrong_pin" && error("profile.use", {{"profile", 99}}) == "not_found" && error("library.list", {{"offset", 0}}) == "choose_profile");
     CHECK(error("identify.list", Json::object()) == "choose_profile" && error("profile.use", {{"profile", kidId}}) == "none");
     for (auto m : {"identify.list", "identify.suggest", "identify.set", "identify.keep_all", "identify.forget"}) CHECK(error(m, {{"item", item}, {"kind", "home"}, {"title", "x"}}) == "not_allowed");
+    // How things look and sound follows the profile, whoever it is, and changes nothing else about it
+    CHECK(error("profile.set", {{"audio", "fr"}, {"subtitles", "off"}, {"layout", "categories"}}) == "none" && error("profile.set", {{"layout", "x"}}) == "bad_request" && error("profile.set", {{"audio", "'; --"}}) == "bad_request" && error("profile.set", {{"age", -1}, {"name", "x"}}) == "none");
+    { auto k = *lib.profile(kidId); CHECK(k.audio == "fr" && k.subtitles == "off" && k.layout == "categories" && k.age == 8 && k.name == "Kid" && lib.profile(1)->layout.empty()); }
+    l = api("profile.list", Json::object())["result"]; CHECK(l["layout"] == "library" && l["profiles"][1]["layout"] == "categories" && l["profiles"][1]["audio"] == "fr" && l["profiles"][0]["subtitles"] == "");
     auto seen = api("library.list", {{"offset", 0}})["result"];
     CHECK(seen["items"].size() == 1 && seen["items"][0]["title"] == "Cartoon" && seen["continue"].empty());
+    auto groups = api("category.list", Json::object())["result"];  // only what this profile may see
+    CHECK(groups["genre"].size() == 2 && groups["genre"][0] == Json({{"name", "Animation"}, {"count", 1}, {"item", cartoon}}) && groups["age"].size() == 1 && groups["actor"].empty() && groups["best"] == 1);
+    CHECK(api("category.get", {{"kind", "genre"}, {"name", "Family"}})["result"]["items"] == Json::array({cartoon}) && api("category.get", {{"kind", "best"}, {"name", ""}})["result"]["items"].size() == 1 && api("category.get", {{"kind", "x"}, {"name", ""}})["result"]["items"].empty() && error("category.get", Json::object()) != "none");
     CHECK(error("item.get", {{"item", item}}) == "not_found" && error("media.read", {{"item", item}, {"offset", 0}, {"length", 4}}) == "not_found" && error("artwork.read", {{"item", item}, {"offset", 0}}) == "not_found" && error("artwork.read", {{"item", item}, {"offset", 0}, {"show", true}}) == "not_found"
           && error("subtitle.read", {{"item", item}, {"index", 0}, {"offset", 0}}) == "not_found" && error("progress.set", {{"item", item}, {"position", 20}, {"duration", 60}}) == "not_found");
     ask("media.read", {{"item", cartoon}, {"offset", 0}, {"length", 3}}); CHECK(str(ch.openMedia(recv(fd)).data) == "abc");

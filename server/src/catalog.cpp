@@ -132,7 +132,7 @@ Catalog::Catalog(const fs::path& file) {
   sqlite3_busy_timeout(db_, 5000);
   exec(db_, "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;");
   int64_t v; { Stmt q(db_, "PRAGMA user_version"); q.step(); v = q.num(0); }
-  if (v > 10) throw Error("this library was made by a newer version of Zest");
+  if (v > 11) throw Error("this library was made by a newer version of Zest");
   if (v == 0) {
     Transaction t(db_);
     exec(db_, R"(
@@ -251,6 +251,7 @@ Catalog::Catalog(const fs::path& file) {
   if (v < 9) exec(db_, "BEGIN; ALTER TABLE profile ADD COLUMN next_episode INTEGER NOT NULL DEFAULT 1; PRAGMA user_version = 9; COMMIT");
   // frame: a picture from half way through each episode, and how long it is in seconds. stamp: the file it was taken from.
   if (v < 10) exec(db_, "BEGIN; CREATE TABLE frame(item TEXT PRIMARY KEY, stamp TEXT NOT NULL, length REAL NOT NULL, data BLOB NOT NULL); PRAGMA user_version = 10; COMMIT");
+  if (v < 11) exec(db_, "BEGIN; ALTER TABLE profile ADD COLUMN audio TEXT NOT NULL DEFAULT ''; ALTER TABLE profile ADD COLUMN subtitles TEXT NOT NULL DEFAULT ''; ALTER TABLE profile ADD COLUMN layout TEXT NOT NULL DEFAULT ''; PRAGMA user_version = 11; COMMIT");
 }
 Catalog::~Catalog() { sqlite3_close(db_); }
 
@@ -529,6 +530,54 @@ Json Catalog::page(size_t offset, const Profile* who) {
     if (who->unlimited()) page["unidentified"] = unidentified(all)["total"];
   }
   return page;
+}
+// Films, and series as a whole, in the groups they belong to. Home videos have none.
+std::map<std::string, std::map<std::string, std::vector<std::string>>> Catalog::grouped(const Profile& who) {
+  std::map<std::string, std::map<std::string, std::vector<std::string>>> out;
+  std::set<std::string> shows;
+  std::vector<std::pair<double, std::string>> best;
+  for (auto& i : visible(&who)) {
+    const std::string kind = i["kind"], id = i["id"];
+    if (kind == "home") continue;
+    if (i["show"] != "" && !shows.insert(std::to_string(i["library"].get<int64_t>()) + "|" + i["show_key"].get<std::string>()).second) continue;
+    std::set<std::string> once;  // someone can be named twice in one cast
+    for (auto& g : i["genres"]) if (g != "" && once.insert("g" + g.get<std::string>()).second) out["genre"][g].push_back(id);
+    for (auto& p : i["cast"]) if (p != "" && once.insert("p" + p.get<std::string>()).second) out["actor"][p].push_back(id);
+    if (i["certificate"] != "") out["age"][i["certificate"]].push_back(id);
+    if (i["show"] == "" && i["rating"].get<double>() >= 7) best.emplace_back(-i["rating"].get<double>(), id);
+  }
+  std::stable_sort(best.begin(), best.end(), [](auto& a, auto& b) { return a.first < b.first; });
+  for (auto& [_, id] : best) if (auto& top = out["best"][""]; top.size() < 100) top.push_back(id);
+  std::erase_if(out["actor"], [](auto& a) { return a.second.size() < 2; });
+  return out;
+}
+Json Catalog::categories(const Profile& who) {
+  std::lock_guard l(m_);
+  auto all = grouped(who);
+  Json out{{"best", all["best"].empty() ? 0 : all["best"][""].size()}};
+  for (auto kind : {"genre", "actor", "age"}) {
+    std::vector<std::pair<std::string, const std::vector<std::string>*>> list;
+    for (auto& [name, items] : all[kind]) list.emplace_back(name, &items);
+    if (kind == std::string("age")) std::stable_sort(list.begin(), list.end(), [](auto& a, auto& b) { return certificateAge(a.first).value_or(99) < certificateAge(b.first).value_or(99); });
+    if (kind == std::string("actor")) {  // the ones seen most
+      std::stable_sort(list.begin(), list.end(), [](auto& a, auto& b) { return a.second->size() > b.second->size(); });
+      if (list.size() > 200) list.resize(200);
+    }
+    Json names = Json::array();
+    for (size_t i = 0; i < list.size() && i < 1000; ++i) names.push_back({{"name", list[i].first}, {"count", list[i].second->size()}, {"item", list[i].second->front()}});
+    out[kind] = names;
+  }
+  return out;
+}
+Json Catalog::category(const Profile& who, const std::string& kind, const std::string& name) {
+  std::lock_guard l(m_);
+  auto all = grouped(who);
+  auto k = all.find(kind);
+  if (k == all.end()) return Json::array();
+  auto n = k->second.find(name);
+  if (n == k->second.end()) return Json::array();
+  if (n->second.size() > 5000) n->second.resize(5000);  // what fits in one message
+  return n->second;
 }
 // A series can use a picture from its own folder, which only looking there can tell.
 void Catalog::findPosters(Json& items) {

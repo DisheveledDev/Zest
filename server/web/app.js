@@ -269,16 +269,19 @@ async function profiles() {
     const check = (text, on, change, help) => { const i = el('input', { type: 'checkbox', checked: on, onchange: change ?? (() => {}) }); return [i, el('label', { className: 'check' }, i, el('span', {}, text), help && el('small', {}, help))]; };
     const some = r.libraries.map(l => [l.id, ...check(l.name, !p?.restricted || p.libraries.includes(l.id))]), pick = el('div', { className: 'picks', hidden: !p?.restricted }, some.map(x => x[2]));
     const [all, all_] = check(t('allLibraries'), !p?.restricted, () => { pick.hidden = all.checked; }), [history, history_] = check(t('history'), p?.history ?? true, null, t('historyHelp')), [next, next_] = check(t('nextEpisode'), p?.next_episode ?? true, null, t('nextEpisodeHelp'));
+    const choose = (id, now, first) => el('select', { id }, [...first, ...languages(now)].map(([v, text]) => el('option', { value: v, selected: v === (now ?? '') }, text)));
+    const audio = choose('profile-audio', p?.audio, [['', t('originalSound')]]), subs = choose('profile-subtitles', p?.subtitles, [['', t('deviceChoice')], ['off', t('noSubtitles')]]);
+    const layout = el('select', { id: 'profile-layout' }, ['', 'library', 'categories'].map(v => el('option', { value: v, selected: v === (p?.layout ?? '') }, t(v ? 'layout_' + v : 'serverChoice'))));
     const close = () => { box.replaceChildren(); opener.hidden = false; };
     opener.hidden = true;
     const f = form(async () => {
-      const body = { name: name.value.trim(), age: Number(age.value), restricted: !all.checked, libraries: some.filter(x => x[1].checked).map(x => x[0]), history: history.checked, next_episode: next.checked };
+      const body = { audio: audio.value, subtitles: subs.value, layout: layout.value, name: name.value.trim(), age: Number(age.value), restricted: !all.checked, libraries: some.filter(x => x[1].checked).map(x => x[0]), history: history.checked, next_episode: next.checked };
       if (p) body.id = p.id;
       if (noPin.checked) body.pin = ''; else if (pin.value || !p) body.pin = pin.value;
       await api('profiles', body); close(); await draw();
     }, t('save'), el('h2', {}, p ? t('editProfile', { name: p.name }) : t('addProfile')), field(t('name'), name),
       field(t('pin'), pin, t(p?.pin ? 'pinKeep' : 'pinHelp')), p?.pin && el('label', { className: 'check' }, noPin, el('span', {}, t('pinRemove'))), field(t('age'), age, t('ageHelp')),
-      el('fieldset', {}, el('legend', {}, t('showLibraries')), all_, pick), history_, next_);
+      el('fieldset', {}, el('legend', {}, t('showLibraries')), all_, pick), field(t('audioLanguage'), audio, t('audioHelp')), field(t('subtitleLanguage'), subs), field(t('layout'), layout, t('profileLayoutHelp')), history_, next_);
     f.append(el('button', { type: 'button', className: 'quiet wide', onclick: close }, t('cancel')));
     box.replaceChildren(f); name.focus();
   }
@@ -288,7 +291,7 @@ async function profiles() {
     r = got;
     list.replaceChildren(...r.profiles.map(p => {
       const names = r.libraries.filter(l => p.libraries.includes(l.id)).map(l => l.name);
-      return el('section', { className: 'device row' }, el('div', { className: 'grow' }, el('h2', {}, p.name), el('p', { className: 'dim' }, [t(p.pin ? 'hasPin' : 'noPin'), ageText(p.age), p.restricted ? (names.length ? t('onlyLibraries', { list: names.join(', ') }) : t('noneAllowed')) : t('seesAll'), !p.history && t('noHistory'), !p.next_episode && t('noNextEpisode')].filter(Boolean).join('. ') + '.')),
+      return el('section', { className: 'device row' }, el('div', { className: 'grow' }, el('h2', {}, p.name), el('p', { className: 'dim' }, [t(p.pin ? 'hasPin' : 'noPin'), ageText(p.age), p.restricted ? (names.length ? t('onlyLibraries', { list: names.join(', ') }) : t('noneAllowed')) : t('seesAll'), !p.history && t('noHistory'), !p.next_episode && t('noNextEpisode'), p.layout && t('layout') + ': ' + t('layout_' + p.layout)].filter(Boolean).join('. ') + '.')),
         el('button', { ariaLabel: `${t('edit')}: ${p.name}`, onclick: () => edit(p) }, t('edit')),
         r.profiles.length > 1 && el('button', { className: 'quiet', ariaLabel: `${t('remove')}: ${p.name}`, onclick: async () => { if (!confirm(t('confirmRemoveProfile', { name: p.name }))) return; try { await api('profiles/remove', { id: p.id }); box.replaceChildren(); opener.hidden = false; await draw(); } catch (e) { tell(n, e); } } }, t('remove')));
     }));
@@ -332,8 +335,8 @@ function part(title, help, label, build) {
 }
 const password = id => el('input', { type: 'password', autocomplete: 'current-password', required: true, id });
 async function settings() {
-  const n = notice(), letIn = el('div'), box = el('div'), ask = el('div'), started = el('div');
-  show(false, el('div', { className: 'row title' }, el('h1', {}, t('settings'))), n, letIn,
+  const n = notice(), letIn = el('div'), looks = el('div'), box = el('div'), ask = el('div'), started = el('div');
+  show(false, el('div', { className: 'row title' }, el('h1', {}, t('settings'))), n, looks, letIn,
     el('section', { className: 'device' }, el('h2', {}, t('remote')), el('p', { className: 'dim' }, t('remoteHelp')), box, ask),
     part(t('codeStyle'), t('codeHelp'), t('changeCode'), done => {
       const email = el('input', { type: 'email', autocomplete: 'off', required: true, id: 'email' }), code = chooser(), old = password('code-current');
@@ -359,6 +362,8 @@ async function settings() {
         return form(() => set({ let_in: true, current: old.value }), t('letInTurnOn'), s.easy_code && el('p', { className: 'notice' }, '⚠ ' + t('letInEasy')), field(t('currentPassword'), old));
       }));
     if (moved) letIn.querySelector('button').focus();
+    const way = el('select', { id: 'layout', onchange: () => set({ layout: way.value }).catch(e => tell(n, e)) }, ['library', 'categories'].map(v => el('option', { value: v, selected: v === s.layout }, t('layout_' + v))));
+    looks.replaceChildren(el('section', { className: 'device' }, el('h2', {}, t('layout')), field(t('layoutFor'), way, t('layoutHelp'))));
     const v = s.started, rows = [['version', v.version], ['devicePort', v.port], ['adminPort', v.admin_port], ['adminFrom', t(v.admin_home ? 'homeNetwork' : 'thisServer')], ['foundAtHome', t(v.discovery ? 'yes' : 'no')], ['zestService', v.service || t('notUsed')], ['converter', t(v.converter ? 'running' : 'notRunning')]];
     started.replaceChildren(el('section', { className: 'device' }, el('h2', {}, t('started')), el('p', { className: 'dim' }, t('startedHelp')), el('dl', {}, rows.map(([k, x]) => [el('dt', {}, t(k)), el('dd', {}, String(x))]))));
   }
@@ -387,6 +392,12 @@ async function settings() {
       r.available && el('div', { className: 'row after' }, r.wanted ? [state !== 'checking' && el('button', { onclick: send('remote/check', {}) }, t('remoteCheck')), el('button', { className: 'quiet', onclick: send('remote', { on: false }) }, t('remoteOff'))]
         : el('button', { onclick: open }, t('remoteOn')))));
   });
+}
+// Every language the apps offer, by its name here, and whatever is chosen now.
+function languages(now) {
+  const codes = 'ar bg cs da de el en es et fa fi fr he hi hr hu id it ja ko lt lv ms nl no pl pt ro ru sk sl sr sv ta te th tr uk ur vi zh'.split(' '), names = new Intl.DisplayNames(undefined, { type: 'language' });
+  if (now && now !== 'off' && !codes.includes(now)) codes.push(now);
+  return codes.map(c => { let name = c; try { name = names.of(c); } catch {} return [c, name]; }).sort((a, b) => a[1].localeCompare(b[1]));
 }
 // Fetches something regularly and redraws only when it changes, to leave the keyboard focus alone.
 async function live(path, every, n, draw) {

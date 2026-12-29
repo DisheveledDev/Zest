@@ -26,7 +26,6 @@ private struct VideoScreen: View {
     let goOn: (MediaItem) -> Void
     private var item: MediaItem { playing.item }
     private var from: Double { playing.from }
-    @AppStorage(Preferences.subtitles) private var language = ""
     @State private var next: MediaItem?  // this one has ended
     @State private var landed = false  // playing began where it should
     @Environment(AppModel.self) private var model
@@ -68,6 +67,7 @@ private struct VideoScreen: View {
                 let s = try PlaybackServer(client: client, item: item)
                 server = s
                 var subtitle = playing.subtitle
+                let language = model.subtitles
                 if playing.follows, !language.isEmpty {
                     do {
                         let all = try await client.details(item.id).subtitles
@@ -87,6 +87,8 @@ private struct VideoScreen: View {
                     p.appliesMediaSelectionCriteriaAutomatically = false
                     if let i = p.currentItem, let g = try? await i.asset.loadMediaSelectionGroup(for: .legible) { i.select(nil, in: g) }
                 }
+                if let sound = model.profile?.audio, !sound.isEmpty, let i = p.currentItem, let g = try? await i.asset.loadMediaSelectionGroup(for: .audible),
+                   let o = AVMediaSelectionGroup.mediaSelectionOptions(from: g.options, filteredAndSortedAccordingToPreferredLanguages: [sound]).first { i.select(o, in: g) }
                 // Shown once it is at the right place, so the start is not seen first.
                 landed = from <= 0
                 for _ in 0..<5 where !landed {

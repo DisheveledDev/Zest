@@ -70,8 +70,11 @@ Requests are `{id, method, params}`; replies are `{id, result}` or `{id, error: 
 
 | Method | Parameters | Result |
 |---|---|---|
-| `profile.list` | | `profiles: [{id, name, pin, history, unlimited, next_episode}]` and `current`, or null. `pin` says whether one is needed. `next_episode` says whether the client may go on to the next episode when one ends; servers up to 0.1.2 leave it out, which means yes |
+| `profile.list` | | `profiles: [{id, name, pin, history, unlimited, next_episode, audio, subtitles, layout}]`, `current`, or null, and `layout`: what profiles that have not chosen one use. A profile's `audio` and `subtitles` are the languages to start with, or empty. `subtitles` can also be `off`. Its `layout` is `library`, `categories` or empty. Servers up to 0.1.2 leave these out. `pin` says whether one is needed. `next_episode` says whether the client may go on to the next episode when one ends; servers up to 0.1.2 leave it out, which means yes |
 | `profile.use` | `profile, pin` | Empty. Lasts until the connection closes |
+| `profile.set` | Any of `audio, subtitles, layout` | Empty. Changes them for the profile in use, and nothing else about it |
+| `category.list` | | `genre`, `actor` and `age`: `[{name, count, item}]`, where `item` is one of its titles, and `best`: how many titles are among the highest rated |
+| `category.get` | `kind`: `genre`, `actor`, `age` or `best`, and `name`, which is empty for `best` | `items`: up to 5,000 item IDs. One episode stands for a whole series |
 | `library.list` | `offset` | `libraries`, `items`, and `next`: the offset of the next page, or null. The first page has `continue`: item IDs to carry on with. Items that were started have `position`, `duration` and `watched`. `last` is the last episode in a file with several, or 0. `kind` is `films`, `tv` or `home`. `unidentified` counts what `identify.list` holds |
 | `identify.list` | | `videos`: up to 200 that Zest is unsure about, `[{item, file, folder, library, kind, title, show, year, season, episode, reason, together, nearby}]`, and `total` |
 | `identify.suggest` | `item`, and optionally `kind` and `query` | `guess: {kind, title, year, season, episode, last}`, `file`, the search as understood (`title, year`), `online`, `trouble` if a search failed, `upload` if `identify.set` takes a `picture`, and `suggestions: [{title, year, imdb, source}]` |

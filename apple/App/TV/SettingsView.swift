@@ -3,7 +3,6 @@ import ZestKit
 
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
-    @AppStorage(Preferences.subtitles) private var language = ""
     @AppStorage(Preferences.size) private var size = SubtitleSize.medium
     @AppStorage(Preferences.next) private var next = true
     var body: some View {
@@ -20,12 +19,9 @@ struct SettingsView: View {
                 }
                 Button("Add a server", systemImage: "plus") { model.addServer() }.accessibilityIdentifier("add")
             } header: { Text("Servers") }
+            if model.profile?.layout != nil { Section { ProfileChoices(part: .layout) } header: { Text("Layout") } footer: { Text("Library shows rows of posters. Simple Categories shows a few large tiles for your libraries, genres, actors and ratings.") } }
             Section {
-                Picker("Subtitles", selection: $language) {
-                    Text("Off").tag("")
-                    ForEach(Preferences.languages(with: language), id: \.code) { Text(verbatim: $0.name).tag($0.code) }
-                }
-                .pickerStyle(.navigationLink)
+                ProfileChoices(part: .languages)
                 Picker("Subtitle size", selection: $size) { ForEach(SubtitleSize.allCases, id: \.self) { Text($0.name).tag($0) } }.pickerStyle(.navigationLink)
                 let off = model.profile?.next_episode == false
                 Toggle("Play next episode", isOn: off ? .constant(false) : $next).disabled(off).accessibilityIdentifier("next")
@@ -35,7 +31,7 @@ struct SettingsView: View {
             }
             Section {
                 LabeledContent("Version", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
-            } header: { Text("About Zest") } footer: { Text("Zest is free and open source. These settings stay on this device, and your servers aren’t told about them.") }
+            } header: { Text("About Zest") } footer: { Text("Zest is free and open source. Your languages and layout are kept with your profile on your server. The other settings stay on this device.") }
         }
         .frame(maxWidth: 1100)
     }

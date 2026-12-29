@@ -117,7 +117,6 @@ struct SeriesView: View {
 
 struct DetailsView: View {
     @Environment(AppModel.self) private var model
-    @AppStorage(Preferences.subtitles) private var language = ""
     let item: MediaItem
     var listed = false  // opened from the list of its season
     @State private var details: MediaDetails?
@@ -148,7 +147,7 @@ struct DetailsView: View {
                         if !listed, let t = model.series(of: item) { NavigationLink(value: EpisodeList(title: t, current: now)) { Label("All episodes", systemImage: "rectangle.stack") }.accessibilityIdentifier("all-episodes") }
                         if let subs = details?.subtitles, !subs.isEmpty {
                             Menu {
-                                Picker("Subtitles", selection: $chosen) {
+                                Picker("Subtitles", selection: Binding { chosen } set: { i in chosen = i; model.choose(subtitles: i.map { subs[$0].language } ?? "") }) {
                                     Text("Off").tag(Int?.none)
                                     ForEach(subs.indices, id: \.self) { Text(verbatim: subs.name($0)).tag(Int?.some($0)) }
                                 }
@@ -179,12 +178,12 @@ struct DetailsView: View {
             guard details == nil, let c = model.client else { return }
             do {
                 let d = try await c.details(item.id)
-                chosen = language.isEmpty ? nil : d.subtitles.firstIndex { $0.language == language }
+                chosen = startingSubtitles(d)
                 details = d
             } catch is CancellationError {} catch { if !Task.isCancelled { problem = AppModel.describe(error) } }
         }
-        .onChange(of: chosen) { if let subs = details?.subtitles { language = chosen.flatMap { subs.indices.contains($0) ? subs[$0].language : nil } ?? "" } }
         .fullScreenCover(item: $playing) { p in if let c = model.client { PlayerScreen(client: c, now: p).environment(model) } }
     }
+    private func startingSubtitles(_ d: MediaDetails) -> Int? { let l = model.subtitles; return l.isEmpty ? nil : d.subtitles.firstIndex { $0.language == l } }
     private func play(_ from: Double) { playing = Playing(item: item, from: from, subtitle: chosen.flatMap { i in details.flatMap { $0.subtitles.indices.contains(i) ? (i, $0.subtitles[i].format) : nil } }) }
 }

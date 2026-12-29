@@ -109,7 +109,8 @@ The full handshake must be written up separately and independently reviewed befo
 - Changing the private code does not disconnect paired devices; they receive the new directory details over their encrypted connection.
 - After pairing, a client keeps only derived keys and its own device keys, not the email or code.
 - Client secrets are stored in the Keychain as this-device-only, never synced to iCloud **[decided]**.
-- Server secrets use the macOS Keychain, or an owner-only file on Linux.
+- Server secrets use the macOS Keychain, or an owner-only file on Linux. An older Mac server moves its keys when it next starts, and the file lets go of them only once they have been read back from the Keychain. If the Keychain cannot be used then, they stay in the file. A data folder chosen by hand, other than the usual one, keeps using the file.
+- The Keychain entry is open to every program in the same Mac account. Zest has no developer certificate yet, so macOS sees each update as a different program and would refuse it. With a certificate, the entry can be limited to Zest.
 
 ### Local discovery
 
@@ -242,10 +243,10 @@ Licence, read 2026-12-28: OMDb's home page licenses its content under CC BY-NC 4
 ## 8. Remote access
 
 - Off by default. Switching it on needs the admin password. Any private code will do, even one of 4 characters **[decided]**. The page warns if the code is easy to guess, and says more if new devices are also approved automatically.
-- Direct connections only **[decided]**: IPv6, NAT-PMP, or manual port forwarding. UPnP is not built yet, so a router that offers only UPnP needs the port forwarded by hand.
+- Direct connections only **[decided]**: IPv6, NAT-PMP, UPnP, or manual port forwarding. UPnP is tried when NAT-PMP does not open the port. Only answers from the home router itself are used, and it cannot send the server to another address. A port another device already has is left alone, and two others are tried. Some routers only open ports for good, and those stay open until remote access is switched off.
 - The server registers its public address, then its home addresses, in the encrypted record. It asks the router every 5 minutes, so a new address is registered within minutes. If the router doesn't say what its address is, the server asks the registration service every 10 minutes instead.
 - The admin page says whether devices can connect. The registration service tests this by connecting back to the address that asked, and to no other.
-- Only port 42420 is opened. The web admin stays on the home network.
+- Only port 42420 of the server is opened. The web admin stays on the home network.
 - Outside connections have their own limits, so a flood of them cannot lock out devices at home. At most 24 may be waiting to prove who they are.
 - While remote access is off, connections from outside are refused as before. Switching it off ends any that are open.
 - Slow uploads get the original file. A lower quality for slow connections is not planned for v1.
@@ -430,8 +431,8 @@ Pages: setup, libraries, metadata matching, profiles, devices and approvals, set
 ## 13. Client
 
 - Swift and SwiftUI, with shared code across iOS, iPadOS and tvOS **[proposed]**.
-- Two main views: libraries and folders, or categories such as genre, actor and rating.
-- The server sets the default layout and each profile can override it **[decided]**. Overrides follow the profile across devices.
+- Two layouts **[decided]**. "Library" has a row of posters for each library. "Simple Categories" has large tiles for the libraries, genres, actors, age ratings and the 100 highest rated films. Actors are listed if they are in at least 2 titles, up to 200 of them. The server works the groups out from what the profile may see.
+- The server sets the default layout and each profile can override it **[decided]**. Overrides follow the profile across devices, and so do the languages for sound and subtitles. They can be changed in the app or the web admin.
 - Standard features: continue watching, next episode, search, subtitle and audio selection.
 - Playback uses Apple's native player.
 - A device can be paired with several servers, and is connected to one at a time **[decided]**. Settings adds, renames, switches and forgets them. Each has its own Keychain entry, kept on this device only, and the app opens the one used last.
@@ -471,8 +472,8 @@ ZestDeck Limited is the parent organisation, and Zest takes its branding from ht
 | Shapes | 18px card corners, pill-shaped buttons |
 
 - The app and web admin share these values and are dark by default, matching the site.
-- Zest's icon is the ZestDeck Z, shown with the name "Zest". "by ZestDeck" appears on the setup and about screens **[decided]**.
-- Logo: `assets/brand/zestdeck-logo.png` (512 x 512, transparent). App icons and tvOS artwork need a vector or larger original.
+- Zest has its own logo in ZestDeck's colours: a play button cut like a slice of orange, inside its peel. "by ZestDeck" appears on the setup and about screens **[decided]**.
+- Logo: `assets/brand/zest-logo.svg`. `scripts/icons.sh` draws every app icon and the tvOS artwork from it. ZestDeck's own logo is `assets/brand/zestdeck-logo.png`.
 - Orange is the brand colour, so warnings and errors must also use an icon and wording, not colour alone.
 - All brand files are bundled. Neither the app nor the admin page loads anything from zestdeck.com or a font service at run time.
 - Space Grotesk must be bundled with its own licence text.
@@ -498,7 +499,6 @@ Status, 2026-12-28: built, and tested on macOS and in the iOS simulator. Still t
 
 Simplifications to revisit:
 
-- Server secrets are in an owner-only file on macOS too, not yet the Keychain.
 - The server uses one thread per connection rather than Asio.
 
 ### 2. Library
@@ -523,7 +523,7 @@ Still to do: subtitles from OpenSubtitles.
 ### 3. Full client
 Layouts, profiles, search, continue watching, iPadOS and tvOS.
 
-Status, 2026-12-28: profiles, continue watching, libraries spread over several folders, identifying videos in the app, and search are built. Search ignores capitals, accents, punctuation and "the" at the start. A series opens to its seasons, then episodes. Still to do: layouts, preferred languages and tvOS.
+Status, 2026-12-28: profiles, continue watching, libraries spread over several folders, identifying videos in the app, and search are built. Search ignores capitals, accents, punctuation and "the" at the start. A series opens to its seasons, then episodes. Added on 2026-12-29: the Apple TV app, layouts and preferred languages. The Apple TV app has only been tried in a simulator.
 
 ### 4. Conversion
 Playing MKV in the app, and converting the rest on the server.
@@ -533,7 +533,7 @@ Status, 2026-12-29: both are built. MKV playback was tested in Apple's player on
 ### 5. Remote access
 Registering servers automatically, finding them from the app, port mapping, reachability test.
 
-Status, 2026-12-29: built, except UPnP. Tested on one machine with a stand-in for the router, and not yet over a real internet connection or a mobile network.
+Status, 2026-12-29: built. NAT-PMP and UPnP were tested on one machine with a stand-in for the router, and not yet over a real internet connection or a mobile network.
 
 ### 6. Release
 External security review, fuzz testing, installers, documentation.
@@ -554,5 +554,4 @@ Found in the review of 2026-12-28 and accepted for now:
 1. Written confirmation from OMDb that a shared, central cache is allowed.
 2. A source for modern film posters with clear rights, such as TMDB.
 3. OpenSubtitles' terms, and whether subtitles go through the central server or directly.
-4. A vector or 1024 x 1024 original of the logo is needed for the App Store icon.
-5. Whether subtitles and cover images can be shared between users. Needs legal advice and a takedown process first.
+4. Whether subtitles and cover images can be shared between users. Needs legal advice and a takedown process first.

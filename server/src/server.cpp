@@ -228,8 +228,8 @@ void session(Shared& s, Conn& c, const Address& from, bool outside) {
       auto who = current();
       if (method == "profile.list") {
         Json list = Json::array();
-        for (auto& p : s.lib.profiles()) list.push_back({{"id", p.id}, {"name", p.name}, {"pin", !p.pin.empty()}, {"history", p.history}, {"unlimited", p.unlimited()}, {"next_episode", p.nextEpisode}});
-        c.send(kApi, ch.sealApi({{"id", rid}, {"result", {{"profiles", list}, {"current", who ? Json(who->id) : Json()}}}}));
+        for (auto& p : s.lib.profiles()) list.push_back({{"id", p.id}, {"name", p.name}, {"pin", !p.pin.empty()}, {"history", p.history}, {"unlimited", p.unlimited()}, {"next_episode", p.nextEpisode}, {"audio", p.audio}, {"subtitles", p.subtitles}, {"layout", p.layout}});
+        c.send(kApi, ch.sealApi({{"id", rid}, {"result", {{"profiles", list}, {"current", who ? Json(who->id) : Json()}, {"layout", s.state.layout()}}}}));
         continue;
       }
       if (method == "profile.use") {
@@ -244,6 +244,16 @@ void session(Shared& s, Conn& c, const Address& from, bool outside) {
       }
       if (!who) { fail("choose_profile", "choose a profile first"); continue; }
       if (method == "library.list") c.send(kApi, ch.sealApi({{"id", rid}, {"result", s.lib.page(r.value("params", Json::object()).value("offset", size_t(0)), &*who)}}));
+      else if (method == "category.list") c.send(kApi, ch.sealApi({{"id", rid}, {"result", s.lib.categories(*who)}}));
+      else if (method == "category.get") {
+        auto& p = r.at("params");
+        c.send(kApi, ch.sealApi({{"id", rid}, {"result", {{"items", s.lib.category(*who, p.at("kind").get<std::string>(), p.at("name").get<std::string>())}}}}));
+      }
+      else if (method == "profile.set") {  // only how things look and sound: nothing about what the profile may see
+        auto& p = r.at("params");
+        try { for (auto k : {"audio", "subtitles", "layout"}) if (p.contains(k)) s.lib.setLook(who->id, k, p.at(k).get<std::string>()); } catch (const Error&) { fail("bad_request", "bad request"); continue; }
+        c.send(kApi, ch.sealApi({{"id", rid}, {"result", Json::object()}}));
+      }
       else if (method == "progress.set") {
         auto& p = r.at("params");
         auto item = p.at("item").get<std::string>();

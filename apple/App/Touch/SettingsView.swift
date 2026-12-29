@@ -4,7 +4,6 @@ import ZestKit
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
-    @AppStorage(Preferences.subtitles) private var language = ""
     @AppStorage(Preferences.size) private var size = SubtitleSize.medium
     @AppStorage(Preferences.mobile) private var mobile = true
     @AppStorage(Preferences.next) private var next = true
@@ -30,14 +29,13 @@ struct SettingsView: View {
                     }
                     Button("Add a server", systemImage: "plus") { model.addServer() }.foregroundStyle(Color.zestBright).frame(minHeight: 44).accessibilityIdentifier("add")
                 } header: { Text("Servers") } footer: { Text("Tap a server to use it. Zest is connected to one at a time.").foregroundStyle(Color.zestDim) }
+                if model.profile?.layout != nil {
+                    Section { ProfileChoices(part: .layout) } header: { Text("Layout") } footer: { Text("Library shows rows of posters. Simple Categories shows a few large tiles for your libraries, genres, actors and ratings.").foregroundStyle(Color.zestDim) }
+                }
                 Section {
-                    Picker("Subtitles", selection: $language) {
-                        Text("Off").tag("")
-                        ForEach(Preferences.languages(with: language), id: \.code) { Text(verbatim: $0.name).tag($0.code) }
-                    }
-                    .pickerStyle(.navigationLink)
+                    ProfileChoices(part: .languages)
                     Picker("Subtitle size", selection: $size) { ForEach(SubtitleSize.allCases, id: \.self) { Text($0.name).tag($0) } }
-                } header: { Text("Playing") } footer: { Text("Subtitles start in this language when a video has them. Choosing others on a video’s page changes this too.").foregroundStyle(Color.zestDim) }
+                } header: { Text("Playing") } footer: { Text("Used when a video has them. Your profile keeps these languages, so they’re the same on your other devices. Choosing subtitles on a video’s page changes this too.").foregroundStyle(Color.zestDim) }
                 Section {
                     let off = model.profile?.next_episode == false
                     Toggle("Play next episode", isOn: off ? .constant(false) : $next).tint(.zestBright).disabled(off).accessibilityIdentifier("next")
@@ -54,7 +52,7 @@ struct SettingsView: View {
                 Section {
                     LabeledContent("Version", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
                     Link("Source code on GitHub", destination: URL(string: "https://github.com/DisheveledDev/Zest")!).foregroundStyle(Color.zestBright)
-                } header: { Text("About Zest") } footer: { Text("Zest is free and open source. These settings stay on this device, and your servers aren’t told about them.").foregroundStyle(Color.zestDim) }
+                } header: { Text("About Zest") } footer: { Text("Zest is free and open source. Your languages and layout are kept with your profile on your server. The other settings stay on this device.").foregroundStyle(Color.zestDim) }
             }.listRowBackground(Color.zestRaised) }
             .scrollContentBackground(.hidden).background(Color.zestNavy)
             .navigationTitle("Settings").navigationBarTitleDisplayMode(.inline)

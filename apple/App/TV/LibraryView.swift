@@ -64,6 +64,7 @@ struct LibraryView: View {
                 Tab("Settings", systemImage: "gearshape") { SettingsView() }
             }
             .background(Color.zestNavy)
+            .categoryPages()
             .navigationDestination(for: Title.self) { t in if t.series { SeriesView(title: t) } else { DetailsView(item: t.first) } }
             .navigationDestination(for: MediaItem.self) { DetailsView(item: $0) }
             .navigationDestination(for: ListedEpisode.self) { DetailsView(item: $0.item, listed: true) }
@@ -89,7 +90,7 @@ struct LibraryView: View {
                     Button("Try again") { Task { await model.refresh() } }.buttonStyle(ZestButton(wide: false))
                 }
                 if !model.going.isEmpty { CardRow(name: Text("Continue watching")) { ForEach(model.going) { VideoCardLink(item: $0) } } }
-                ForEach(model.shelves) { s in
+                if model.byCategory { CategoryHome() } else { ForEach(model.shelves) { s in
                     CardRow(name: Text(verbatim: s.library.name)) {
                         ForEach(s.titles.prefix(20)) { TitleCardLink(title: $0) }
                         if s.titles.count > 20 {
@@ -99,7 +100,7 @@ struct LibraryView: View {
                             .buttonStyle(.borderless).accessibilityLabel(Text("See all in \(s.library.name)"))
                         }
                     }
-                }
+                } }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }

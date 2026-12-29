@@ -26,14 +26,14 @@ target_include_directories(zestcore PUBLIC core/include)
 target_include_directories(zestcore SYSTEM PUBLIC third_party)
 target_link_libraries(zestcore PUBLIC OpenSSL::Crypto)
 
-set(embedded third_party/eff/words.txt third_party/passwords/common.txt assets/brand/zestdeck-logo.png assets/brand/SpaceGrotesk.ttf
+set(embedded third_party/eff/words.txt third_party/passwords/common.txt assets/brand/zest-logo.png assets/brand/SpaceGrotesk.ttf
   server/web/index.html server/web/app.js server/web/strings.js server/web/style.css)
 list(TRANSFORM embedded PREPEND ${CMAKE_SOURCE_DIR}/)
 add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/assets.cpp DEPENDS ${embedded} cmake/embed.cmake VERBATIM
   COMMAND ${CMAKE_COMMAND} -DOUT=${CMAKE_BINARY_DIR}/assets.cpp "-DFILES=${embedded}" -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake)
-add_library(zestserver ${CMAKE_BINARY_DIR}/assets.cpp server/src/activity.cpp server/src/admin.cpp server/src/catalog.cpp server/src/convert.cpp server/src/embedded.cpp server/src/http.cpp server/src/lookup.cpp server/src/remote.cpp server/src/identify.cpp server/src/names.cpp server/src/profiles.cpp server/src/server.cpp server/src/state.cpp server/src/strength.cpp server/src/watch.cpp)
+add_library(zestserver ${CMAKE_BINARY_DIR}/assets.cpp server/src/activity.cpp server/src/admin.cpp server/src/catalog.cpp server/src/convert.cpp server/src/embedded.cpp server/src/http.cpp server/src/lookup.cpp server/src/remote.cpp server/src/identify.cpp server/src/keychain.cpp server/src/names.cpp server/src/profiles.cpp server/src/server.cpp server/src/state.cpp server/src/strength.cpp server/src/upnp.cpp server/src/watch.cpp)
 if(APPLE)
-  target_link_libraries(zestserver PUBLIC "-framework CoreServices")
+  target_link_libraries(zestserver PUBLIC "-framework CoreServices" "-framework Security")
 endif()
 target_include_directories(zestserver PUBLIC server/src)
 target_link_libraries(zestserver PUBLIC zestcore OpenSSL::SSL SQLite3::SQLite3 Threads::Threads)
@@ -91,6 +91,7 @@ set_tests_properties(convert PROPERTIES SKIP_RETURN_CODE 77)
 target_compile_definitions(zest_server_tests PRIVATE ZEST_MEDIA="${CMAKE_SOURCE_DIR}/tests/media")
 add_test(NAME admin COMMAND python3 ${CMAKE_SOURCE_DIR}/tests/admin_test.py $<TARGET_FILE:zestd>)
 add_test(NAME remote COMMAND python3 ${CMAKE_SOURCE_DIR}/tests/remote_test.py $<TARGET_FILE:zest-registration> $<TARGET_FILE:zestd> $<TARGET_FILE:zest_register_test>)
+add_test(NAME upnp COMMAND python3 ${CMAKE_SOURCE_DIR}/tests/remote_test.py $<TARGET_FILE:zest-registration> $<TARGET_FILE:zestd> $<TARGET_FILE:zest_register_test> --upnp)
 if(PQ_ROOT AND EXISTS ${PQ_ROOT}/bin/initdb)  # the service's tests run once: on PostgreSQL if it is here, otherwise on SQLite
   add_test(NAME postgres COMMAND bash ${CMAKE_SOURCE_DIR}/tests/postgres_test.sh ${PQ_ROOT}/bin $<TARGET_FILE:zest-registration> $<TARGET_FILE:zestd> $<TARGET_FILE:zest_register_test>)
 else()

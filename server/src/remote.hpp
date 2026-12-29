@@ -11,6 +11,8 @@ bool isPublic(const std::string& address);  // reachable from the internet, unli
 struct RouterReply { bool answered = false, refused = false; uint16_t port = 0; std::string address; };
 // Asks the router (NAT-PMP) to pass a port on to this machine, and for its own address. Zero seconds closes the port again.
 RouterReply askRouter(const std::string& router, uint16_t port, uint32_t seconds);
+// The same with UPnP, for routers without NAT-PMP. `search` is the port it listens on for searches, and `me` this machine's address at home.
+RouterReply askRouterUpnp(const std::string& router, uint16_t search, const std::string& me, uint16_t port, uint32_t seconds);
 std::string findRouter();                                          // empty if there is none
 std::vector<std::string> homeAddresses(const std::string& router);  // this machine's, the one facing the router first
 

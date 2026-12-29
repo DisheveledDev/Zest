@@ -84,9 +84,15 @@ class Admin {
     if (p == "GET /api/settings") {
       auto now = started_;
       now["converter"] = catalog_.conversions()["running"];
-      return json({{"let_in", state_.letIn()}, {"easy_code", state_.load().strong == 0}, {"started", now}});
+      return json({{"let_in", state_.letIn()}, {"layout", state_.layout()}, {"easy_code", state_.load().strong == 0}, {"started", now}});
     }
     if (p == "POST /api/settings") {
+      if (in.contains("layout")) {
+        auto layout = in.at("layout").get<std::string>();
+        if (layout != "library" && layout != "categories") throw Refuse{400, "bad_request"};
+        state_.setLayout(layout);
+        if (!in.contains("let_in")) return json(Json::object());
+      }
       const bool on = in.at("let_in");
       std::lock_guard one(slow_);
       if (on) confirm(r, in);  // it weakens who gets in, so being signed in is not enough
@@ -178,7 +184,7 @@ class Admin {
     }
     if (p == "GET /api/profiles") {
       Json out = Json::array(), libs = Json::array();
-      for (auto& x : catalog_.profiles()) out.push_back({{"id", x.id}, {"name", x.name}, {"pin", !x.pin.empty()}, {"age", x.age}, {"restricted", x.restricted}, {"libraries", x.libraries}, {"history", x.history}, {"next_episode", x.nextEpisode}});
+      for (auto& x : catalog_.profiles()) out.push_back({{"id", x.id}, {"name", x.name}, {"pin", !x.pin.empty()}, {"age", x.age}, {"restricted", x.restricted}, {"libraries", x.libraries}, {"history", x.history}, {"next_episode", x.nextEpisode}, {"audio", x.audio}, {"subtitles", x.subtitles}, {"layout", x.layout}});
       for (auto& x : catalog_.libraries()) libs.push_back({{"id", x["id"]}, {"name", x["name"]}});
       return json({{"profiles", out}, {"libraries", libs}});
     }
@@ -188,6 +194,7 @@ class Admin {
       x.libraries = in.at("libraries").get<std::vector<int64_t>>();
       auto old = catalog_.profile(x.id);
       x.nextEpisode = in.value("next_episode", !old || old->nextEpisode);  // a page opened before an update does not send it
+      x.audio = in.value("audio", old ? old->audio : ""); x.subtitles = in.value("subtitles", old ? old->subtitles : ""); x.layout = in.value("layout", old ? old->layout : "");
       try { catalog_.saveProfile(x, in.contains("pin") ? std::optional(in.at("pin").get<std::string>()) : std::nullopt); }
       catch (const Error& e) { throw Refuse{400, std::string("profile_") + e.what()}; }
       activity().record(x.id ? "profile_changed" : "profile_added", {{"profile", x.name}});
@@ -246,7 +253,7 @@ class Admin {
   static Response page(const std::string& path) {
     static const std::map<std::string, std::pair<const char*, const char*>> files{
         {"/", {"index.html", "text/html; charset=utf-8"}}, {"/app.js", {"app.js", "text/javascript; charset=utf-8"}}, {"/strings.js", {"strings.js", "text/javascript; charset=utf-8"}},
-        {"/style.css", {"style.css", "text/css; charset=utf-8"}}, {"/logo.png", {"zestdeck-logo.png", "image/png"}}, {"/font.ttf", {"SpaceGrotesk.ttf", "font/ttf"}}};
+        {"/style.css", {"style.css", "text/css; charset=utf-8"}}, {"/logo.png", {"zest-logo.png", "image/png"}}, {"/font.ttf", {"SpaceGrotesk.ttf", "font/ttf"}}};
     auto f = files.find(path);
     if (f == files.end()) throw Refuse{404, "not_found"};
     return {200, f->second.second, assetText(f->second.first), ""};

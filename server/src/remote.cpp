@@ -58,7 +58,7 @@ RouterReply askRouter(const std::string& router, uint16_t port, uint32_t seconds
   if (s.fd < 0) return r;
   const Bytes where{0, 0}, open = concat({{0, 2, 0, 0, uint8_t(port >> 8), uint8_t(port)}, seconds ? Bytes{uint8_t(port >> 8), uint8_t(port)} : Bytes{0, 0}, be32(seconds)});
   bool located = false;
-  for (int wait = 250; wait <= 2000 && !(located && r.answered); wait *= 2) {
+  for (int wait = 250; wait <= 1000 && !(located && r.answered); wait *= 2) {
     if (!located) (void)::send(s.fd, where.data(), where.size(), 0);
     if (!r.answered) (void)::send(s.fd, open.data(), open.size(), 0);
     for (auto by = Clock::now() + std::chrono::milliseconds(wait); !(located && r.answered);) {
@@ -113,6 +113,16 @@ std::string findRouter() {
 #endif
 }
 
+// Either way will do. NAT-PMP is simpler and quicker, so it goes first.
+static RouterReply askEither(const std::string& router, const std::vector<std::string>& home, uint16_t port, uint32_t seconds) {
+  auto r = askRouter(router, port, seconds);
+  if (r.port || home.empty()) return r;
+  auto [host, at] = routerPort(router);
+  auto u = askRouterUpnp(host, at == 5351 ? 1900 : at, at == 5351 ? home[0] : host, port, seconds);
+  if (!u.answered) return r;
+  if (u.address.empty()) u.address = r.address;
+  return u;
+}
 std::vector<std::string> homeAddresses(const std::string& router) {
   std::vector<std::string> four, six;
   if (Fd s{router.empty() ? -1 : routerSocket(router)}; s.fd >= 0) {
@@ -181,7 +191,7 @@ int Remote::step(bool asked) {
   const auto router = o_->router.empty() ? findRouter() : o_->router;
   if (!on_) {
     if (state_.remote().listed) {  // close the port and take the address back
-      if (!router.empty()) askRouter(router, o_->port, 0);
+      if (!router.empty()) askEither(router, homeAddresses(router), o_->port, 0);
       publish(cfg, Json::array());
       state_.setListed(false);
       std::lock_guard l(m_); places_ = Json::array(); checked_ = 0;
@@ -190,10 +200,10 @@ int Remote::step(bool asked) {
     return 86400;
   }
   auto real = [&](const std::string& a) { return isPublic(a) || (o_->test && a == "127.0.0.1"); };
-  auto r = router.empty() ? RouterReply{} : askRouter(router, o_->port, kLease);
+  auto home = homeAddresses(router);
+  auto r = router.empty() ? RouterReply{} : askEither(router, home, o_->port, kLease);
   const uint16_t outside = r.port ? r.port : o_->port;
   const bool shared = !r.address.empty() && !real(r.address);  // the provider puts several homes behind one address
-  auto home = homeAddresses(router);
   auto list = [&](const std::string& host) {
     Json out = Json::array();
     if (!host.empty()) out.push_back({{"host", host}, {"port", outside}});

@@ -222,7 +222,12 @@ public actor ZestClient {
             return try await f(connect())  // the connection dropped: try once more
         }
     }
-    public func profiles() async throws -> [Profile] { try await retrying { try await $0.profiles() } }
+    public func profiles() async throws -> Profiles { try await retrying { try await $0.profiles() } }
+    /// Changes how things look and sound for this profile, on every device. Nil leaves one as it is.
+    public func choose(audio: String? = nil, subtitles: String? = nil, layout: String? = nil) async throws { try await retrying { try await $0.choose(audio: audio, subtitles: subtitles, layout: layout) } }
+    public func categories() async throws -> Categories { try await retrying { try await $0.categories() } }
+    /// The items in one. The first episode found stands for a series.
+    public func category(_ kind: Categories.Kind, _ name: String) async throws -> [String] { try await retrying { try await $0.category(kind, name) } }
     /// Chooses who is watching. Everything after this is limited to what that profile may see.
     public func use(_ p: Profile, pin: String = "") async throws {
         try await retrying { try await $0.use(p.id, pin: pin) }

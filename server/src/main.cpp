@@ -74,7 +74,15 @@ int main(int argc, char** argv) try {
   if (pos.empty()) { std::cerr << kUsage; return 2; }
   auto get = [&](const char* k, const char* d) { return opt.count(k) ? opt[k] : std::string(d); };
   auto port = [&](const char* k, const char* d) { int p = std::stoi(get(k, d)); if (p < 1 || p > 65535) throw Error("a port must be a number from 1 to 65535"); return uint16_t(p); };
-  State state(opt.count("--data-dir") ? fs::path(opt["--data-dir"]) : defaultDir());
+  // Only the usual place uses the Keychain, so that a copy run for testing never touches it.
+  const fs::path dir = opt.count("--data-dir") ? fs::path(opt["--data-dir"]) : defaultDir();
+  const char* own = std::getenv("ZEST_TEST_KEYCHAIN");
+#ifdef __APPLE__
+  const bool keychain = own || (std::getenv("HOME") && fs::weakly_canonical(dir) == fs::weakly_canonical(defaultDir()));
+#else
+  const bool keychain = own;
+#endif
+  State state(dir, keychain, own ? own : "");
   auto& cmd = pos[0];
   ConvertOptions convert{state.dir() / "library.db", get("--ffmpeg", "ffmpeg"), get("--ffprobe", "ffprobe"), std::stoi(get("--convert-pause", "15000")), 900, std::stoi(get("--threads", "0"))};
   if (convert.pauseMs < 1 || convert.threads < 0 || convert.threads > 256) throw Error("--threads must be a number from 0 to 256");
@@ -88,6 +96,7 @@ int main(int argc, char** argv) try {
     state.create({id.ed.seedBytes(), id.mldsa.seedBytes(), randomBytes(32), k.lookup, k.record, k.pairing, "", 1});
   } else if (cmd == "run") {
     std::signal(SIGPIPE, SIG_IGN);
+    state.protect();
     Catalog catalog(state.dir() / "library.db");
     bool local = opt.count("--local-only");
     // Servers set up before libraries existed had one folder. Home videos are never looked up online.

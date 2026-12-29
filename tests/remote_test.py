@@ -2,9 +2,9 @@
 """Tests remote access with a stand-in router and a throwaway registration service. This machine plays the part of somewhere outside.
 Usage: remote_test.py ZEST-REGISTRATION ZESTD ZEST_REGISTER_TEST [COMMAND...]
 With a command, it is run while a server is set up and registered; ZEST_AWAY says how to find it. The app's tests use that."""
-import http.client, json, os, pathlib, re, socket, ssl, struct, subprocess, sys, tempfile, threading, time
+import http.client, http.server, json, os, pathlib, re, socket, ssl, struct, subprocess, sys, tempfile, threading, time
 from ports import picker
-cachebin, zestd, regtest = map(os.path.abspath, sys.argv[1:4]); command = sys.argv[4:]; tmp = tempfile.TemporaryDirectory(); root = pathlib.Path(tmp.name).resolve(); checks = 0
+cachebin, zestd, regtest = map(os.path.abspath, sys.argv[1:4]); upnp_only = sys.argv[4:] == ["--upnp"]; command = [] if upnp_only else sys.argv[4:]; tmp = tempfile.TemporaryDirectory(); root = pathlib.Path(tmp.name).resolve(); checks = 0
 free = picker(28000, 31000); cport, plain, port, admin, outside, rport, port2, admin2 = (free() for _ in range(8)); procs = []; tls = ssl._create_unverified_context()
 def ok(x, why):
     global checks; checks += 1
@@ -15,11 +15,35 @@ def nat():  # a router that speaks NAT-PMP
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("127.0.0.1", rport))
     while True:
         d, a = s.recvfrom(100)
+        if d.startswith(b"M-SEARCH"):
+            if upnp["mode"] != "off": s.sendto(f"HTTP/1.1 200 OK\r\nST: urn:schemas-upnp-org:device:InternetGatewayDevice:1\r\nLOCATION: http://127.0.0.1:{upnp['port']}/root.xml\r\n\r\n".encode(), a)
+            continue
         if router["mode"] == "silent": continue
         if d == b"\0\0": s.sendto(struct.pack("!BBHI", 0, 128, 0, 1) + socket.inet_aton(router["address"]), a)
         elif len(d) == 12 and d[:2] == b"\0\2":
             inside, want, life = struct.unpack("!HHI", d[4:]); router["asked"].append((inside, want, life)); bad = router["mode"] == "refuse"
             s.sendto(struct.pack("!BBHIHHI", 0, 130, 2 if bad else 0, 1, inside, 0 if bad or not life else outside, life), a)
+upnp = {"mode": "off", "maps": {}, "asked": [], "lease": 0}
+class Upnp(http.server.BaseHTTPRequestHandler):  # the same router, speaking UPnP
+    def log_message(self, *a): pass
+    def answer(self, status, text): b = text.encode(); self.send_response(status); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+    def do_GET(self):
+        s = lambda kind, url: f"<service><serviceType>urn:schemas-upnp-org:service:{kind}:1</serviceType><controlURL>{url}</controlURL></service>"
+        self.answer(200, "<?xml version='1.0'?><root><device><serviceList>" + s("Layer3Forwarding", "/no") + s("WANIPConnection", "http://10.9.8.7/elsewhere" if upnp["mode"] == "elsewhere" else "/ctl") + "</serviceList></device></root>")
+    def do_POST(self):
+        x = self.rfile.read(int(self.headers["Content-Length"])).decode(); what = self.headers["SOAPAction"].strip('"').split("#")[1]; v = lambda k: (re.search(f"<{k}>(.*?)</{k}>", x) or [0, ""])[1]
+        fault = lambda n: self.answer(500, f"<s:Envelope><s:Body><s:Fault><detail><UPnPError><errorCode>{n}</errorCode></UPnPError></detail></s:Fault></s:Body></s:Envelope>")
+        said = lambda **k: self.answer(200, "<s:Envelope><s:Body><u:R>" + "".join(f"<{a}>{b}</{a}>" for a, b in k.items()) + "</u:R></s:Body></s:Envelope>")
+        o = v("NewExternalPort"); maps = upnp["maps"]
+        if what == "GetExternalIPAddress": return said(NewExternalIPAddress=router["address"])
+        if what == "GetSpecificPortMappingEntry": return said(NewInternalClient=maps[o][0], NewInternalPort=maps[o][1]) if o in maps else fault(714)
+        upnp["asked"].append((what, int(o), v("NewLeaseDuration")))
+        if what == "DeletePortMapping": maps.pop(o, None); return said()
+        if upnp["mode"] == "refuse": return fault(606)
+        if upnp["mode"] == "forever" and v("NewLeaseDuration") != "0": return fault(725)
+        maps[o] = (v("NewInternalClient"), v("NewInternalPort")); said()
+def ssdp():  # shares the port NAT-PMP is asked on: searches start with M-SEARCH
+    web = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Upnp); threading.Thread(target=web.serve_forever, daemon=True).start(); return web.server_port
 def pump(a, b):
     try:
         while d := a.recv(65536): b.sendall(d)
@@ -41,7 +65,7 @@ def door():  # the port on the outside of the router, there only while something
         except OSError: a.close(); continue
         for x, y in ((a, b), (b, a)): threading.Thread(target=pump, args=(x, y), daemon=True).start()
 def forwarded(to): forward["to"] = to; time.sleep(.15)
-threading.Thread(target=nat, daemon=True).start(); threading.Thread(target=door, daemon=True).start()
+upnp["port"] = ssdp(); threading.Thread(target=nat, daemon=True).start(); threading.Thread(target=door, daemon=True).start()
 def wait(p):
     for _ in range(100):
         try: socket.create_connection(("127.0.0.1", p), 1).close(); return
@@ -87,6 +111,22 @@ try:
         ok(call(admin, "POST", "/api/remote", {"on": True, "current": PW}, c)[0] == 200, "on"); state(admin, c, "ready")
         about = {"service": f"http://127.0.0.1:{plain}", "email": email, "code": code, "zestd": str(zestd), "data": str(root / "one-data"), "outside": outside, "admin": admin, "cookie": c}
         raise SystemExit(subprocess.run(command, env={**os.environ, "ZEST_AWAY": json.dumps(about)}).returncode)
+
+    if upnp_only:
+        x, c, text = begin("one", port, admin, email, code, extra=("--router", f"127.0.0.1:{rport}")); ok(call(admin, "POST", "/api/remote", {"on": True, "current": PW}, c)[0] == 200, "on"); state(admin, c, "ready")
+        # A router that speaks only UPnP. What it opens is the port itself, so the way in from outside is forwarded by hand here
+        router["mode"] = "silent"
+        def upnp_as(mode, **maps): upnp.update(mode=mode, maps=maps, asked=[]); call(admin, "POST", "/api/remote/check", {}, c); return state(admin, c, "ready", "closed")
+        r = upnp_as("open"); ok(r["router"] == "open" and r["outside"] == port and upnp["maps"] == {str(port): ("127.0.0.1", str(port))} and upnp["asked"] == [("AddPortMapping", port, "7200")], (r, upnp))
+        r = upnp_as("forever"); ok(r["router"] == "open" and [a[2] for a in upnp["asked"]] == ["7200", "0"], upnp)
+        taken = {str(port): ("192.168.7.9", str(port))}; r = upnp_as("open", **taken); ok(upnp["maps"][str(port)] == taken[str(port)] and upnp["maps"][str(port + 1000)] == ("127.0.0.1", str(port)), "another device's port is left alone")
+        r = upnp_as("refuse"); ok(r["router"] == "refused" and not upnp["maps"], r); r = upnp_as("elsewhere"); ok(r["router"] == "silent" and not upnp["asked"], "it cannot send us to another address")
+        upnp_as("open", **{"7": ("192.168.7.9", "7")}); call(admin, "POST", "/api/remote", {"on": False}, c)
+        for _ in range(80):
+            if str(port) not in upnp["maps"]: break
+            time.sleep(.1)
+        ok(list(upnp["maps"]) == ["7"], "closed again, and nothing else")
+        print(f"{checks}/{checks} checks passed"); raise SystemExit
 
     # The service tries the caller's own address and nothing else
     ok(service("reach", {"port": outside}) == (200, {"address": "127.0.0.1", "open": True}), "an open port is reported"); ok(service("reach", {"port": free()})[1]["open"] is False, "a closed port too")
