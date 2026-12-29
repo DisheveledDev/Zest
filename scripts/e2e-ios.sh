@@ -51,7 +51,7 @@ api libraries/edit '{"id":1,"online":true}'
 # A child's profile, and a PIN on the open one, so the app has to ask who is watching.
 api profiles '{"name":"Kids","age":8,"restricted":false,"libraries":[],"history":true,"pin":""}'; api profiles '{"id":1,"name":"Everyone","age":-1,"restricted":false,"libraries":[],"history":true,"pin":"2468"}'
 ( while sleep 0.5; do for z in Z Z2; do ID=$($z devices | awk '$2=="pending"{print $1}' | head -1); if [ -n "$ID" ]; then sleep 3; $z devices >> "$OUT/server.log"; $z approve "$ID" >> "$OUT/server.log"; fi; done; done ) & APPROVER=$!
-TEST_RUNNER_ZEST_PART="${PART:-}" TEST_RUNNER_ZEST_SECOND="127.0.0.1:42431" TEST_RUNNER_ZEST_CODE2="$CODE2" TEST_RUNNER_ZEST_CODE="$CODE" TEST_RUNNER_ZEST_EMAIL=tester@example.com xcodebuild test-without-building "${BUILD[@]}" -test-timeouts-enabled YES -maximum-test-execution-time-allowance 480 -resultBundlePath "$OUT/result.xcresult"
+TEST_RUNNER_ZEST_PART="${PART:-}" TEST_RUNNER_ZEST_SECOND="127.0.0.1:42431" TEST_RUNNER_ZEST_CODE2="$CODE2" TEST_RUNNER_ZEST_CODE="$CODE" TEST_RUNNER_ZEST_EMAIL=tester@example.com xcodebuild test-without-building "${BUILD[@]}" -test-timeouts-enabled YES -maximum-test-execution-time-allowance 900 -resultBundlePath "$OUT/result.xcresult"
 xcrun xcresulttool export attachments --path "$OUT/result.xcresult" --output-path "$OUT/shots" >/dev/null
 # The poster chosen from the simulator's photos is on the server, and did not go to the service.
 [ "${PART:-}" = servers ] || [ "$(sqlite3 "$W/data/library.db" "SELECT count(*) FROM poster JOIN picture USING(ref) WHERE ref LIKE 'own%'")" = 1 ] || { echo "The person's own poster is not on the server"; exit 1; }

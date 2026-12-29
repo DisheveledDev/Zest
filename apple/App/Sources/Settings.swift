@@ -65,7 +65,7 @@ struct SettingsView: View {
             .scrollContentBackground(.hidden).background(Color.zestNavy)
             .navigationTitle("Settings").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-            .navigationDestination(for: Data.self) { id in if let s = model.servers.first(where: { $0.id == id }) { ServerView(server: s) } }
+            .navigationDestination(for: Data.self) { id in if let s = model.servers.first(where: { $0.id == id }) { ServerView(server: s) { path = [] } } }
             .onChange(of: mobile) { Task { await model.reconnect() } }
         }
         .tint(.zestBright).foregroundStyle(Color.zestInk)
@@ -81,8 +81,8 @@ struct SettingsView: View {
 /// One server’s name, and forgetting it.
 private struct ServerView: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
     let server: PairedServer
+    let back: () -> Void  // on iPad, `dismiss` would close all the settings
     @State private var name = ""
     @State private var confirming = false
     var body: some View {
@@ -98,7 +98,7 @@ private struct ServerView: View {
         .navigationTitle(Text(verbatim: server.label)).navigationBarTitleDisplayMode(.inline)
         .onAppear { name = server.label }.onDisappear { model.rename(server, name) }
         .confirmationDialog("Forget \(server.label)?", isPresented: $confirming, titleVisibility: .visible) {
-            Button("Forget server", role: .destructive) { name = server.label; dismiss(); model.forget(server) }
+            Button("Forget server", role: .destructive) { name = server.label; back(); model.forget(server) }
         }
     }
 }
