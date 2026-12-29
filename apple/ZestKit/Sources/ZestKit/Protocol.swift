@@ -20,8 +20,8 @@ func verificationNumber(_ th2: Data) -> String {
     let n = String(H(label("sas"), th2).prefix(8).beValue % 1_000_000)
     return String(repeating: "0", count: 6 - n.count) + n
 }
-func padded<T: Encodable>(_ v: T) throws -> Data {
-    var d = try JSONEncoder().encode(v), size = 256
+func padded<T: Encodable>(_ v: T, least: Int = 256) throws -> Data {
+    var d = try JSONEncoder().encode(v), size = least
     while size < d.count { size *= 2 }
     d.append(Data(repeating: 0x20, count: size - d.count))
     return d

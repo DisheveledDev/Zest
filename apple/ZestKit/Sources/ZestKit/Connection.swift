@@ -135,7 +135,10 @@ public struct MediaDetails: Codable, Sendable, Hashable {
 
 /// One encrypted connection to a server.
 actor Connection {
-    enum Status: Equatable { case pending, approved(accessKey: Data?), denied }
+    enum Status: Equatable { case pending, approved(Approval), denied }
+    /// `places` are where the server can be found later. `lookup` and `record` find it if those change, and are new if its private code is.
+    /// `alone`: the server let this device in by itself, without asking anyone.
+    struct Approval: Equatable { let accessKey: Data?, lookup: Data?, record: Data?, places: [Place]?, alone: Bool }
     private enum Reply: Sendable { case api(Data), media(Data) }
     nonisolated let number: String
     nonisolated let serverFp: Data
@@ -154,9 +157,13 @@ actor Connection {
     static func open(_ endpoint: NWEndpoint, handshake: ClientHandshake, expecting fp: Data?) async throws -> Connection {
         let tcp = NWProtocolTCP.Options()
         tcp.noDelay = true; tcp.connectionTimeout = 5
+        tcp.enableKeepalive = true; tcp.keepaliveIdle = 20; tcp.keepaliveInterval = 5; tcp.keepaliveCount = 3  // notices a connection that has quietly gone
         let nw = NWConnection(to: endpoint, using: NWParameters(tls: nil, tcp: tcp))
+        // The system would go on waiting for an address that refuses or never answers. Other reasons are left alone: someone may
+        // just be answering the question about the local network.
+        nw.stateUpdateHandler = { [weak nw] in if case .waiting(.posix(let e)) = $0, e == .ECONNREFUSED || e == .ETIMEDOUT { nw?.cancel() } }
         let timer = Task { try await Task.sleep(for: .seconds(10)); nw.cancel() }
-        defer { timer.cancel() }
+        defer { timer.cancel(); nw.stateUpdateHandler = nil }
         do {
             return try await withTaskCancellationHandler {
                 nw.start(queue: .global(qos: .userInitiated))
@@ -176,17 +183,19 @@ actor Connection {
         let nw = self.nw
         let (t, body) = try await withTaskCancellationHandler { try await Self.receive(nw) } onCancel: { nw.cancel() }
         guard t == 2 else { throw ZestError.badMessage }
-        struct S: Decodable { let event, status: String; let access_key: Data? }
+        struct S: Decodable { let event, status: String; let access_key, lookup, record: Data?; let places: [Place]?; let alone: Bool? }
         let s = try JSONDecoder().decode(S.self, from: channel.openApi(body))
         switch s.status {
         case "pending": return .pending
-        case "approved": return .approved(accessKey: s.access_key)
+        case "approved": return .approved(.init(accessKey: s.access_key, lookup: s.lookup, record: s.record, places: s.places, alone: s.alone ?? false))
         default: return .denied
         }
     }
 
     func start() {
         let nw = self.nw
+        // Leaving the house, or coming home, takes this connection's network away. Better to give up soon and connect again than to wait.
+        nw.viabilityUpdateHandler = { [weak self] good in Task { await self?.viable(good) } }
         Task { [weak self] in
             do {
                 while true {
@@ -196,6 +205,11 @@ actor Connection {
                 }
             } catch { await self?.fail(error) }
         }
+    }
+    private var lost: Task<Void, Error>?
+    private func viable(_ good: Bool) {
+        lost?.cancel()
+        lost = good ? nil : Task { [weak self] in try await Task.sleep(for: .seconds(3)); await self?.fail(ZestError.closed) }
     }
     private func handle(_ type: UInt8, _ body: Data) throws {
         if type == 3 {

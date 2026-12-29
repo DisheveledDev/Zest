@@ -5,9 +5,11 @@ import Security
 /// What a paired device keeps. Stored only in this device's Keychain.
 public struct PairedServer: Codable, Sendable, Equatable {
     public let serverFingerprint: Data
-    let keys: AccountKeys
+    var keys: AccountKeys
     let accessKey, edSeed, mldsaSeed: Data
     var address: String?
+    /// Where it said it could be found, the last time it was reached. Optional, as older pairings have none.
+    var places: [Place]?
 }
 
 public enum SecretStore {
@@ -23,6 +25,11 @@ public enum SecretStore {
                                     kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly, kSecAttrSynchronizable: false]
         let r = SecItemAdd(base.merging(add) { $1 } as CFDictionary, nil)
         guard r == errSecSuccess else { throw ZestError.remote("Keychain error \(r)") }
+    }
+    /// Updates what is kept about this pairing. Does nothing if it has been forgotten or replaced meanwhile.
+    public static func update(_ s: PairedServer) {
+        guard let now = load(), now != s, now.serverFingerprint == s.serverFingerprint, now.edSeed == s.edSeed, let d = try? JSONEncoder().encode(s) else { return }
+        SecItemUpdate(base as CFDictionary, [kSecValueData: d] as CFDictionary)
     }
     public static func clear() { SecItemDelete(base as CFDictionary) }
     /// Deleting an app leaves its Keychain behind. A pairing older than the app's own folder is from before it was installed again.
@@ -50,11 +57,12 @@ public enum Discovery {
         }
         return b.browseResults.map(\.endpoint)
     }
-    static func endpoints(_ address: String?, seconds: Double = 4) async -> [NWEndpoint] {
-        guard let a = address?.trimmingCharacters(in: .whitespaces), !a.isEmpty else { return await find(seconds: seconds) }
+    static func typed(_ address: String?) -> [NWEndpoint] {
+        guard let a = address?.trimmingCharacters(in: .whitespaces), !a.isEmpty else { return [] }
         let (host, port) = split(a)
-        return [.hostPort(host: .init(host), port: .init(rawValue: port) ?? 42420)]
+        return endpoints([Place(host: host, port: port)])
     }
+    static func endpoints(_ places: [Place]) -> [NWEndpoint] { places.map { .hostPort(host: .init($0.host), port: .init(rawValue: $0.port) ?? 42420) } }
     /// “192.168.1.20”, “nas.local:42420”, “fd00::5” or “[fd00::5]:42420”
     static func split(_ a: String) -> (host: String, port: UInt16) {
         if a.hasPrefix("["), let end = a.firstIndex(of: "]") {
@@ -69,71 +77,115 @@ public enum Discovery {
 
 /// A paired server. Reconnects when needed.
 public actor ZestClient {
-    private let server: PairedServer
+    private var server: PairedServer
+    private let directory: Directory?
+    private let remember: @Sendable (PairedServer) -> Void
     private var connection: Connection?
-    private var connecting: Task<Connection, Error>?
+    private var connecting: Task<(Connection, Connection.Approval), Error>?
     private var profile: (id: Int, pin: String)?  // in memory only, for when the connection drops
-    public init(_ server: PairedServer) { self.server = server }
+    /// `remember` is given what to keep when the server can be found in a new way.
+    public init(_ server: PairedServer, directory: Directory? = .standard, remember: @escaping @Sendable (PairedServer) -> Void = { _ in }) {
+        self.server = server; self.directory = directory; self.remember = remember
+    }
 
     /// Pairs with a server. `onNumber` gives the number to compare. Once the server has approved the device, `confirm` asks whether
     /// it showed the same number: someone who knows the code could otherwise answer in the server's place.
-    public static func pair(email: String, code: String, address: String?, deviceName: String,
-                            onNumber: @escaping @Sendable (String) -> Void, confirm: @escaping @Sendable (String) async -> Bool) async throws -> PairedServer {
+    /// If the server approves devices by itself, `alone` is true, and the question is whether that was expected.
+    public static func pair(email: String, code: String, address: String?, deviceName: String, directory: Directory? = .standard,
+                            onNumber: @escaping @Sendable (String) -> Void, confirm: @escaping @Sendable (_ number: String, _ alone: Bool) async -> Bool) async throws -> PairedServer {
         let keys = try await Task.detached { try AccountKeys(email: email, code: code) }.value
         let id = try Identity()
         var last: Error = ZestError.notFound
-        for e in await Discovery.endpoints(address, seconds: 20) {  // long enough to answer the question about the local network
-            let c: Connection
-            do { c = try await Connection.open(e, handshake: .init(identity: id, mode: .pair, psk: keys.pairing, name: deviceName), expecting: nil) }
-            catch { try Task.checkCancellation(); last = error; continue }  // perhaps someone else's server
-            defer { c.close() }
-            var shown = false
-            while true {
-                switch try await c.status() {
-                case .pending: shown = true; onNumber(c.number)
-                case .denied: throw ZestError.denied
-                case .approved(let access):
-                    // Every pairing uses a new identity, so no real server can know it already.
-                    guard let access, shown else { throw ZestError.badMessage }
-                    guard await confirm(c.number) else { throw ZestError.notConfirmed }
-                    try Task.checkCancellation()
-                    return PairedServer(serverFingerprint: c.serverFp, keys: keys, accessKey: access, edSeed: id.ed.rawRepresentation, mldsaSeed: id.mldsa.seedRepresentation, address: address)
+        // One at a time, as each asks the server for approval. Without an address: this network, then where the server registered itself,
+        // then this network again, for long enough to answer the question about the local network.
+        let typed = Discovery.typed(address)
+        let sources: [@Sendable () async -> [NWEndpoint]] = !typed.isEmpty ? [{ typed }] : [
+            { await Discovery.find(seconds: 3) },
+            { Discovery.endpoints((try? await directory?.places(keys)) ?? []) },
+            { await Discovery.find(seconds: 15) },
+        ]
+        for places in sources {
+            for e in await places() {
+                let c: Connection
+                do { c = try await Connection.open(e, handshake: .init(identity: id, mode: .pair, psk: keys.pairing, name: deviceName), expecting: nil) }
+                catch { try Task.checkCancellation(); last = error; continue }  // perhaps someone else's server
+                defer { c.close() }
+                var shown = false
+                while true {
+                    switch try await c.status() {
+                    case .pending: shown = true; onNumber(c.number)
+                    case .denied: throw ZestError.denied
+                    case .approved(let a):
+                        // Every pairing uses a new identity, so no real server can know it already.
+                        guard let access = a.accessKey, shown else { throw ZestError.badMessage }
+                        guard await confirm(c.number, a.alone) else { throw ZestError.notConfirmed }
+                        try Task.checkCancellation()
+                        return PairedServer(serverFingerprint: c.serverFp, keys: keys, accessKey: access, edSeed: id.ed.rawRepresentation, mldsaSeed: id.mldsa.seedRepresentation, address: address, places: a.places)
+                    }
                 }
             }
+            try Task.checkCancellation()
         }
         throw last
     }
 
     private func connect() async throws -> Connection {
         if let c = connection, await !c.failed { return c }
-        if let t = connecting { return try await t.value }
-        let s = server, who = profile
-        let t = Task {
+        if let t = connecting { return try await t.value.0 }
+        let s = server, who = profile, directory = directory
+        let t = Task { () -> (Connection, Connection.Approval) in
             let id = try Identity(edSeed: s.edSeed, mldsaSeed: s.mldsaSeed)
-            var last: Error = ZestError.notFound
-            // An address typed in long ago may have changed, so then look for the server as well.
-            func attempt(_ places: [NWEndpoint]) async throws -> Connection? {
-              for e in places {
-                do {
-                    let c = try await Connection.open(e, handshake: .init(identity: id, mode: .device, psk: s.accessKey, name: ""), expecting: s.serverFingerprint)
-                    guard case .approved = try await c.status() else { c.close(); throw ZestError.denied }
-                    await c.start()
-                    // If the PIN has changed since, the next request says to choose a profile again.
-                    if let who { do { try await c.use(who.id, pin: who.pin) } catch ZestError.wrongPin {} catch ZestError.tooManyPins {} catch ZestError.missing {} }
-                    return c
-                } catch ZestError.denied { throw ZestError.denied } catch ZestError.wrongDetails { last = ZestError.wrongServer } catch { last = error }  // another server on this network, or this one set up again
-              }
-              return nil
-            }
-            if let c = try await attempt(Discovery.endpoints(s.address)) { return c }
-            if s.address?.isEmpty == false, let c = try await attempt(Discovery.find()) { return c }
-            throw last
+            let found = try await Self.first([
+                { Discovery.typed(s.address) + Discovery.endpoints(s.places ?? []) },  // where it was last time
+                { await Discovery.find() },                                            // this network
+                {  // where it is registered, if neither of those works soon
+                    try? await Task.sleep(for: .seconds(1.5))
+                    guard !Task.isCancelled, let directory, let places = try? await directory.places(s.keys) else { return [] }
+                    return Discovery.endpoints(places)
+                },
+            ], s, id)
+            await found.0.start()
+            // If the PIN has changed since, the next request says to choose a profile again.
+            if let who { do { try await found.0.use(who.id, pin: who.pin) } catch ZestError.wrongPin {} catch ZestError.tooManyPins {} catch ZestError.missing {} }
+            return found
         }
         connecting = t
         defer { connecting = nil }
-        let c = try await t.value
+        let (c, now) = try await t.value
         connection = c
+        // The server may have moved, or have a new private code. This way it can still be found the next time.
+        var kept = server
+        if let places = now.places, !places.isEmpty { kept.places = places }
+        if let l = now.lookup, let r = now.record, l.count == 32, r.count == 32 { kept.keys = AccountKeys(lookup: l, record: r, pairing: kept.keys.pairing) }
+        if kept != server { server = kept; remember(kept) }
         return c
+    }
+    /// Tries every place from every source at the same time, and keeps the first connection to the right server.
+    private static func first(_ sources: [@Sendable () async -> [NWEndpoint]], _ s: PairedServer, _ id: Identity) async throws -> (Connection, Connection.Approval) {
+        typealias Found = (Connection, Connection.Approval)
+        @Sendable func one(_ e: NWEndpoint) async -> Result<Found, Error> {
+            do {
+                let c = try await Connection.open(e, handshake: .init(identity: id, mode: .device, psk: s.accessKey, name: ""), expecting: s.serverFingerprint)
+                guard case .approved(let a) = try await c.status() else { c.close(); throw ZestError.denied }
+                return .success((c, a))
+            } catch { return .failure(error) }
+        }
+        @Sendable func best(_ jobs: [@Sendable () async -> Result<Found, Error>]) async -> Result<Found, Error> {
+            await withTaskGroup(of: Result<Found, Error>.self) { g in
+                for j in jobs { g.addTask { await j() } }
+                var won: Found?, last: Error = ZestError.notFound
+                for await r in g {
+                    switch r {
+                    case .success(let f): if won == nil { won = f; g.cancelAll() } else { f.0.close() }
+                    case .failure(ZestError.denied): if won == nil { last = ZestError.denied; g.cancelAll() }  // from the right server, so nowhere else will do
+                    case .failure(ZestError.wrongDetails), .failure(ZestError.wrongServer): if last as? ZestError != .denied { last = ZestError.wrongServer }  // another server on this network, or this one set up again
+                    case .failure(let e): if last as? ZestError == .notFound { last = e }
+                    }
+                }
+                return won.map { .success($0) } ?? .failure(last)
+            }
+        }
+        return try await best(sources.map { places in { await best(Set(await places()).map { e in { await one(e) } }) } }).get()
     }
     private func retrying<T: Sendable>(_ f: @Sendable (Connection) async throws -> T) async throws -> T {
         do { return try await f(connect()) } catch let e as ZestError where e != .closed { throw e } catch {

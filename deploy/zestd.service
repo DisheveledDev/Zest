@@ -4,8 +4,10 @@ After=network-online.target avahi-daemon.service
 Wants=network-online.target avahi-daemon.service
 
 [Service]
-# Film and TV lookups stay off until switched on for a library in the web admin.
-ExecStart=/opt/zest/zestd --data-dir /var/lib/zest run --metadata-url https://registration.zestdeck.com
+# Film and TV lookups stay off until switched on for a library in the web admin. /etc/default/zest is the place for options of your own.
+Environment=ZEST_OPTIONS=
+EnvironmentFile=-/etc/default/zest
+ExecStart=/opt/zest/zestd --data-dir /var/lib/zest run --metadata-url https://registration.zestdeck.com $ZEST_OPTIONS
 User=zest
 Group=zest
 StateDirectory=zest

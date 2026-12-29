@@ -2,6 +2,7 @@
 #include <functional>
 #include <iostream>
 #include "zest/protocol.hpp"
+#include "zest/registration.hpp"
 using namespace zest;
 static int failures = 0, checks = 0;
 #define CHECK(x) do { ++checks; if (!(x)) { ++failures; std::cerr << "FAIL line " << __LINE__ << ": " #x "\n"; } } while (0)
@@ -70,6 +71,7 @@ int main(int argc, char** argv) {
   Channel ch(Bytes(32), B("app_server"), B("sid"));
   CHECK(ch.openApi(bytes(v["api_frame"].get<std::string>()))["id"] == 7);
   CHECK(str(ch.openMedia(unb64(v["media_frame"].get<std::string>())).data) == "media");
+  CHECK(openRecord(a.record, unb64(v["address"]["record"].get<std::string>())) == v["address"]["places"]);
   std::cout << checks - failures << "/" << checks << " checks passed\n";
   return failures != 0;
 }

@@ -6,6 +6,19 @@
     "pairing": "jQLmBrRvdlkR4hvrhXu+ZJ67bvkW1ubIrYNxpfqlkUE=",
     "record": "njrSlCwfeqB9yMdlhpI88p8Y00FkHqGHoRqTvcyaXjE="
   },
+  "address": {
+    "places": [
+      {
+        "host": "203.0.113.7",
+        "port": 42420
+      },
+      {
+        "host": "192.168.1.20",
+        "port": 42420
+      }
+    ],
+    "record": "r0pb/DjVrKX1xEJoG82xnzwTW+w06Cv6Jh8g1T3WVoIj+hZa7MVfAC3Ey+QEkxsnwbGeFnuU5SJTmlg4uQR9TYCYdFHuNzmOAP7+FuVJ6KNkH1BnFtJi8LuQtUYnaTbev30WEPHBu8b2XermMo+TyS4BdgVJrnD2/TUMihEsoFJ9/OYQ8Lk85VWCppUMANB5wVwbYbt7txouPbaA8l2HekNiOp4nUlvIMhKC+KWSyf8g0rjeTOsCOA+ds3yThUY1tFulYocAkc1oKpmapIRBBd4napUMj2MJh/0cA/yN/sZOE4oObGx9i5s9+IswAQz5lHv4mlfczTGzkUdXnn191JIjJMmtHU7tOly5WHkrDokQ6SM+MAJpgRG6VchZnDNZE6XXT9cefFWjq0Tm8gtQYrrlTV0iiiwroi4VT/ACkStboOln357Qh+L+UYnlPNPL2N3BGqMZOklcqQaZSvsGcQc5ijBcr70LNSS/rNUlj9zMfZO9Q0LmqMJUr8Hm0yzODI+WRvwdc6H2CT2tAT/+zOmKTh12kTIKs4MmPV8autd6dK/DTgnBQyowIVxCWvMjaZKS8yE/kcP3mDBskm1K3YgzNWlfj5/v2MjDcfOE3sBTHB1gaKrQN63EekbXdCI6wL30xDULLa63ap+FdQT1du6pObmdJX1b6xOSe+NoKZmPSlNlgkJ0V4at3TTCSYFMXQZiafTzs5JL3qXROicgzY8RbulpUftnrUQiluSgH5y98JkVbPmMiwICgrbNiJf8+UIYgjRAD6aZmnSY5IKOtOFuo8xoecjkNaaWzZ716NSHEqaQJSyiP2gstiOf9bgfrGQ+3rO27WLxnfRVG/dsV1fmDBSvojy4sQ1SsTqfHoBiwYEIyZuHCx1Ol8QmTiTjjBDwnQpTt6YVpnDZaWkgb1MmMnLL4xvierXLFcOmUbSfFXCH6XBUOOW0Yp+PvjndpSAoXgvtSlHXGLDditb6L5JRiL9n12QLpZt9Hz+xZZBCrrTnb9bCQeJ700B27lJ0a1D59g7xKCygmTZzs7ERQ8Az2J2P+wbvCZFMLfyhFBEG49cxRr+rsl9SS0Fl+HCS7OfKD3p4dXevU0aI7uMbXXJjCvSb84IPk6apf/hgiKytKyaLc3q+KpOlj1cPD+IfGeOLWsh8+7zUB3K8rARvyL8874ZPUIlDOpJ2ni+PCL7jBh/CT4A5YOYKwQOId91tjvbcvZkOXlwVkPyfX7BE0QjyuSehc8+h/Ih8UBPj68oEC14LFH2JfHYmi0ZJV8MrjgoWBxom4ErrYrS8E3B7iuQklYj+D5QocX5Pi30JEG5g6hBKexIJxfKRWMwoMxN1zmvItpnx+LLySSTsbJHSClU3S2XoUtXvYq8JmxzNhgZ+HPb7e33833sNWmFAw8yUKGIMZp5fJRV0HVu/VvaLzA=="
+  },
   "api_frame": "{\"alg\":\"X25519-MLKEM768/AES-256-GCM\",\"payload\":\"KNhe/iChjCQAhGevydDUv1/21m5ZViBLplmURmVOvDupsWgL5rUxrf1sobBjR80vRul63H4Sg96IJXsrcVnbw40mxWxrLfl5D5ed3kQs3+u+WzKo1NbOJVH+fNJ7sfRcNJ1YmUYZ6HRUNkTO//RbTIyvvpDCTEmAHOEMegG4zGeY4skxGzeGC0WczKbbmM+cgxylhjCcW9SQhOqTEvNVtkN/iAX/M/CKR0mmjnMFNO7qnQU98YV9cXVgtGowMhJuNRotr8mPs3PoPsV/3aW2ueNYV+hO6ZAmpdPP0hPfQhHFQeKAqeazxcjTgr1GycQuTb6c8NpQo3d/VPq7Pah/sCpHo1WS9Ks5XFCSswk4YjM=\",\"seq\":0,\"sid\":\"CgoKCgoKCgoKCgoKCgoKCg==\",\"v\":1}",
   "handshake": {
     "app_server": "SlUIlII42NTLBVWvoTGTT0vv7YKtVTyGPw8/xKLepi8=",

@@ -9,7 +9,7 @@ import ZestKit
                 switch model.stage {
                 case .setup: SetupView()
                 case .waiting(let number): WaitingView(number: number)
-                case .confirming(let number): ConfirmView(number: number)
+                case .confirming(let number, let alone): ConfirmView(number: number, alone: alone)
                 case .profiles: ProfilesView()
                 case .library: LibraryView()
                 }
@@ -20,7 +20,7 @@ import ZestKit
 }
 
 @MainActor @Observable final class AppModel {
-    enum Stage: Equatable { case setup, waiting(String?), confirming(String), profiles, library }
+    enum Stage: Equatable { case setup, waiting(String?), confirming(String, alone: Bool), profiles, library }
     private(set) var stage = Stage.setup
     private(set) var shelves: [Shelf] = []
     private(set) var profiles: [Profile] = []
@@ -41,7 +41,7 @@ import ZestKit
     init() {
         useZestTitles()
         SecretStore.clearIfReinstalled()
-        if let s = SecretStore.load() { client = ZestClient(s); stage = .library }
+        if let s = SecretStore.load() { client = ZestClient(s, remember: SecretStore.update); stage = .library }
     }
 
     func pair(email: String, code: String, address: String) {
@@ -54,17 +54,17 @@ import ZestKit
             do {
                 let s = try await ZestClient.pair(email: email, code: code, address: address.isEmpty ? nil : address, deviceName: name, onNumber: { n in
                     Task { @MainActor in if self.attempt == mine, case .waiting = self.stage { self.stage = .waiting(n) } }
-                }, confirm: { n in await self.ask(n, attempt: mine) })
+                }, confirm: { n, alone in await self.ask(n, alone, attempt: mine) })
                 guard attempt == mine else { return }
                 try SecretStore.save(s)
-                client = ZestClient(s)
+                client = ZestClient(s, remember: SecretStore.update)
                 stage = .library
             } catch { if attempt == mine { stage = .setup; if !Task.isCancelled { problem = Self.describe(error) } } }
         }
     }
-    private func ask(_ number: String, attempt mine: Int) async -> Bool {
+    private func ask(_ number: String, _ alone: Bool, attempt mine: Int) async -> Bool {
         guard attempt == mine else { return false }
-        stage = .confirming(number)
+        stage = .confirming(number, alone: alone)
         return await withCheckedContinuation { answer = $0 }
     }
     /// Whether the server showed the same number.
@@ -130,8 +130,8 @@ import ZestKit
         case .unsafeVideo: "This file tries to fetch video from another address, or can’t be read, so Zest won’t play it."
         case .remote: "The server couldn’t do that. Check what you entered and try again."
         case .timedOut: "Your server is taking too long to answer. Try again in a moment."
-        case .notFound: "Zest couldn’t find your server. Check that you’re on the same network, and that Local Network is on for Zest in Settings."
-        default: "Zest couldn’t reach your server. Check that it’s running and that you’re on the same network."
+        case .notFound: "Zest couldn’t find your server. At home, check that Local Network is on for Zest in Settings. Away from home, remote access has to be on in your server’s web admin."
+        default: "Zest couldn’t reach your server. Check that it’s running. Away from home, remote access has to be on in your server’s web admin."
         }
     }
 }

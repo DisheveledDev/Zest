@@ -1,0 +1,8 @@
+# Options for the Zest server. After a change, run: sudo systemctl restart zestd
+#   --port N             the port for devices, normally 42420
+#   --admin-port N       the port for the web admin, normally 42421
+#   --admin-local-only   open the web admin on this machine only
+#   --no-discovery       do not announce the server on the home network
+#   --metadata-url URL   use another registration service
+#   --router ADDRESS     for remote access, if Zest cannot find the router
+ZEST_OPTIONS=""

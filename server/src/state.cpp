@@ -38,7 +38,7 @@ std::vector<Device> parseDevices(const fs::path& dir) {
   if (!fs::exists(dir / "devices.json")) return out;
   auto now = int64_t(time(nullptr));
   for (auto& d : read(dir / "devices.json")) {
-    Device x{d.at("id"), d.at("name"), d.at("status"), d.at("number"), d.at("requested")};
+    Device x{d.at("id"), d.at("name"), d.at("status"), d.at("number"), d.at("requested"), d.value("alone", false)};
     if (x.status == "pending" && now - x.requested > kPendingSeconds) continue;
     out.push_back(x);
   }
@@ -46,7 +46,7 @@ std::vector<Device> parseDevices(const fs::path& dir) {
 }
 void saveDevices(const fs::path& dir, const std::vector<Device>& ds) {
   Json j = Json::array();
-  for (auto& d : ds) j.push_back({{"id", d.id}, {"name", d.name}, {"status", d.status}, {"number", d.number}, {"requested", d.requested}});
+  for (auto& d : ds) j.push_back({{"id", d.id}, {"name", d.name}, {"status", d.status}, {"number", d.number}, {"requested", d.requested}, {"alone", d.alone}});
   writePrivate(dir / "devices.json", j);
 }
 }  // namespace
@@ -59,14 +59,37 @@ void State::create(const Config& c) {
   Lock l(dir_);
   if (exists()) throw Error("already set up");
   writePrivate(dir_ / "server.json", {{"ed_seed", b64(c.edSeed)}, {"mldsa_seed", b64(c.mldsaSeed)}, {"access_key", b64(c.access)},
-    {"lookup_id", b64(c.lookup)}, {"record_key", b64(c.record)}, {"pairing_key", b64(c.pairing)}, {"media", c.media}});
+    {"lookup_id", b64(c.lookup)}, {"record_key", b64(c.record)}, {"pairing_key", b64(c.pairing)}, {"media", c.media}, {"strong", c.strong}});
 }
-void State::setAccount(const AccountKeys& k) {
+void State::setAccount(const AccountKeys& k, bool strong) {
   Lock l(dir_);
   auto j = read(dir_ / "server.json");
-  j["lookup_id"] = b64(k.lookup); j["record_key"] = b64(k.record); j["pairing_key"] = b64(k.pairing);
+  j["lookup_id"] = b64(k.lookup); j["record_key"] = b64(k.record); j["pairing_key"] = b64(k.pairing); j["strong"] = int(strong);
   writePrivate(dir_ / "server.json", j);
 }
+void State::setStrong() {
+  Lock l(dir_);
+  auto j = read(dir_ / "server.json");
+  j["strong"] = 1;
+  writePrivate(dir_ / "server.json", j);
+}
+RemoteSetting State::remote() const {
+  if (!fs::exists(dir_ / "remote.json")) return {};
+  auto j = read(dir_ / "remote.json");
+  return {j.at("on"), j.at("listed"), j.value("time", uint64_t(0))};
+}
+void State::saveRemote(const RemoteSetting& r) { writePrivate(dir_ / "remote.json", {{"on", r.on}, {"listed", r.listed}, {"time", r.time}}); }
+void State::setRemote(bool on) { Lock l(dir_); auto r = remote(); r.on = on; saveRemote(r); }
+void State::setListed(bool listed) { Lock l(dir_); auto r = remote(); if (r.listed != listed) { r.listed = listed; saveRemote(r); } }
+uint64_t State::registering() {
+  Lock l(dir_);
+  auto r = remote();
+  r.time = std::max(uint64_t(::time(nullptr)), r.time + 1);
+  saveRemote(r);
+  return r.time;
+}
+bool State::letIn() const { return fs::exists(dir_ / "settings.json") && read(dir_ / "settings.json").value("let_in", false); }
+void State::setLetIn(bool on) { Lock l(dir_); writePrivate(dir_ / "settings.json", {{"let_in", on}}); }
 void State::setPassword(const std::string& p) {
   auto salt = randomBytes(32), hash = argon2id(bytes(p), salt);
   Lock l(dir_);
@@ -82,7 +105,7 @@ Config State::load() const {
   if (!exists()) throw Error("not set up yet: run 'zestd setup' first");
   auto j = read(dir_ / "server.json");
   auto b = [&](const char* k) { return unb64(j.at(k).get<std::string>()); };
-  return {b("ed_seed"), b("mldsa_seed"), b("access_key"), b("lookup_id"), b("record_key"), b("pairing_key"), j.at("media")};
+  return {b("ed_seed"), b("mldsa_seed"), b("access_key"), b("lookup_id"), b("record_key"), b("pairing_key"), j.at("media"), j.value("strong", -1)};
 }
 std::vector<Device> State::devices() const { Lock l(dir_); return parseDevices(dir_); }
 std::optional<Device> State::device(const std::string& id) const {
@@ -100,7 +123,7 @@ bool State::request(const Device& d) {
   saveDevices(dir_, ds);
   return true;
 }
-bool State::edit(const std::string& prefix, bool approving, std::string& message) {
+bool State::edit(const std::string& prefix, bool approving, std::string& message, bool alone) {
   Lock l(dir_);
   auto ds = parseDevices(dir_);
   std::vector<size_t> hits;
@@ -108,10 +131,11 @@ bool State::edit(const std::string& prefix, bool approving, std::string& message
   if (prefix.size() < 4 || hits.size() != 1) { message = "no single device matches '" + prefix + "'"; return false; }
   auto i = hits[0];
   message = ds[i].name;
+  if (approving && ds[i].status == "pending") ds[i].alone = alone;
   if (approving) ds[i].status = "approved"; else ds.erase(ds.begin() + long(i));
   saveDevices(dir_, ds);
   return true;
 }
-bool State::approve(const std::string& p, std::string& m) { return edit(p, true, m); }
-bool State::remove(const std::string& p, std::string& m) { return edit(p, false, m); }
+bool State::approve(const std::string& p, std::string& m, bool alone) { return edit(p, true, m, alone); }
+bool State::remove(const std::string& p, std::string& m) { return edit(p, false, m, false); }
 }  // namespace zest

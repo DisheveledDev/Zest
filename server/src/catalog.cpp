@@ -284,9 +284,46 @@ void Catalog::removeFolder(int64_t library, const std::string& folder) {
   std::lock_guard l(m_);
   Transaction t(db_);
   { Stmt q(db_, "SELECT count(*), sum(path = ?2) FROM folder WHERE library = ?1"); q << library << folder; q.step(); if (!q.num(1)) throw Error("missing"); if (q.num(0) < 2) throw Error("last_folder"); }
-  { Stmt q(db_, "DELETE FROM item WHERE library = ? AND root = ?"); q << library << folder; q.step(); }
-  { Stmt q(db_, "DELETE FROM folder WHERE library = ? AND path = ?"); q << library << folder; q.step(); }
+  dropFolder(library, folder);
   settleShows(library);
+  t.commit();
+}
+void Catalog::dropFolder(int64_t library, const std::string& folder) {
+  { Stmt q(db_, "DELETE FROM item WHERE library = ? AND root = ?"); q << library << folder; q.step(); }
+  Stmt q(db_, "DELETE FROM folder WHERE library = ? AND path = ?"); q << library << folder; q.step();
+}
+void Catalog::editLibrary(int64_t id, const LibraryEdit& e) {
+  if (e.name && (e.name->empty() || e.name->size() > 100)) throw Error("name");
+  if (e.type && *e.type != "films" && *e.type != "tv" && *e.type != "home") throw Error("type");
+  if (e.folders && e.folders->empty()) throw Error("last_folder");
+  std::lock_guard l(m_);
+  Transaction t(db_);
+  std::string type;
+  { Stmt q(db_, "SELECT type FROM library WHERE id = ?"); q << id; if (!q.step()) throw Error("missing"); type = q.text(0); }
+  if (e.name) { Stmt q(db_, "UPDATE library SET name = ? WHERE id = ?"); q << *e.name << id; q.step(); }
+  if (e.type && *e.type != type) {  // names are read differently, so every one is read again. Home videos are never looked up.
+    type = *e.type;
+    { Stmt q(db_, "UPDATE library SET type = ?1, online = online AND ?1 <> 'home' WHERE id = ?2"); q << type << id; q.step(); }
+    Stmt q(db_, "UPDATE item SET stamp = '' WHERE library = ?"); q << id; q.step();
+  }
+  if (e.folders) {
+    std::set<std::string> have, want;
+    { Stmt q(db_, "SELECT path FROM folder WHERE library = ?"); q << id; while (q.step()) have.insert(q.text(0)); }
+    for (auto& f : *e.folders) {
+      std::error_code ec;
+      auto real = fs::canonical(f, ec).string();
+      want.insert(!have.count(f) && !ec && have.count(real) ? real : f);  // one we have stays, even while its drive is unplugged
+    }
+    for (auto& f : have) if (!want.count(f)) dropFolder(id, f);
+    for (auto& f : want) if (!have.count(f)) insertFolder(id, f);
+    settleShows(id);
+  }
+  for (auto& [what, on] : e.on) {
+    if (what != "online" && what != "suggest" && what != "contribute" && what != "ai" && what != "convert") throw Error("what");
+    if (type == "home" && on && what != "convert") throw Error("what");
+    Stmt q(db_, ("UPDATE library SET " + what + " = ?" + (what == "convert" ? "" : ", asked = 1") + " WHERE id = ?").c_str()); q << int64_t(on) << id; q.step();
+    if (what == "ai" && on) exec(db_, "DELETE FROM online WHERE data = '' AND (key LIKE 'film|%' OR key LIKE 'series|%')");  // worth asking again
+  }
   t.commit();
 }
 bool Catalog::removeLibrary(int64_t id) {
@@ -750,6 +787,7 @@ void Catalog::scanFolder(int64_t library, const std::string& type, const std::st
   int64_t added = 0;
   Transaction t(db_);
   { Stmt q(db_, "UPDATE folder SET available = ? WHERE library = ? AND path = ?"); q << int64_t(available) << library << folder; q.step(); if (!sqlite3_changes(db_)) return; }  // removed while scanning
+  { Stmt q(db_, "SELECT 1 FROM library WHERE id = ? AND type = ?"); q << library << type; if (!q.step()) return; }  // or made another type, which starts a scan of its own
   if (!available) { t.commit(); if (before) activity().record("folder_missing", {{"folder", folder}, {"library", name}}, true); return; }
   for (auto& f : found) {
     auto id = idOf(f);

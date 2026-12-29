@@ -82,10 +82,25 @@ Strength estimate(const std::string& text) {
   if (r.bits < kMinCodeBits) r.reasons.push_back("short");
   return r;
 }
+bool strongCode(const std::string& code) {
+  auto s = normaliseCode(code);
+  auto bits = estimate(s).bits;
+  if (bits >= kMinCodeBits) return true;
+  // The kinds Zest makes: 20 digits, or 5 words from its list. Chance patterns make the estimate too low for some of them. In 12,000 random
+  // codes the lowest was 48.9, while the best of those people might pick, such as three dates or five fruits, came to 46.6.
+  if (bits < 48) return false;
+  if (s.size() == 20 && isDigits(s)) return true;
+  static const auto list = [] { std::set<std::string> w; std::istringstream in(assetText("words.txt")); for (std::string x; in >> x;) w.insert(x); return w; }();
+  std::istringstream in(s);
+  std::set<std::string> used;
+  for (std::string x; in >> x;) if (!list.count(x)) return false; else used.insert(x);
+  return used.size() >= 5;
+}
 double yearsToGuess(double bits) { return std::exp2(bits - 1) / 1e6 / 31557600; }
 }  // namespace zest
 
-std::string zest::generateCode(const std::string& style) {
+namespace zest {
+static std::string draw(const std::string& style) {
   std::string o;
   if (style == "number") {
     for (int i = 0; i < 20; ++i) { if (i && i % 4 == 0) o += ' '; o += char('0' + randomBelow(10)); }
@@ -99,3 +114,8 @@ std::string zest::generateCode(const std::string& style) {
   for (int i = 0; i < 5; ++i) { if (i) o += ' '; o += w[randomBelow(7776)]; }
   return o;
 }
+// About one in 800 repeats a word, which looks like something a person picked. Drawing again keeps all but a hair of the 64 bits.
+std::string generateCode(const std::string& style) {
+  for (;;) if (auto code = draw(style); strongCode(code)) return code;
+}
+}  // namespace zest

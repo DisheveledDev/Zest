@@ -79,10 +79,23 @@ struct WaitingView: View {
 }
 
 /// The server has approved this device. It counts only if it was the right server, which the number shows.
+/// A server that approves by itself has nobody looking at the number, so the person only says whether they expected that.
 struct ConfirmView: View {
     @Environment(AppModel.self) private var model
-    let number: String
-    var body: some View {
+    let number: String, alone: Bool
+    var body: some View { if alone { letIn } else { compare } }
+    private var letIn: some View {
+        VStack(spacing: 20) {
+            Spacer()
+            Text("Your server let this device in").font(.zest(28).weight(.medium)).multilineTextAlignment(.center).accessibilityAddTraits(.isHeader)
+            Text("It’s set to approve new devices automatically. If you didn’t turn that on, this may not be your server.").multilineTextAlignment(.center).foregroundStyle(Color.zestDim)
+            Spacer()
+            Button("Continue") { model.confirm(true) }.buttonStyle(ZestButton()).accessibilityIdentifier("same")
+            Button("I didn’t turn that on") { model.confirm(false) }.foregroundStyle(Color.zestBright).frame(maxWidth: .infinity, minHeight: 44).contentShape(.rect)
+        }
+        .padding(24).frame(maxWidth: 460).frame(maxWidth: .infinity, maxHeight: .infinity).background(Color.zestNavy)
+    }
+    private var compare: some View {
         VStack(spacing: 20) {
             Spacer()
             Text("Did your server show this number?").font(.zest(28).weight(.medium)).multilineTextAlignment(.center).accessibilityAddTraits(.isHeader)

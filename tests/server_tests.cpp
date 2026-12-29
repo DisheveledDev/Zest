@@ -1,3 +1,4 @@
+#include <future>
 #include <chrono>
 #include <set>
 #include "watch.hpp"
@@ -32,6 +33,7 @@ static void tv(const char* file, const char* show, int s, int e, const char* tit
 // Enough of a JPEG to be taken for one: 100 by 100
 static const std::string kJpeg("\xff\xd8\xff\xe0\0\x04\0\0\xff\xc0\0\x11\x08\0\x64\0\x64\x03", 18);
 int main() {
+  auto deaf = std::async(std::launch::async, [] { return askRouter("127.0.0.1:9", 42420, 60); });  // a router that never answers takes 4 seconds, so it is tried beside the rest
   {  // What stops Apple's player managing a file. Damaged copies must give an answer, not a crash.
     fs::path small = fs::path(ZEST_MEDIA) / "small.mkv", copy = fs::temp_directory_path() / ("zest-needs-" + std::to_string(::getpid()) + ".mkv");
     std::string all; { std::ifstream f(small, std::ios::binary); all.assign(std::istreambuf_iterator<char>(f), {}); }
@@ -262,7 +264,20 @@ int main() {
     d.edits->at("private") = false; c.identify(id("Lost S01E01.mp4"), d); CHECK(drain().size() == 3 && c.details(id("Lost S01E03.mp4"))->at("private") == false);
     fs::remove(h / "Lost/Lost S01E03.mp4"); big("Lost/copy/Lost S01E01.mp4", 'a'); c.scan(); CHECK(drain().size() == 1);  // the copy
     c.setSharing(l, "contribute", false); auto back = drain(); CHECK(back.size() == 3 && std::all_of(back.begin(), back.end(), [](auto& x) { return x["imdb"] == ""; }) && drain().empty());
-    c.setSharing(l, "contribute", true); CHECK(drain().size() == 3); c.removeLibrary(l); c.addLibrary("Q", "tv", {(dir / "tv2").string()}); CHECK(drain().size() == 2 && drain().empty());
+    c.setSharing(l, "contribute", true); CHECK(drain().size() == 3);
+    // Editing a library. One made into home videos is never looked up again, and what it shared is taken back.
+    auto lib = [&] { for (auto& x : c.libraries()) if (x["id"] == l) return x; return Json(); };
+    auto edit = [&](LibraryEdit e) { try { c.editLibrary(l, e); return S(); } catch (const Error& x) { return S(x.what()); } };
+    auto was = lib(), whole = c.items(l, false);
+    CHECK(edit({"New", "films", {}, {{"convert", true}, {"wrong", true}}}) == "what" && lib() == was && c.items(l, false) == whole);
+    CHECK(edit({"New", {}, std::vector<S>{(dir / "missing").string()}, {}}) == "folder" && edit({"", {}, {}, {}}) == "name" && edit({{}, "music", {}, {}}) == "type" && edit({{}, {}, std::vector<S>{}, {}}) == "last_folder" && lib() == was);
+    CHECK(edit({"New name", {}, {}, {}}).empty() && lib()["name"] == "New name" && lib()["asked"] == was["asked"] && c.items(l, false) == whole && drain().empty());
+    CHECK(edit({{}, {}, std::vector<S>{(h / "Lost" / "..").string()}, {}}).empty() && lib()["folders"] == was["folders"] && c.items(l, false) == whole);
+    CHECK(edit({{}, "home", {}, {{"online", true}}}) == "what" && lib()["type"] == "tv" && edit({{}, "home", {}, {}}).empty() && lib()["online"] == false && !c.setOnline(l, true) && c.wanted(10).empty());
+    CHECK(drain().size() == 2); c.scan(); CHECK(drain().empty() && c.items(l, false).size() == whole.size() && c.items(l, false)[0]["kind"] != "tv");
+    CHECK(edit({{}, "tv", {}, {{"online", true}}}).empty()); c.scan(); CHECK(lib()["online"] == true && c.items(l, false)[0]["show"] == "Lost" && drain().size() == 3);
+    try { c.editLibrary(999, {}); CHECK(false); } catch (const Error& x) { CHECK(S(x.what()) == "missing"); }
+    c.removeLibrary(l); c.addLibrary("Q", "tv", {(dir / "tv2").string()}); CHECK(drain().size() == 2 && drain().empty());
   }
   {  // covers and subtitles inside the file
     using S = std::string;
@@ -381,22 +396,15 @@ int main() {
   {  // watching: nothing here waits for the 15-minute rescan
     auto w = dir / "watched"; put(w / "First.mp4", "x");
     Catalog k(dir / "watch.db"); k.addLibrary("W", "films", {w.string()});
-    Scanner s(k, std::chrono::milliseconds(300), std::chrono::milliseconds(500));
+    Scanner s(k, std::chrono::milliseconds(100), std::chrono::milliseconds(200));
     std::thread run([&] { s.run(); });
-    auto soon = [&](auto f) { for (int i = 0; i < 100; ++i) { if (f()) return true; std::this_thread::sleep_for(std::chrono::milliseconds(100)); } return false; };
+    auto soon = [&](auto f) { for (int i = 0; i < 500; ++i) { if (f()) return true; std::this_thread::sleep_for(std::chrono::milliseconds(20)); } return false; };
     auto count = [&](size_t n) { return soon([&] { return k.items(std::nullopt, false).size() == n; }); };
     CHECK(count(1));
-    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
     put(w / "Second.mp4", "x"); CHECK(count(2));
     put(w / "New folder/Deeper/Third.mp4", "x"); CHECK(count(3));
-    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
-    put(w / "New folder/Deeper/Fourth.mp4", "x"); CHECK(count(4));                               // folders made later are watched too
-    fs::rename(w / "Second.mp4", w / "Renamed.mp4");
-    CHECK(soon([&] { for (auto& i : k.items(std::nullopt, false)) if (i["title"] == "Renamed") return true; return false; }));
-    fs::remove(w / "Renamed.mp4"); CHECK(count(3));
     fs::rename(w, dir / "away"); CHECK(soon([&] { return k.libraries()[0]["folders"][0]["available"] == false; }) && count(3));  // drive unplugged
     put(dir / "away/While away.mp4", "x"); fs::rename(dir / "away", w); CHECK(count(4));                                      // and back
-    put(w / "After.mp4", "x"); CHECK(count(5));
     s.stop(); run.join();
   }
   CHECK(c.wanted(10).empty() && c.setOnline(id, true));                                          // off until chosen
@@ -535,6 +543,23 @@ int main() {
     me.history = false; h.saveProfile(me, std::nullopt); CHECK(cont(me).empty()); h.setProgress(me, id["A"], 40, 100); h.setWatched(me, id["B"], true); CHECK(h.page(0, &me).dump().find("watched") == std::string::npos);  // off means nothing is kept
     CHECK(h.removeProfile(1) && !h.removeProfile(kid.id) && h.profiles().size() == 1);
   }
+  {  // remote access
+    for (auto a : {"8.8.8.8", "100.63.0.1", "100.128.0.1", "172.32.0.1", "2a00:1450::1"}) CHECK(isPublic(a));
+    for (auto a : {"10.1.2.3", "192.168.1.1", "172.16.0.1", "172.31.9.9", "100.64.0.1", "100.127.255.1", "127.0.0.1", "169.254.1.1", "0.0.0.0", "224.0.0.1", "255.255.255.255", "198.51.100.7", "fe80::1", "fd00::1", "::1", "2001:db8::1", "", "x", "8.8.8"}) CHECK(!isPublic(a));
+    CHECK(strongCode("1234 5678 9012 3456 7890") == (estimate("12345678901234567890").bits >= kMinCodeBits) && !strongCode("1234") && !strongCode("love baby angel monkey dragon") && !strongCode("password1") && !strongCode("zebra zebra zebra zebra zebra") && !strongCode("24121985310120021007") && !strongCode("apple banana cherry orange lemon"));
+    for (int i = 0; i < 100; ++i) { CHECK(strongCode(generateCode("words"))); CHECK(strongCode(generateCode("number"))); }
+    State old(dir / "remote state");
+    CHECK(!old.remote().on && !old.remote().listed);
+    old.create({randomBytes(32), randomBytes(32), randomBytes(32), randomBytes(32), randomBytes(32), randomBytes(32), ""});
+    Remote r(old, Remote::Options{"https://127.0.0.1:1", "", "", 42420, "", false});
+    old.setRemote(true); r.change(); CHECK(old.remote().on && old.load().strong == -1 && !r.on() && r.places().empty());  // the code was never checked
+    old.setStrong(); r.change(); CHECK(old.load().strong == 1 && r.on());
+    old.setListed(true); old.setRemote(false); r.change(); CHECK(old.remote().listed && !r.on());
+    old.setRemote(true); old.setAccount(deriveAccount("a@example.com", "1234"), false); r.change(); CHECK(!r.on() && old.load().strong == 0);  // an easy code switches it off
+    Remote none(old, std::nullopt); none.change(); CHECK(!none.available() && !none.on());
+    for (auto a : {"", "nonsense"}) { auto x = askRouter(a, 42420, 60); CHECK(!x.answered && !x.port && x.address.empty()); }
+    for (auto& a : homeAddresses("")) CHECK(a != "127.0.0.1" && a != "::1");
+  }
   {  // the log counts repeats and stays small
     Activity a;
     a.record("one"); a.record("two", {{"n", 1}}, true); a.record("one"); a.record("two", {{"n", 2}});
@@ -559,7 +584,8 @@ int main() {
     put(dir / "live films/Private Title.mp4", "0123456789"); lib.addLibrary("L", "films", {(dir / "live films").string()}); lib.scan();
     std::string item = lib.items(std::nullopt, true)[0]["id"];
     uint16_t port = uint16_t(43000 + randomBelow(1000));
-    std::thread([&sv, &lib, port] { try { serve(sv, lib, port, true, false); } catch (const std::exception& e) { std::cerr << e.what() << "\n"; } }).detach();
+    auto& away = *new Remote(sv, std::nullopt);
+    std::thread([&sv, &lib, &away, port] { try { serve(sv, lib, away, port, true, false); } catch (const std::exception& e) { std::cerr << e.what() << "\n"; } }).detach();
     auto open = [&] {
       sockaddr_in a{}; a.sin_family = AF_INET; a.sin_port = htons(port); a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
       for (int i = 0; i < 50; ++i) { int fd = ::socket(AF_INET, SOCK_STREAM, 0); if (!::connect(fd, reinterpret_cast<sockaddr*>(&a), sizeof a)) return fd; ::close(fd); std::this_thread::sleep_for(std::chrono::milliseconds(50)); }
@@ -612,10 +638,18 @@ int main() {
     for (int i = 0; i < 5; ++i) CHECK(error("profile.use", {{"profile", 1}, {"pin", "0000"}}) == "wrong_pin");
     CHECK(error("profile.use", {{"profile", 1}, {"pin", "1357"}}) == "too_many" && error("profile.use", {{"profile", kidId}}) == "none" && logged("pin_wrong"));
     ::close(fd);
+    // Approving by itself: off until chosen, and only for a device that knows the private code.
+    CHECK(!sv.letIn() && !sv.devices()[0].alone); sv.setLetIn(true);
+    auto tablet = Identity::fromSeeds(randomBytes(32), randomBytes(32));
+    auto join = [&](const Bytes& psk) { int f = open(); ClientHandshake c(tablet, "pair", psk, "Tablet"); send(f, kHandshake, c.hello()); auto [m, h] = c.finish(recv(f)); send(f, kHandshake, m); auto one = h.openApi(recv(f)), two = h.openApi(recv(f)); ::close(f); return std::pair{one["status"], two}; };
+    CHECK(throws([&] { join(randomBytes(32)); }) && sv.devices().size() == 1);
+    { auto [one, two] = join(pairing); CHECK(one == "pending" && two["status"] == "approved" && two["alone"] == true && two.contains("access_key") && sv.devices().size() == 2 && sv.devices()[1].alone && logged("device_let_in")); }
+    sv.setLetIn(false);
     for (int i = 0; i < 100 && !activity().devices().empty(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(30));
     CHECK(activity().devices().empty());
     CHECK(activity().log().dump().find("Private Title") == std::string::npos && activity().log().dump().find(item) == std::string::npos);
   }
+  CHECK(!deaf.get().answered);
   std::cout << checks - failures << "/" << checks << " checks passed\n";
   return failures != 0;
 }

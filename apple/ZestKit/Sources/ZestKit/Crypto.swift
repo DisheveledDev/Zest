@@ -49,6 +49,7 @@ public struct AccountKeys: Codable, Sendable, Equatable {
         let prk = hkdfExtract(salt: label("root"), Data(root))
         lookup = hkdfExpand(prk, label("lookup")); record = hkdfExpand(prk, label("record")); pairing = hkdfExpand(prk, label("pairing"))
     }
+    init(lookup: Data, record: Data, pairing: Data) { self.lookup = lookup; self.record = record; self.pairing = pairing }
     private static let space: Set<Character> = [" ", "\t", "\n", "\r", "\r\n"]
     static func normalise(email: String) -> String {
         let t = String(email.drop { space.contains($0) }.reversed().drop { space.contains($0) }.reversed())

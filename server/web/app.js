@@ -96,8 +96,8 @@ function login() {
 }
 
 let refresh, view = 0;
-// The page is kept in the address, so Back and reload work: #libraries, #profiles, #devices, #security, #activity, #log or #library-3.
-const pages = { profiles, devices, security, activity, log };
+// The page is kept in the address, so Back and reload work: #libraries, #profiles, #devices, #settings, #activity, #log or #library-3.
+const pages = { profiles, devices, settings, activity, log };
 async function route() {
   clearTimeout(refresh); const mine = ++view;
   const page = location.hash.slice(1), id = /^library-(\d+)$/.exec(page)?.[1];
@@ -113,46 +113,71 @@ const count = n => n === 1 ? t('video') : t('videos', { n: n.toLocaleString() })
 const extras = ['suggest', 'contribute', 'ai'], opened = new Set();  // opened: libraries whose settings are unfolded
 // Said wherever details can be asked for or shared.
 const promise = more => el('div', { className: 'promise' }, el('h2', {}, t('anonymous')), el('p', {}, t('anonymousHelp')), more);
+// Everything that can be chosen about a library. `l` is the one being changed, or nothing for a new one.
+function choices(l, lookups = false) {
+  const id = k => (l ? 'edit-' : k === 'name' || k === 'type' || k === 'folders' ? '' : 'add-') + k;
+  const name = el('input', { required: true, maxLength: 100, id: id('name'), value: l?.name ?? '' }), folders = el('textarea', { rows: Math.max(2, l?.folders.length ?? 0), required: true, spellcheck: false, id: id('folders'), value: l?.folders.map(f => f.path).join('\n') ?? '' });
+  const type = el('select', { id: id('type') }, ['films', 'tv', 'home'].map(v => el('option', { value: v, selected: v === l?.type }, t(v)))), again = el('small', { hidden: true, role: 'status' }, t('typeAgain'));
+  const tick = (k, on) => el('input', { type: 'checkbox', checked: on, id: id(k) }), box = (k, i) => el('label', { className: 'check' }, i, el('span', {}, t(k)), el('small', {}, t(k + 'Help')));
+  const ticks = Object.fromEntries(['online', ...extras].map(k => [k, tick(k, !l || l.type === 'home' || l[k])])), convert = l && tick('convert', l.convert);
+  const sharing = el('div', { className: 'sharing', hidden: true }, promise(), Object.entries(ticks).map(([k, i]) => box(k, i)));
+  const offer = (can = lookups) => { lookups = can; sharing.hidden = !lookups || type.value === 'home'; again.hidden = !l || type.value === l.type; for (const k of extras) ticks[k].disabled = !ticks.online.checked; };
+  type.addEventListener('change', () => offer()); ticks.online.addEventListener('change', () => offer()); offer();
+  const value = () => ({ name: name.value.trim(), type: type.value, folders: folders.value.split('\n').map(s => s.trim()).filter(Boolean), ...(convert && { convert: convert.checked }),
+    ...(sharing.hidden ? l ? {} : { online: false } : Object.fromEntries(Object.entries(ticks).filter(([k, i]) => !l || i.checked !== l[k]).map(([k, i]) => [k, i.checked]))) });
+  return { name, folders, offer, value, fields: [field(t('name'), name), el('div', {}, field(t('type'), type), again), field(t('folders'), folders, t('readOnly')), sharing, convert && box('convert', convert)] };
+}
 async function libraries() {
   const list = el('div'), n = notice(), scan = el('button', { onclick: async () => { try { await api('scan', {}); setTimeout(draw, 150); } catch (e) { tell(n, e); } } }, t('scan'));
-  const name = el('input', { required: true, maxLength: 100, id: 'name' }), type = el('select', { id: 'type' }, ['films', 'tv', 'home'].map(v => el('option', { value: v }, t(v)))), folders = el('textarea', { rows: 2, required: true, spellcheck: false, id: 'folders' });
   const none = el('p', { className: 'dim', hidden: true }, t('noLibraries'));
-  const tick = what => el('input', { type: 'checkbox', checked: true, id: 'add-' + what }), ticks = Object.fromEntries(['online', ...extras].map(k => [k, tick(k)]));
-  const sharing = el('div', { className: 'sharing', hidden: true }, promise(), Object.entries(ticks).map(([k, i]) => el('label', { className: 'check' }, i, el('span', {}, t(k)), el('small', {}, t(k + 'Help')))));
-  const offer = () => { sharing.hidden = !lookups || type.value === 'home'; for (const k of extras) ticks[k].disabled = !ticks.online.checked; };
-  let adding = false, lookups = false;
-  type.addEventListener('change', offer); ticks.online.addEventListener('change', offer);
-  const opener = el('button', { onclick: () => { adding = !adding; toggle(); if (adding) name.focus(); } }, t('addLibrary'));
-  const add = form(async () => { await api('libraries', { name: name.value.trim(), type: type.value, folders: folders.value.split('\n').map(s => s.trim()).filter(Boolean), online: !sharing.hidden && ticks.online.checked, ...Object.fromEntries(extras.map(k => [k, ticks[k].checked])) }); name.value = folders.value = ''; adding = false; setTimeout(draw, 150); },
-    t('add'), el('h2', {}, t('addLibrary')), none, field(t('name'), name), field(t('type'), type), field(t('folders'), folders, t('readOnly')), sharing);
+  let adding = false, editing = false, fresh = choices();
+  const opener = el('button', { onclick: () => { adding = !adding; toggle(); if (adding) fresh.name.focus(); } }, t('addLibrary'));
+  const add = form(async () => { await api('libraries', fresh.value()); fresh.name.value = fresh.folders.value = ''; adding = false; setTimeout(draw, 150); }, t('add'), el('h2', {}, t('addLibrary')), none, fresh.fields);
   const nudge = el('div'), about = el('div');  // nudge: a question about libraries from before these choices existed
-  const toggle = () => { add.hidden = !adding && !opener.hidden; nudge.hidden = about.hidden = !add.hidden; opener.textContent = t(adding ? 'cancel' : 'addLibrary'); opener.setAttribute('aria-expanded', String(adding)); };
+  const toggle = () => { add.hidden = !adding && !opener.hidden; nudge.hidden = about.hidden = !add.hidden || editing; scan.disabled = opener.disabled = editing; opener.textContent = t(adding ? 'cancel' : 'addLibrary'); opener.setAttribute('aria-expanded', String(adding)); };
   toggle();
   show(false, el('div', { className: 'row title' }, el('h1', { className: 'grow' }, t('libraries')), scan, opener), n, add, nudge, list, about);
   const mine = view;
-  async function change(body) { try { await api('libraries/folders', body); setTimeout(draw, 150); } catch (e) { tell(n, e); } }
+  // The list is not redrawn while a library is being edited, as that would throw away what has been typed.
+  function edit(l, section, lookups) {
+    const c = choices(l, lookups), close = async () => { editing = false; await draw(); document.getElementById('edit-' + l.id)?.focus(); };
+    const f = form(async () => {
+      const v = c.value(), gone = l.folders.filter(f => !v.folders.includes(f.path)).map(f => f.path);
+      if (gone.length && !confirm(t('confirmRemoveFolder', { folder: gone.join(', '), name: l.name }))) return;
+      if (v.convert && !l.convert && !confirm(t('confirmConvert', { name: v.name }))) return;
+      await api('libraries/edit', { id: l.id, ...v }); close();
+    }, t('saveChanges'), el('h2', {}, t('editLibrary', { name: l.name })), c.fields);
+    f.append(el('button', { type: 'button', className: 'quiet wide', onclick: close }, t('cancel')));
+    editing = true; toggle(); section.className = ''; section.replaceChildren(f); c.name.focus();
+  }
   async function draw() {
     clearTimeout(refresh);
+    if (editing) return;
     let r, c; try { [r, c] = await Promise.all([api('libraries'), api('conversions')]); } catch (e) { if (mine === view) tell(n, e); return; }
     if (mine !== view) return;
     scan.disabled = r.scanning; scan.textContent = t(r.scanning ? 'scanning' : 'scan');
-    lookups = r.lookups; offer();
+    if (editing) return;
+    fresh.offer(r.lookups);
     const off = r.lookups ? r.libraries.filter(l => l.type !== 'home' && !l.asked) : [], any = r.lookups && r.libraries.some(l => l.type !== 'home');
     const answer = on => async () => { try { await api('libraries/answer', { ids: off.map(l => l.id), on }); } catch (e) { tell(n, e); } draw(); };
     nudge.replaceChildren(...(off.length ? [promise([el('p', {}, t('onlineAll', { list: new Intl.ListFormat('en').format(off.map(l => `“${l.name}”`)) })), el('div', { className: 'row' }, el('button', { className: 'primary', onclick: answer(true) }, t('turnOn')), el('button', { className: 'quiet', onclick: answer(false) }, t('notNow')))])] : []));
     about.replaceChildren(...(any && !off.length ? [promise()] : []));
     const empty = !r.libraries.length;
     none.hidden = !empty; scan.hidden = opener.hidden = empty; toggle();
-    list.replaceChildren(...r.libraries.map(l => el('section', { className: 'library' },
-      el('div', {}, el('h2', {}, l.name), el('p', {}, l.name === t(l.type) ? count(l.count) : `${t(l.type)}, ${count(l.count)}`),
-        l.folders.map(f => el('div', { className: 'folder' }, el('small', {}, f.path), l.folders.length > 1 && el('button', { className: 'quiet small', ariaLabel: `${t('remove')}: ${f.path}`, onclick: () => confirm(t('confirmRemoveFolder', { folder: f.path, name: l.name })) && change({ id: l.id, remove: f.path }) }, t('remove')), !f.available && el('p', { className: 'notice' }, '⚠ ' + t('unavailable')))),
-        el('div', {}, el('button', { className: 'quiet small', ariaLabel: `${t('addFolder')}: ${l.name}`, onclick: () => { const v = prompt(t('addFolderPrompt', { name: l.name }))?.trim(); if (v) change({ id: l.id, add: v }); } }, t('addFolder'))), l.unreadable > 0 && el('details', { className: 'more', open: opened.has('bad-' + l.id), ontoggle: e => { opened[e.target.open ? 'add' : 'delete']('bad-' + l.id); } }, el('summary', {}, l.unreadable === 1 ? t('unreadableOne') : t('unreadable', { n: l.unreadable.toLocaleString() })), el('ul', { className: 'failed' }, c.unreadable.filter(i => i.library === l.id).map(i => el('li', {}, el('small', {}, i.file))))), l.unplayable > l.unreadable && el('div', {}, el('small', {}, l.unplayable - l.unreadable === 1 ? t('unplayableOne') : t('unplayable', { n: (l.unplayable - l.unreadable).toLocaleString() }))),
-        (l.convert || l.unplayable > l.unreadable) && el('label', { className: 'check' }, el('input', { type: 'checkbox', checked: l.convert, onchange: async e => { const on = e.target.checked; if (!on || confirm(t('confirmConvert', { name: l.name }))) try { await api('libraries/convert', { id: l.id, on }); } catch (x) { tell(n, x); } draw(); } }), el('span', {}, t('convert')), el('small', {}, t('convertHelp'))),
-        converting(l, c, async id => { try { await api('conversions/retry', { id }); } catch (x) { tell(n, x); } draw(); }),
-        r.lookups && l.type !== 'home' && el('label', { className: 'check' }, el('input', { type: 'checkbox', checked: l.online, onchange: async e => { try { await api('libraries/online', { id: l.id, online: e.target.checked }); } catch (x) { tell(n, x); } draw(); } }), el('span', {}, t('online')), el('small', {}, t('onlineHelp'))),
-        r.lookups && l.online && el('details', { className: 'more', open: opened.has(l.id), ontoggle: e => { if (e.target.open) opened.add(l.id); else opened.delete(l.id); } }, el('summary', {}, t('onlineMore')), extras.map(what => el('label', { className: 'check' }, el('input', { type: 'checkbox', checked: l[what], onchange: async e => { try { await api('libraries/sharing', { id: l.id, what, on: e.target.checked }); } catch (x) { tell(n, x); } draw(); } }), el('span', {}, t(what)), el('small', {}, t(what + 'Help')))))),
-      el('div', { className: 'row' }, el('a', { className: 'button', href: '#library-' + l.id, ariaLabel: `${t('view')}: ${l.name}` }, t('view')),
-      el('button', { className: 'quiet', ariaLabel: `${t('remove')}: ${l.name}`, onclick: async () => { if (confirm(t('confirmRemove', { name: l.name }))) { try { await api('libraries/remove', { id: l.id }); draw(); } catch (e) { tell(n, e); } } } }, t('remove'))))));
+    list.replaceChildren(...r.libraries.map(l => {
+      const lacking = l.unplayable - l.unreadable, bad = 'bad-' + l.id;
+      const on = r.lookups && l.type !== 'home' ? t(l.online ? 'sumOnline' : 'sumOffline') : '';
+      const section = el('section', { className: 'library' },
+        el('div', {}, el('h2', {}, l.name), el('p', {}, l.name === t(l.type) ? count(l.count) : `${t(l.type)}, ${count(l.count)}`),
+          l.folders.map(f => el('div', { className: 'folder' }, el('small', {}, f.path), !f.available && el('p', { className: 'notice' }, '⚠ ' + t('unavailable')))), (on || l.convert) && el('div', { className: 'folder' }, el('small', {}, [on, l.convert && t('sumConvert')].filter(Boolean).join(' '))),
+          l.unreadable > 0 && el('details', { className: 'more', open: opened.has(bad), ontoggle: e => { opened[e.target.open ? 'add' : 'delete'](bad); } }, el('summary', {}, l.unreadable === 1 ? t('unreadableOne') : t('unreadable', { n: l.unreadable.toLocaleString() })), el('ul', { className: 'failed' }, c.unreadable.filter(i => i.library === l.id).map(i => el('li', {}, el('small', {}, i.file))))),
+          lacking > 0 && el('div', { className: 'folder' }, el('small', {}, lacking === 1 ? t('unplayableOne') : t('unplayable', { n: lacking.toLocaleString() }), !l.convert && ' ' + t('convertHint'))),
+          converting(l, c, async id => { try { await api('conversions/retry', { id }); } catch (x) { tell(n, x); } draw(); })),
+        el('div', { className: 'row' }, el('a', { className: 'button', href: '#library-' + l.id, ariaLabel: `${t('view')}: ${l.name}` }, t('view')),
+          el('button', { id: 'edit-' + l.id, ariaLabel: `${t('edit')}: ${l.name}`, onclick: () => edit(l, section, r.lookups) }, t('edit')),
+          el('button', { className: 'quiet', ariaLabel: `${t('remove')}: ${l.name}`, onclick: async () => { if (confirm(t('confirmRemove', { name: l.name }))) { try { await api('libraries/remove', { id: l.id }); draw(); } catch (e) { tell(n, e); } } } }, t('remove'))));
+      return section;
+    }));
     if (r.scanning) refresh = setTimeout(draw, 1000); else if (r.libraries.some(l => l.convert)) refresh = setTimeout(draw, 5000);
   }
   await draw();
@@ -271,21 +296,22 @@ async function profiles() {
   await draw();
 }
 async function devices() {
-  const list = el('div'), n = notice(), mine = view;
-  show(false, el('div', { className: 'row title' }, el('h1', {}, t('devices'))), n, list);
+  const list = el('div'), n = notice(), auto = el('p', { hidden: true }, t('letInNow') + ' ', el('a', { href: '#settings' }, t('letInChange'))), mine = view;
+  show(false, el('div', { className: 'row title' }, el('h1', {}, t('devices'))), n, auto, list);
   const act = (path, body) => async () => { try { await api('devices/' + path, body); n.hidden = true; } catch (e) { tell(n, e); } draw(); };
   let last = '';
   async function draw() {
     clearTimeout(refresh);
     try {
-      const { devices: ds } = await api('devices');
+      const { devices: ds, let_in } = await api('devices');
       if (mine !== view) return;
+      auto.hidden = !let_in;
       if (JSON.stringify(ds) !== last) {  // leave the page alone, and the keyboard focus with it, unless something changed
         last = JSON.stringify(ds);
         list.replaceChildren(...(ds.length ? ds.sort((a, b) => b.status.localeCompare(a.status)).map(d => d.status === 'pending'
           ? el('section', { className: 'card pending' }, el('h2', {}, t('isMatch', { name: d.name })), el('p', { className: 'number' }, d.number.slice(0, 3) + ' ' + d.number.slice(3)), el('p', { className: 'dim' }, t('compare')),
             el('div', { className: 'row' }, el('button', { className: 'primary', onclick: act('approve', { id: d.id, number: d.number }) }, t('approve')), el('button', { onclick: act('revoke', { id: d.id }) }, t('reject'))))
-          : el('section', { className: 'device row' }, el('div', { className: 'grow' }, el('h2', {}, d.name), el('small', {}, d.since ? t('approvedOn', { date: new Date(d.since * 1000).toLocaleDateString(undefined, { dateStyle: 'medium' }) }) : t('approved'))),
+          : el('section', { className: 'device row' }, el('div', { className: 'grow' }, el('h2', {}, d.name), el('small', {}, d.since ? t(d.alone ? 'approvedAlone' : 'approvedOn', { date: new Date(d.since * 1000).toLocaleDateString(undefined, { dateStyle: 'medium' }) }) : t('approved'))),
             el('button', { className: 'quiet', ariaLabel: `${t('revoke')}: ${d.name}`, onclick: () => confirm(t('confirmRevoke', { name: d.name })) && act('revoke', { id: d.id })() }, t('revoke')))) : [el('p', { className: 'dim' }, t('noDevices'))]));
       }
     } catch (e) { if (mine !== view) return; tell(n, e); }
@@ -293,32 +319,74 @@ async function devices() {
   }
   await draw();
 }
-async function security() {
-  // Each change opens only when asked for, so a new code is never mistaken for the one in use.
-  function part(title, help, label, build) {
-    const body = el('div'), done = el('p', { className: 'done', role: 'status' }), b = el('button', { onclick: () => toggle(!body.childElementCount) }, label);
-    function toggle(open, text = '') {
-      body.replaceChildren(...(open ? [build(m => { toggle(false, m); b.focus(); })] : []));
-      b.textContent = open ? t('cancel') : label; b.setAttribute('aria-expanded', String(open)); done.textContent = text;
-      if (open) body.querySelector('input').focus();
-    }
-    b.setAttribute('aria-expanded', 'false');
-    return el('section', { className: 'device' }, el('div', { className: 'row' }, el('div', { className: 'grow' }, el('h2', {}, title), el('p', { className: 'dim' }, help)), b), done, body);
+// A setting whose form opens only when asked for, so a new code is never mistaken for the one in use.
+function part(title, help, label, build) {
+  const body = el('div'), done = el('p', { className: 'done', role: 'status' }), b = el('button', { onclick: () => toggle(!body.childElementCount) }, label);
+  function toggle(open, text = '') {
+    body.replaceChildren(...(open ? [build(m => { toggle(false, m); b.focus(); })] : []));
+    b.textContent = open ? t('cancel') : label; b.setAttribute('aria-expanded', String(open)); done.textContent = text;
+    if (open) body.querySelector('input').focus();
   }
-  const current = id => el('input', { type: 'password', autocomplete: 'current-password', required: true, id });
-  show(false, el('div', { className: 'row title' }, el('h1', {}, t('security'))),
+  b.setAttribute('aria-expanded', 'false');
+  return el('section', { className: 'device' }, el('div', { className: 'row' }, el('div', { className: 'grow' }, el('h2', {}, title), el('p', { className: 'dim' }, help)), b), done, body);
+}
+const password = id => el('input', { type: 'password', autocomplete: 'current-password', required: true, id });
+async function settings() {
+  const n = notice(), letIn = el('div'), box = el('div'), ask = el('div'), started = el('div');
+  show(false, el('div', { className: 'row title' }, el('h1', {}, t('settings'))), n, letIn,
+    el('section', { className: 'device' }, el('h2', {}, t('remote')), el('p', { className: 'dim' }, t('remoteHelp')), box, ask),
     part(t('codeStyle'), t('codeHelp'), t('changeCode'), done => {
-      const email = el('input', { type: 'email', autocomplete: 'off', required: true, id: 'email' }), code = chooser(), old = current('code-current');
+      const email = el('input', { type: 'email', autocomplete: 'off', required: true, id: 'email' }), code = chooser(), old = password('code-current');
       code.make().catch(() => {});
       return form(async () => { await api('code', { current: old.value, email: email.value, ...code.value() }); done('✓ ' + t('codeChanged', { email: email.value.trim() })); }, t('saveCode'),
         field(t('email'), email, t('codeEmailHelp')), code.fields, field(t('currentPassword'), old));
     }),
     part(t('adminPassword'), t('adminPasswordHelp'), t('changePassword'), done => {
-      const old = current('password-current'), next = el('input', { type: 'password', autocomplete: 'new-password', required: true, id: 'password' });
+      const old = password('password-current'), next = el('input', { type: 'password', autocomplete: 'new-password', required: true, id: 'password' });
       return form(async () => { await api('password', { current: old.value, password: next.value }); done('✓ ' + t('passwordChanged')); }, t('changePassword'),
         field(t('currentPassword'), old), field(t('newPassword'), next), meter(next, 'password'));
-    }),
-    el('p', { className: 'after' }, el('small', {}, t('forgotten'))));
+    }), started, el('p', { className: 'after' }, el('small', {}, t('forgotten'))));
+
+  const mine = view;
+  async function general(moved) {  // moved: the keyboard was on a button that this replaces
+    let s; try { s = await api('settings'); } catch (e) { if (mine === view) tell(n, e); return; }
+    if (mine !== view) return;
+    const set = async body => { await api('settings', body); n.hidden = true; await general(true); };
+    letIn.replaceChildren(s.let_in
+      ? el('section', { className: 'device' }, el('div', { className: 'row' }, el('div', { className: 'grow' }, el('h2', {}, t('letInOn')), el('p', { className: 'dim' }, t('letInHelp'))), el('button', { onclick: () => set({ let_in: false }).catch(e => tell(n, e)) }, t('turnOff'))))
+      : part(t('letIn'), t('letInHelp'), t('turnOn'), () => {
+        const old = password('let-in-current');
+        return form(() => set({ let_in: true, current: old.value }), t('letInTurnOn'), s.easy_code && el('p', { className: 'notice' }, '⚠ ' + t('letInEasy')), field(t('currentPassword'), old));
+      }));
+    if (moved) letIn.querySelector('button').focus();
+    const v = s.started, rows = [['version', v.version], ['devicePort', v.port], ['adminPort', v.admin_port], ['adminFrom', t(v.admin_home ? 'homeNetwork' : 'thisServer')], ['foundAtHome', t(v.discovery ? 'yes' : 'no')], ['zestService', v.service || t('notUsed')], ['converter', t(v.converter ? 'running' : 'notRunning')]];
+    started.replaceChildren(el('section', { className: 'device' }, el('h2', {}, t('started')), el('p', { className: 'dim' }, t('startedHelp')), el('dl', {}, rows.map(([k, x]) => [el('dt', {}, t(k)), el('dd', {}, String(x))]))));
+  }
+
+  let known = false, look;
+  const send = (path, body) => async () => { try { await api(path, body); n.hidden = true; } catch (e) { tell(n, e); } look(); };
+  function open() {
+    const close = () => { ask.replaceChildren(); box.hidden = false; look(); };
+    const old = password('remote-password'), email = el('input', { type: 'email', autocomplete: 'off', required: true, id: 'remote-email' }), code = el('input', { type: 'password', autocomplete: 'off', required: true, id: 'remote-code' });
+    const f = form(async () => { await api('remote', { on: true, current: old.value, ...(known ? {} : { email: email.value, code: code.value }) }); close(); }, t('remoteOn'), el('h2', {}, t('remoteOnTitle')),
+      !known && [el('p', { className: 'dim' }, t('remoteCheckCode')), field(t('email'), email), field(t('codeStyle'), code)], field(t('currentPassword'), old));
+    f.append(el('button', { type: 'button', className: 'quiet wide', onclick: close }, t('cancel')));
+    box.hidden = true; ask.replaceChildren(f); f.querySelector('input').focus();
+  }
+  await general();
+  if (mine === view) look = await live('remote', 2000, n, r => {
+    known = r.known;
+    const v = { outside: r.outside, port: r.port, home: r.home, address: r.address ? `${r.address}:${r.outside}` : '' };
+    const state = !r.available ? 'none' : r.wanted && !r.on ? 'weak' : r.state, good = state === 'ready';
+    // How to open the port by hand, when the router would not do it for us.
+    const steps = state === 'closed' && el('ol', { className: 'todo' }, (r.router === 'refused' ? ['remoteAllow', 'remoteForward'] : ['remoteForward']).map(k => el('li', {}, t(k, v))));
+    const help = good && r.let_in ? 'remote_ready_alone' : `remote_${state}_help`;
+    box.replaceChildren(el('div', { className: 'state' }, el('h3', { role: 'status' }, (good ? '✓ ' : ['off', 'none', 'checking'].includes(state) ? '' : '⚠ ') + t('remote_' + state, v)),
+      STRINGS[help] && el('p', { className: 'dim' }, t(help, v)), steps,
+      r.on && v.address && el('p', {}, t('remoteAddress', v)), r.on && r.checked && el('small', {}, t('remoteChecked', { time: when(r.checked, true) })),
+      r.available && el('div', { className: 'row after' }, r.wanted ? [state !== 'checking' && el('button', { onclick: send('remote/check', {}) }, t('remoteCheck')), el('button', { className: 'quiet', onclick: send('remote', { on: false }) }, t('remoteOff'))]
+        : el('button', { onclick: open }, t('remoteOn')))));
+  });
 }
 // Fetches something regularly and redraws only when it changes, to leave the keyboard focus alone.
 async function live(path, every, n, draw) {
@@ -335,6 +403,7 @@ async function live(path, every, n, draw) {
     refresh = setTimeout(tick, every);
   };
   await tick();
+  return tick;
 }
 const when = (s, today) => { const d = new Date(s * 1000); return today && d.toDateString() === new Date().toDateString() ? d.toLocaleTimeString([], { timeStyle: 'short' }) : d.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }); };
 async function activity() {
@@ -366,7 +435,7 @@ async function start() {
   let s; try { s = await api('state'); } catch (e) { const n = notice(); show(true, hero(''), n); tell(n, e); return; }
   if (s.phase === 'setup') return setup(s.has_code);
   if (s.phase === 'login') return login();
-  top_.append(el('div', { className: 'brand' }, el('img', { src: '/logo.png', alt: '' }), 'Zest'), el('nav', {}, ['libraries', 'profiles', 'devices', 'security', 'activity', 'log'].map(p => el('a', { 'data-page': p, href: '#' + p }, t(p)))),
+  top_.append(el('div', { className: 'brand' }, el('img', { src: '/logo.png', alt: '' }), 'Zest'), el('nav', {}, ['libraries', 'profiles', 'devices', 'settings', 'activity', 'log'].map(p => el('a', { 'data-page': p, href: '#' + p }, t(p)))),
     el('button', { className: 'quiet', onclick: async () => { try { await api('logout', {}); } catch {} start(); } }, t('signOut')));
   await route();
 }

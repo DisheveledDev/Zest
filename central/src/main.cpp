@@ -5,7 +5,11 @@
 //    It also holds what people have chosen to share about which film or episode a file is
 // It never logs requests and never stores who made them. A metadata request that carries an ID is refused.
 #include <arpa/inet.h>
+#include <fcntl.h>
+#include <netinet/in.h>
 #include <openssl/ssl.h>
+#include <poll.h>
+#include <sys/socket.h>
 #include <unistd.h>
 #include <algorithm>
 #include <atomic>
@@ -78,7 +82,7 @@ class Waiting {
   std::map<std::string, size_t> by_;
 };
 
-struct Settings { std::string key, upstream = "https://www.omdbapi.com/", ca; int daily = 1000; size_t perMinute = 120, newPerDay = 300, webPerDay = 6000, readsPerDay = 200, votesPerFile = 1; int idle = 20; Sources::Options web; Reader::Options ai; };
+struct Settings { std::string key, upstream = "https://www.omdbapi.com/", ca; int daily = 1000; size_t perMinute = 120, newPerDay = 300, webPerDay = 6000, readsPerDay = 200, votesPerFile = 1; int idle = 20; bool reachLocal = false; Sources::Options web; Reader::Options ai; };
 
 class Central {
  public:
@@ -111,9 +115,37 @@ class Central {
     if (what == "locate") return {{"record", store_.locate(b64(blob(in, "lookup_id", 32)))}};
     // A server behind a router cannot see its own public address.
     if (what == "address") return {{"address", address.starts_with("::ffff:") ? address.substr(7) : address}};
+    if (what == "reach") return reach(in, address.starts_with("::ffff:") ? address.substr(7) : address);
     if (what == "shared" || what == "share") return answerShared(what, in, network(address, 48));
     if (what != "metadata") throw Refuse{404, "not_found"};
     return metadata(parse(in), peer);
+  }
+  // Whether the caller can be reached from here on a port, so that a home server can tell if its devices will get through.
+  // Only the caller's own address is ever tried, and nothing is sent to it.
+  Json reach(const Json& in, const std::string& address) {
+    for (auto& [k, _] : in.items()) if (k != "port") throw Refuse{400, "bad_request"};
+    const auto port = in.at("port").get<int64_t>();
+    if (port < 1024 || port > 65535) throw Refuse{400, "bad_request"};
+    if (!reaches_.allow(network(address), 60, std::chrono::hours(1))) throw Refuse{429, "too_many"};
+    Waiting::Place place(reaching_, network(address), 2, 16);
+    return {{"address", address}, {"open", (isPublic(address) || o_.reachLocal) && answers(address, uint16_t(port))}};
+  }
+  static bool answers(const std::string& address, uint16_t port) {
+    sockaddr_storage to{}; socklen_t n = 0;
+    if (auto a = reinterpret_cast<sockaddr_in*>(&to); ::inet_pton(AF_INET, address.c_str(), &a->sin_addr) == 1) { a->sin_family = AF_INET; a->sin_port = htons(port); n = sizeof *a; }
+    else if (auto b = reinterpret_cast<sockaddr_in6*>(&to); ::inet_pton(AF_INET6, address.c_str(), &b->sin6_addr) == 1) { b->sin6_family = AF_INET6; b->sin6_port = htons(port); n = sizeof *b; }
+    else return false;
+    int fd = ::socket(to.ss_family, SOCK_STREAM, 0);
+    if (fd < 0) return false;
+    ::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL) | O_NONBLOCK);
+    bool good = !::connect(fd, reinterpret_cast<sockaddr*>(&to), n);
+    if (!good && errno == EINPROGRESS) {
+      pollfd p{fd, POLLOUT, 0};
+      int e = 1; socklen_t l = sizeof e;
+      good = ::poll(&p, 1, 5000) == 1 && !::getsockopt(fd, SOL_SOCKET, SO_ERROR, &e, &l) && !e;
+    }
+    ::close(fd);
+    return good;
   }
   Json answerShared(const std::string& what, const Json& in, const std::string& peer) {
     auto only = [&](std::initializer_list<std::string> keys) { for (auto& [k, _] : in.items()) if (std::find(keys.begin(), keys.end(), k) == keys.end()) throw Refuse{400, "bad_request"}; };
@@ -490,8 +522,8 @@ class Central {
     return {now_, before_};
   }
   std::atomic<Clock::rep> asked_{Clock::now().time_since_epoch().count()};  // when someone last did
-  Limiter minute_, day_, webDay_, shares_, readDay_, allShares_, allNew_;
-  Waiting waiting_;
+  Limiter minute_, day_, webDay_, shares_, readDay_, allShares_, allNew_, reaches_;
+  Waiting waiting_, reaching_;
   class Votes {  // which votes each network has given today, as a hash of the two, in memory only
    public:
     bool allow(const std::string& about, const std::string& vote, size_t limit) {
@@ -656,6 +688,7 @@ int main(int argc, char** argv) try {
   if (opt.count("--daily-limit")) s.daily = std::stoi(opt["--daily-limit"]);
   if (opt.count("--new-per-day")) s.newPerDay = std::stoul(opt["--new-per-day"]);
   if (opt.count("--votes-per-file")) s.votesPerFile = std::stoul(opt["--votes-per-file"]);
+  s.reachLocal = opt.count("--reach-local");
   if (opt.count("--idle")) s.idle = std::stoi(opt["--idle"]);
   if (opt.count("--per-minute")) s.perMinute = std::stoul(opt["--per-minute"]);
   s.web.ca = s.ai.ca = s.ca;

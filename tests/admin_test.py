@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Runs a throwaway server and tests the web admin. Usage: admin_test.py ZESTD"""
-import http.client, json, os, pathlib, random, re, socket, ssl, stat, subprocess, sys, tempfile, time
+import http.client, json, os, pathlib, re, socket, ssl, stat, subprocess, sys, tempfile, time
+from ports import picker
 zestd = sys.argv[1]; tmp = tempfile.TemporaryDirectory(); root = pathlib.Path(tmp.name).resolve(); data = root / "data"; media = root / "films"
 media.mkdir(); (media / "A Film (2001).mp4").write_bytes(b"x" * 100); (media / "<img src=x onerror=alert(1)>.mp4").write_bytes(b"x")
-port, admin = random.sample(range(44000, 48000), 2)
+free = picker(26000, 28000); port, admin = free(), free()
 tls = ssl._create_unverified_context(); checks = 0
 def ok(x, why):
     global checks; checks += 1
@@ -60,8 +61,8 @@ try:
         time.sleep(.1)
     lib = l["libraries"][0]; ok(lib["count"] == 2, "scanned"); ok({i["title"] for i in call("GET", f"/api/items?{lib['id']}", cookie=C)[1]["items"]} == {"A Film", "<img src=x onerror=alert(1)>"}, "items")
     # converting deletes originals, so it is off until someone asks
-    ok(not lib["convert"] and lib["unreadable"] == 0 and call("POST", "/api/libraries/convert", {"id": lib["id"], "on": True})[0] == 401 and call("GET", "/api/conversions")[0] == 401, "converting is off, and needs a password"); ok(call("POST", "/api/libraries/convert", {"id": 999, "on": True}, C)[0] == 404 and call("POST", "/api/libraries/convert", {"id": lib["id"]}, C)[0] == 400 and call("POST", "/api/conversions/retry", {"id": ""}, C)[0] == 404, "bad requests")
-    for on in (True, False): ok(call("POST", "/api/libraries/convert", {"id": lib["id"], "on": on}, C)[0] == 200 and call("GET", "/api/libraries", cookie=C)[1]["libraries"][0]["convert"] is on, "switched")
+    ok(not lib["convert"] and lib["unreadable"] == 0 and call("POST", "/api/libraries/edit", {"id": lib["id"], "convert": True})[0] == 401 and call("GET", "/api/conversions")[0] == 401, "converting is off, and needs a password"); ok(call("POST", "/api/libraries/edit", {"id": 999, "convert": True}, C)[0] == 404 and call("POST", "/api/libraries/edit", {"id": lib["id"], "convert": "yes"}, C)[0] == 400 and call("POST", "/api/conversions/retry", {"id": ""}, C)[0] == 404, "bad requests")
+    for on in (True, False): ok(call("POST", "/api/libraries/edit", {"id": lib["id"], "convert": on}, C)[0] == 200 and call("GET", "/api/libraries", cookie=C)[1]["libraries"][0]["convert"] is on, "switched")
     ok(call("GET", "/api/conversions", cookie=C)[1] == {"running": False, "trouble": "", "waiting": {}, "working": [], "failed": [], "unreadable": []}, "nothing is converting")
     # activity and log
     a = call("GET", "/api/activity", cookie=C)[1]; ok(a == {"devices": [], "scanning": False, "lookups": 0}, f"activity {a}")
@@ -82,12 +83,31 @@ try:
     e = events(); ok({"folder_missing", "folder_back"} <= {x["kind"] for x in e}, "drives"); ok(sum(x["kind"] == "videos_added" for x in e) == 1, "a returning drive is not new videos")
     ok(not any(x in json.dumps(e) for x in ("A Film", "onerror", "me@example.com", "purple", "wrong password", gen)), "no titles or secrets in the log")
     texts = (pathlib.Path(__file__).parent.parent / "server/web/strings.js").read_text(); src = "".join(f.read_text() for f in (pathlib.Path(__file__).parent.parent / "server/src").glob("*.cpp"))
-    kinds = set(re.findall(r'record\("(\w+)"', src)) | {"profile_added", "profile_changed", "online_on", "online_off", "device_rejected", "device_removed"}; ok(len(kinds) > 20 and all(f"log_{k}:" in texts for k in kinds), "every event has a sentence")
+    kinds = set(re.findall(r'record\("(\w+)"[,)]', src)) | {f"remote_{k}" for k in ("closed", "shared", "offline", "taken")} | {"profile_added", "profile_changed", "online_on", "online_off", "let_in_on", "let_in_off", "device_let_in", "device_rejected", "device_removed"}; ok(len(kinds) > 20 and all(f"log_{k}:" in texts for k in kinds), "every event has a sentence")
     # folders of a library
-    import tempfile; more = pathlib.Path(tempfile.mkdtemp()).resolve(); f = lambda **k: call("POST", "/api/libraries/folders", {"id": lib["id"], **k}, C)
-    ok(call("POST", "/api/libraries/folders", {"id": lib["id"], "add": str(more)})[0] == 401, "folders need a password"); ok(f(add="/nope")[1]["error"] == "library_folder" and f(add=str(media))[1]["error"] == "library_overlap", "bad folders")
-    ok(f(add=str(more))[0] == 200 and len(call("GET", "/api/libraries", cookie=C)[1]["libraries"][0]["folders"]) == 2, "add folder"); ok(f(remove=str(more))[0] == 200 and more.exists(), "remove folder"); more.rmdir()
-    left = call("GET", "/api/libraries", cookie=C)[1]["libraries"][0]["folders"]; ok(len(left) == 1 and f(remove=left[0]["path"])[1]["error"] == "library_last_folder", "the last folder stays")
+    import tempfile; more = pathlib.Path(tempfile.mkdtemp()).resolve(); f = lambda *folders, **k: call("POST", "/api/libraries/edit", {"id": lib["id"], "folders": [str(x) for x in folders], **k}, C); now = lambda: call("GET", "/api/libraries", cookie=C)[1]["libraries"][0]
+    ok(call("POST", "/api/libraries/edit", {"id": lib["id"], "folders": [str(more)]})[0] == 401, "editing needs a password"); ok(f(media, "/nope")[1]["error"] == "library_folder" and f(media, media / "..")[1]["error"] == "library_overlap" and f()[1]["error"] == "library_last_folder", "bad folders")
+    ok(f(media, more)[0] == 200 and len(now()["folders"]) == 2, "add a folder"); ok(f(f"{media}/", more)[0] == 200 and len(now()["folders"]) == 2 and now()["count"] == 2, "the same folder written another way")
+    before = now(); ok(f(more, name="Lost")[0] == 200 and more.exists() and media.exists() and now()["count"] == 0 and now()["name"] == "Lost", "remove a folder"); ok(f(media, name="", type="tv")[1]["error"] == "library_name" and f(media, "/nope", name="Half")[0] == 400 and now()["name"] == "Lost" and len(now()["folders"]) == 1, "all or nothing")
+    # name, type and settings
+    ok(f(media, name="Family", type="home")[0] == 200 and now()["name"] == "Family" and now()["type"] == "home", "renamed"); more.rmdir()
+    for _ in range(80):
+        if now()["count"] == 2: break
+        time.sleep(.1)
+    ok(now()["count"] == 2, "found again"); g = lambda **k: call("POST", "/api/libraries/edit", {"id": lib["id"], **k}, C)
+    ok(g(online=True)[1]["error"] == "no_lookups" and g(suggest=True)[1]["error"] == "library_what" and g(type="music")[1]["error"] == "library_type" and g(name="x" * 101)[1]["error"] == "library_name" and g(name=5)[0] == 400, "refused")
+    ok(g(type="films", contribute=False)[0] == 200 and now()["type"] == "films" and now()["contribute"] is False and now()["suggest"] is True and now()["name"] == "Family", "only what is sent changes"); ok(g(name="F")[0] == 200, "back"); lib = now()
+    for _ in range(80):
+        titles = {i["title"] for i in call("GET", f"/api/items?{lib['id']}", cookie=C)[1]["items"]}
+        if "A Film" in titles: break
+        time.sleep(.1)
+    ok("A Film" in titles, titles); e = events(); ok({"library_renamed", "library_type", "folder_added", "folder_removed", "contribute_off"} <= {x["kind"] for x in e}, "logged")
+    # settings
+    pw_ = "purple kettle orbit"; st = lambda: call("GET", "/api/settings", cookie=C)[1]; one = st(); ok(call("GET", "/api/settings")[0] == call("POST", "/api/settings", {"let_in": True, "current": pw_})[0] == 401, "settings need a password")
+    ok(one["let_in"] is False and one["easy_code"] is False and one["started"]["admin_port"] == admin and one["started"]["service"] == "" and one["started"]["converter"] is False, f"settings {one}")
+    ok(call("POST", "/api/settings", {"let_in": True}, C)[0] == 400 and not st()["let_in"], "being signed in is not enough")
+    ok(call("POST", "/api/settings", {"let_in": True, "current": pw_}, C)[0] == 200 and st()["let_in"] and call("GET", "/api/devices", cookie=C)[1]["let_in"] is True, "on"); ok(call("POST", "/api/settings", {"let_in": False}, C)[0] == 200 and not st()["let_in"], "off needs no password"); ok({"let_in_on", "let_in_off"} <= {x["kind"] for x in events()}, "logged")
+    ok(call("GET", "/api/remote", cookie=C)[1]["available"] is False and call("POST", "/api/remote", {"on": True, "current": "purple kettle orbit"}, C)[1]["error"] == "no_remote", "no remote access without the service")
     # profiles
     kid = {"name": "Kid", "age": 12, "restricted": True, "libraries": [lib["id"]], "history": True, "pin": "4321"}
     ok(call("POST", "/api/profiles", kid)[0] == 401, "profiles need a password"); ok(call("POST", "/api/profiles", kid, C)[0] == 200, "add profile")

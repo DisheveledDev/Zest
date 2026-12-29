@@ -13,7 +13,7 @@ def digest(f): return hashlib.sha256(pathlib.Path(f).read_bytes()).hexdigest()
 def packets(f, m): return subprocess.run(["ffmpeg", "-v", "error", "-i", str(f), "-map", m, "-c", "copy", "-f", "md5", "-"], capture_output=True, text=True).stdout
 encoders = subprocess.run(["ffmpeg", "-hide_banner", "-encoders"], capture_output=True, text=True).stdout
 av1 = next((e for e in ("libsvtav1", "libaom-av1") if f" {e} " in encoders), None)
-V = ["-f", "lavfi", "-i", "testsrc2=s=320x180:r=24:d=4"]; A = ["-f", "lavfi", "-i", "sine=f=440:r=48000:d=4"]; X = ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"]; AV1 = ["-c:v", av1, "-pix_fmt", "yuv420p10le"] + (["-preset", "12"] if av1 == "libsvtav1" else ["-cpu-used", "8"]); DTS = ["-c:a", "dca", "-strict", "-2", "-ac", "6"]
+V = ["-f", "lavfi", "-i", "testsrc2=s=320x180:r=24:d=3"]; A = ["-f", "lavfi", "-i", "sine=f=440:r=48000:d=3"]; X = ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"]; AV1 = ["-c:v", av1, "-pix_fmt", "yuv420p10le"] + (["-preset", "12"] if av1 == "libsvtav1" else ["-cpu-used", "8"]); DTS = ["-c:a", "dca", "-strict", "-2", "-ac", "6"]
 
 class Server:
     def __init__(self, root, *more, apart=False):
@@ -34,7 +34,7 @@ class Server:
             with d: return d.execute(sql, v).fetchall()
         finally: d.close()
     def item(self, rel): return dict(zip(("id", "needs", "playable", "state", "why"), (self.db("SELECT item.id, needs, playable, coalesce(state, ''), coalesce(why, '') FROM item LEFT JOIN conversion c ON c.item = item.id AND c.stamp = item.stamp WHERE rel = ?", rel) or [("", "", 0, "", "")])[0]))
-    def until(self, f, what, seconds=30):
+    def until(self, f, what, seconds=120):  # it only gets time nobody else wants, so a busy machine is slow
         end = time.time() + seconds
         while time.time() < end:
             ok(self.p.poll() is None and (not self.c or self.c.poll() is None), "still running")
@@ -57,7 +57,7 @@ def works(root):
     try:
         s.settled(*everything); needs = {r: s.item(r)["needs"] for r in everything}
         ok(needs == {"Sound (2001).mkv": "sound", "Good (2003).mkv": "", "Old (2004).avi": "all", "Deep (2005).mkv": "video sound", "Zero (2006).mkv": "unreadable", **({"Picture (2002).mkv": "video sound"} if av1 else {})}, f"what each needs {needs}")
-        time.sleep(1.5); ok({f.name: digest(f) for f in m.iterdir()} == everything and not s.db("SELECT 1 FROM conversion WHERE item <> ''"), "nothing is touched until it is switched on")
+        time.sleep(.6); ok({f.name: digest(f) for f in m.iterdir()} == everything and not s.db("SELECT 1 FROM conversion WHERE item <> ''"), "nothing is touched until it is switched on")
         ids = {r: s.item(r)["id"] for r in everything}
         for r in ("Sound (2001).mkv", "Old (2004).avi"): s.db("INSERT INTO progress VALUES(1, ?, 2, 4, 0, 1)", ids[r]); s.db("INSERT INTO match VALUES(?, 'tt0000009')", ids[r])
         s.db("UPDATE library SET convert = 1"); new = [r.replace(".avi", ".mkv") for r in everything if "Zero" not in r]

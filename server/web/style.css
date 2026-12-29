@@ -27,7 +27,7 @@ form { display: grid; gap: 1.25rem; } form h2:not(:first-of-type) { margin-top: 
 label { display: block; } label > span { display: block; margin-bottom: .35rem; } label > small { display: block; margin-top: .35rem; }
 input, select, textarea { display: block; width: 100%; padding: .7rem .85rem; font: inherit; color: var(--ink); background-color: var(--bg); border: 1px solid #5f6c84; border-radius: 12px; }
 select { min-height: 3rem; appearance: none; padding-right: 2.5rem; background-image: linear-gradient(45deg, transparent 50%, var(--dim) 50%), linear-gradient(135deg, var(--dim) 50%, transparent 50%); background-position: right 1.25rem center, right .9rem center; background-size: .36rem .36rem; background-repeat: no-repeat; }
-textarea { resize: vertical; }
+textarea { resize: vertical; field-sizing: content; min-height: 4.7rem; }
 button, .button { display: inline-block; font: inherit; font-weight: 600; line-height: 1.5; padding: .55rem 1.1rem; min-height: 2.75rem; border-radius: 999px; border: 1px solid #5f6c84; background: transparent; color: var(--ink); text-decoration: none; cursor: pointer; }
 button:hover, .button:hover { background: var(--slate); }
 .primary, .primary:hover { border: 0; padding-inline: 1.6rem; color: #1b0d02; background: linear-gradient(135deg, #ffb04d, #ff8a1f 46%, #f4511e); } .primary:hover { filter: brightness(1.07); }
@@ -80,3 +80,7 @@ summary { padding: .6rem 0; cursor: pointer; } ul { list-style: none; margin: 0;
 .steps li span:last-child { color: var(--dim); text-align: right; white-space: nowrap; overflow-wrap: normal; }
 .progress { margin-bottom: 1.5rem; }
 .steps .waiting span:last-child { color: var(--bright); }
+.todo { list-style: disc; margin: .75rem 0; padding-left: 1.25rem; } .todo li { display: list-item; padding: .2rem 0; }
+dl { display: grid; grid-template-columns: minmax(12rem, auto) 1fr; gap: .5rem 2rem; margin: 1rem 0 0; } dt { color: var(--dim); } dd { margin: 0; overflow-wrap: anywhere; }
+.state { margin-top: 1rem; } h3 { margin: 0 0 .25rem; font: 600 1.05rem/1.4 'Space Grotesk', system-ui; }
+@media (max-width: 600px) { dl { grid-template-columns: 1fr; gap: 0; } dd { margin-bottom: .75rem; } }

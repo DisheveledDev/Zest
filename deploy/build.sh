@@ -3,14 +3,10 @@
 # because Ubuntu 24.04's is too old for post-quantum encryption.
 set -euo pipefail
 cd "$CACHE_DIRECTORY"
-V=$1 SUM=$2 PV=${3:-} PSUM=${4:-} FULL=${5:-}  # FULL also builds the PostgreSQL server and runs the tests that use it
-JOBS=${JOBS:-1}  # leave out PV for a home server, which does not need PostgreSQL
-if [ ! -f "openssl-$V/done" ]; then
-  curl -sSfL -o openssl.tar.gz "https://github.com/openssl/openssl/releases/download/openssl-$V/openssl-$V.tar.gz"
-  echo "$SUM  openssl.tar.gz" | sha256sum -c -
-  rm -rf "openssl-$V" ssl; tar xzf openssl.tar.gz
-  ( cd "openssl-$V" && ./Configure no-shared no-tests no-docs no-apps no-legacy --prefix="$CACHE_DIRECTORY/ssl" --libdir=lib --openssldir=/etc/ssl && make -s -j"$JOBS" && make -s install_dev && touch done )
-fi
+PV=${1:-} PSUM=${2:-} FULL=${3:-}  # FULL also builds the PostgreSQL server and runs the tests that use it
+export JOBS=${JOBS:-1}  # leave out PV for a home server, which does not need PostgreSQL
+rm -rf src; mkdir src; tar xzf /run/zest-src.tar.gz -C src
+bash src/packaging/openssl.sh "$CACHE_DIRECTORY"
 # PostgreSQL's client library, using the same OpenSSL. Ubuntu's own would bring in a second one.
 PQ=()
 if [ -n "$PV" ]; then PQ=(-DPQ_ROOT="$CACHE_DIRECTORY/pg" -DPQ_INCLUDE="$CACHE_DIRECTORY/pg/include" -DPQ_LIBRARY="$CACHE_DIRECTORY/pg/lib/libpq.a"); fi
@@ -35,8 +31,7 @@ if [ -n "$PV" ] && [ ! -f "postgresql-$PV/done$FULL" ]; then
     fi
     touch "done$FULL" )
 fi
-rm -rf src; mkdir src; tar xzf /run/zest-src.tar.gz -C src
-cmake -S src -B build -G Ninja -DOPENSSL_ROOT_DIR="$CACHE_DIRECTORY/ssl" -DOPENSSL_USE_STATIC_LIBS=ON "${PQ[@]}"
+cmake -S src -B build -G Ninja -DOPENSSL_ROOT_DIR="$CACHE_DIRECTORY/ssl" -DOPENSSL_USE_STATIC_LIBS=ON -DZEST_VERSION="${ZEST_VERSION:-}" "${PQ[@]}"
 cmake --build build -j"$JOBS" -- -k 0
 ( cd build && ctest --output-on-failure -E 'central|postgres' )  # those need a post-quantum Python, except for part of the second
 [ -z "$FULL" ] || NO_PYTHON=1 bash src/tests/postgres_test.sh "$CACHE_DIRECTORY/pg/bin" build/zest-registration build/zestd build/zest_register_test

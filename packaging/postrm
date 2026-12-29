@@ -1,0 +1,4 @@
+#!/bin/sh
+set -e
+[ ! -d /run/systemd/system ] || systemctl daemon-reload
+if [ "$1" = purge ]; then echo "Zest's library, settings and keys are still in /var/lib/zest. Delete that folder if you don't want them."; fi

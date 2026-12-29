@@ -1,6 +1,7 @@
 // Writes fixed protocol vectors, which the C++ and Swift tests both check.
 #include <iostream>
 #include "zest/protocol.hpp"
+#include "zest/registration.hpp"
 using namespace zest;
 static Bytes fill(uint8_t v, size_t n) { return Bytes(n, v); }
 int main() {
@@ -29,5 +30,7 @@ int main() {
     {"hs_server", b64(k.hsServer)}, {"hs_client", b64(k.hsClient)}, {"th2", b64(th2)}, {"app_server", b64(appS)}, {"number", verificationNumber(th2)}};
   j["api_frame"] = str(ch.sealApi({{"id", 7}, {"method", "library.list"}}));
   j["media_frame"] = b64(ch.sealMedia(7, 1234567890123, bytes("media")));
+  Json places = {{{"host", "203.0.113.7"}, {"port", 42420}}, {{"host", "192.168.1.20"}, {"port", 42420}}};
+  j["address"] = {{"record", b64(sealRecord(a.record, places))}, {"places", places}};
   std::cout << j.dump(2) << "\n";
 }

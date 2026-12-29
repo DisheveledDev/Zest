@@ -11,6 +11,11 @@ int main(int argc, char** argv) try {
   if (argc < 2) return 2;
   Fetch f{argc > 2 ? argv[2] : "", ""};
   CentralClient central(argv[1], f);
+  if (argc == 6 && argv[3] == std::string("where")) {  // URL CA where EMAIL CODE: finds a server as the app does
+    auto k = deriveAccount(argv[4], argv[5]);
+    try { std::cout << openRecord(k.record, unb64(central.call("locate", {{"lookup_id", b64(k.lookup)}}).second.at("record").get<std::string>())).dump() << "\n"; } catch (const Error&) { std::cout << "none\n"; }
+    return 0;
+  }
   if (argc == 6) {  // URL CA DATABASE KIND TITLE: a search as the home server does it
     Catalog c(argv[3]);
     auto r = searchTitles(c, {argv[1], argv[2], ""}, argv[4], argv[5], 0);

@@ -11,11 +11,17 @@
 #include "strength.hpp"
 using namespace zest;
 
+#ifndef ZEST_VERSION
+#define ZEST_VERSION "development"
+#endif
+
 namespace {
+const char* kVersion = ZEST_VERSION;
 const char* kUsage =
     "Usage: zestd [--data-dir DIR] COMMAND\n"
     "  run [--port N] [--admin-port N] [--local-only] [--admin-local-only] [--no-discovery] [--no-admin]\n"
-    "      [--metadata-url URL] [--metadata-ca FILE] [--proxy HOST:PORT]   film and TV lookups\n"
+    "      [--metadata-url URL] [--metadata-ca FILE] [--proxy HOST:PORT]   film and TV lookups, and remote access\n"
+    "      [--router ADDRESS]                     for remote access, if Zest cannot find the router\n"
     "                                             start the server; set it up in the web admin\n"
     "  setup --media DIR [--type films|tv|home] [--style words|number]\n"
     "                                             set up without the web admin\n"
@@ -24,7 +30,8 @@ const char* kUsage =
     "                                             convert videos that cannot be played, for libraries where that is on.\n"
     "                                             'run --convert' does this too, without a second program\n"
     "  set-password                               set or reset the web admin password\n"
-    "  new-code [--style words|number]            replace a lost private code; paired devices keep working\n";
+    "  new-code [--style words|number]            replace a lost private code; paired devices keep working\n"
+    "  version\n";
 fs::path defaultDir() {
   const char* home = std::getenv("HOME");
   if (!home) throw Error("cannot find your home folder; choose where Zest keeps its data with --data-dir");
@@ -58,10 +65,11 @@ int main(int argc, char** argv) try {
   for (size_t i = 0; i < args.size(); ++i) {
     auto& a = args[i];
     if (!a.starts_with("--")) { pos.push_back(a); continue; }
-    if (a == "--local-only" || a == "--no-discovery" || a == "--no-admin" || a == "--admin-local-only" || a == "--convert") opt[a] = "1";
-    else if ((a == "--data-dir" || a == "--media" || a == "--style" || a == "--type" || a == "--port" || a == "--admin-port" || a == "--metadata-url" || a == "--metadata-ca" || a == "--proxy" || a == "--metadata-pause" || a == "--ffmpeg" || a == "--ffprobe" || a == "--threads" || a == "--convert-pause") && i + 1 < args.size()) { opt[a] = args[i + 1]; ++i; }
+    if (a == "--local-only" || a == "--no-discovery" || a == "--no-admin" || a == "--admin-local-only" || a == "--convert" || a == "--test-outside") opt[a] = "1";
+    else if ((a == "--data-dir" || a == "--media" || a == "--style" || a == "--type" || a == "--port" || a == "--admin-port" || a == "--metadata-url" || a == "--metadata-ca" || a == "--proxy" || a == "--metadata-pause" || a == "--router" || a == "--ffmpeg" || a == "--ffprobe" || a == "--threads" || a == "--convert-pause") && i + 1 < args.size()) { opt[a] = args[i + 1]; ++i; }
     else { std::cerr << kUsage; return 2; }
   }
+  if (pos.size() == 1 && pos[0] == "version") { std::cout << "Zest " << kVersion << "\n"; return 0; }
   if (pos.empty()) { std::cerr << kUsage; return 2; }
   auto get = [&](const char* k, const char* d) { return opt.count(k) ? opt[k] : std::string(d); };
   auto port = [&](const char* k, const char* d) { int p = std::stoi(get(k, d)); if (p < 1 || p > 65535) throw Error("a port must be a number from 1 to 65535"); return uint16_t(p); };
@@ -76,7 +84,7 @@ int main(int argc, char** argv) try {
     auto k = makeAccount(get("--style", "words"));
     auto id = Identity::generate();
     if (catalog.libraries().empty()) catalog.addLibrary("My videos", get("--type", "home"), {fs::absolute(opt["--media"]).string()});
-    state.create({id.ed.seedBytes(), id.mldsa.seedBytes(), randomBytes(32), k.lookup, k.record, k.pairing, ""});
+    state.create({id.ed.seedBytes(), id.mldsa.seedBytes(), randomBytes(32), k.lookup, k.record, k.pairing, "", 1});
   } else if (cmd == "run") {
     std::signal(SIGPIPE, SIG_IGN);
     Catalog catalog(state.dir() / "library.db");
@@ -85,7 +93,12 @@ int main(int argc, char** argv) try {
     if (state.exists()) if (auto old = state.load().media; !old.empty() && catalog.libraries().empty() && fs::is_directory(old)) catalog.addLibrary("My videos", "home", {old});
     auto& scanner = *new Scanner(catalog);  // runs until the program ends
     std::thread([&scanner] { scanner.run(); }).detach();
-    if (!opt.count("--no-admin")) serveAdmin(state, catalog, scanner, port("--admin-port", "42421"), local || opt.count("--admin-local-only"), opt.count("--metadata-url"));
+    std::optional<Remote::Options> away;
+    const bool test = opt.count("--test-outside");  // treats this machine as somewhere outside
+    if (opt.count("--metadata-url") && (!local || test)) away = Remote::Options{opt["--metadata-url"], opt["--metadata-ca"], opt["--proxy"], port("--port", "42420"), opt["--router"], test};
+    auto& remote = *new Remote(state, away);
+    if (!opt.count("--no-admin")) serveAdmin(state, catalog, scanner, remote, port("--admin-port", "42421"), local || opt.count("--admin-local-only"), opt.count("--metadata-url"),
+      {{"version", kVersion}, {"port", port("--port", "42420")}, {"admin_port", port("--admin-port", "42421")}, {"admin_home", !local && !opt.count("--admin-local-only")}, {"discovery", !local && !opt.count("--no-discovery")}, {"service", get("--metadata-url", "")}});
     if (opt.count("--convert")) std::thread([convert] { convertLoop(convert); }).detach();
     std::optional<LookupOptions> lookups;
     if (opt.count("--metadata-url")) {
@@ -99,7 +112,7 @@ int main(int argc, char** argv) try {
       std::cout << "Open the web admin to finish setting up." << std::endl;
       while (!state.exists()) std::this_thread::sleep_for(std::chrono::milliseconds(300));
     }
-    return serve(state, catalog, port("--port", "42420"), local, !opt.count("--no-discovery"), lookups, [&scanner] { scanner.soon(); });
+    return serve(state, catalog, remote, port("--port", "42420"), local, !opt.count("--no-discovery"), lookups, [&scanner] { scanner.soon(); });
   } else if (cmd == "convert") {
     std::signal(SIGPIPE, SIG_IGN);
     convertLoop(convert);
@@ -111,7 +124,7 @@ int main(int argc, char** argv) try {
     std::cout << "\nPassword changed. Anyone who was signed in to the web admin has been signed out.\n";
   } else if (cmd == "new-code") {
     state.load();
-    state.setAccount(makeAccount(get("--style", "words")));
+    state.setAccount(makeAccount(get("--style", "words")), true);
   } else if (cmd == "devices") {
     state.load();
     for (auto& d : state.devices()) {

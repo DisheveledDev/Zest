@@ -49,6 +49,13 @@ struct Profile {
 };
 std::optional<int> certificateAge(const std::string& certificate);  // nothing if the rating is not one we know
 
+// What someone has changed about a library. Anything left out stays as it is.
+struct LibraryEdit {
+  std::optional<std::string> name, type;
+  std::optional<std::vector<std::string>> folders;
+  std::map<std::string, bool> on;  // online, suggest, contribute, ai and convert
+};
+
 // The library database. Media folders are only ever read here. Only the converter (convert.hpp) changes them, and only when asked to.
 class Catalog {
  public:
@@ -57,6 +64,7 @@ class Catalog {
   Catalog(const Catalog&) = delete;
   int64_t addLibrary(const std::string& name, const std::string& type, const std::vector<std::string>& folders);
   bool removeLibrary(int64_t id);  // forgets the library; the files are untouched
+  void editLibrary(int64_t id, const LibraryEdit& e);  // all of it, or nothing
   void addFolder(int64_t library, const std::string& folder);
   void removeFolder(int64_t library, const std::string& folder);  // not the last one
   Json libraries();
@@ -125,6 +133,7 @@ class Catalog {
   std::map<std::string, Progress> progress(int64_t profile);
   static Json continueWatching(const Json& items, const std::map<std::string, Progress>& seen);
   void insertFolder(int64_t library, const std::string& folder);
+  void dropFolder(int64_t library, const std::string& folder);
   void settleShows(int64_t library);
   void setShowMatch(int64_t library, const std::string& show, const std::string& imdb);
   void hashFiles();

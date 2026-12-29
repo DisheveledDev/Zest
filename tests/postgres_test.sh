@@ -2,7 +2,7 @@
 # Runs the registration service on a throwaway PostgreSQL. NO_PYTHON=1 leaves out the service's own tests.
 # Usage: postgres_test.sh POSTGRES-BIN ZEST-REGISTRATION ZESTD ZEST_REGISTER_TEST
 set -euo pipefail
-B=$1 R=$2 HERE=$(cd "$(dirname "$0")" && pwd); W=$(mktemp -d /tmp/zpg.XXXXXX); P=$((49200 + RANDOM % 300)); PW="p'w \\ $RANDOM"; N=0
+B=$1 R=$2 HERE=$(cd "$(dirname "$0")" && pwd); W=$(mktemp -d /tmp/zpg.XXXXXX); P=$((31000 + RANDOM % 700)); PW="p'w \\ $RANDOM"; N=0
 trap '"$B/pg_ctl" -D "$W/db" -m immediate stop >/dev/null 2>&1 || true; [ -z "${Z:-}" ] || kill $Z 2>/dev/null || true; rm -rf "$W"' EXIT
 fail() { echo "FAIL: $1"; cat "$W/z.log" 2>/dev/null || true; exit 1; }
 ok() { N=$((N + 1)); }
@@ -18,7 +18,7 @@ PSQL="$B/psql" PGHOST=127.0.0.1 PGPORT=$P PGUSER=zest PGDATABASE=central python3
 Q central "SELECT * FROM entry, usage, secret; SELECT * FROM metadata; SELECT * FROM shared" > "$W/dump"; ! grep -qE 'abcd1234|sk-test|127\.0\.0\.1' "$W/dump" || fail "a key or address was stored"; ok
 fi
 
-export PGHOST=127.0.0.1 PGPORT=$P PGUSER=zest PGDATABASE=second; H=$((P + 400))
+export PGHOST=127.0.0.1 PGPORT=$P PGUSER=zest PGDATABASE=second; H=$((P + 800))
 refuse() { local why=$1; shift; env "$@" "$R" --port $H > "$W/z.log" 2>&1 && fail "started with $*"; grep -q "$why" "$W/z.log" || fail "expected: $why"; ! grep -qF "$PW" "$W/z.log" || fail "the password was printed"; ok; }
 refuse "authentication failed" PGPASSWORD=wrong
 refuse "PGDATABASE is missing" -u PGDATABASE

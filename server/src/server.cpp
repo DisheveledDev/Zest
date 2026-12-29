@@ -127,14 +127,32 @@ class PinLimiter {  // 5 wrong PINs for a profile, then wait 5 minutes. One chec
   std::map<int64_t, std::deque<Clock::time_point>> wrong_;
 };
 
-struct Shared { State& state; Config cfg; Identity id; Catalog& lib; PairLimiter limiter; PinLimiter pins; std::optional<LookupOptions> lookups; std::function<void()> rescan; Doors doors{}; };
+// Strangers on the internet can knock as often as they like, so those who have not shown a key yet share a few places of their own.
+class Porch {
+ public:
+  class Place {
+   public:
+    Place(Porch& p, bool needed) : p_(p), held_(needed) { if (needed && ++p_.waiting_ > 24) { --p_.waiting_; held_ = false; throw Error("busy"); } }
+    ~Place() { leave(); }
+    Place(const Place&) = delete;
+    void leave() { if (held_) --p_.waiting_; held_ = false; }
+   private:
+    Porch& p_;
+    bool held_;
+  };
+ private:
+  std::atomic<int> waiting_{0};
+};
+struct Side { PairLimiter limiter; Doors doors; };  // home and outside are counted apart, so that nobody outside can lock the home out
+struct Shared { State& state; Config cfg; Identity id; Catalog& lib; Remote& remote; PinLimiter pins; std::optional<LookupOptions> lookups; std::function<void()> rescan; Side home{}, outside{}; Porch porch{}; };
 
-void session(Shared& s, Conn& c, const Address& from) {
+void session(Shared& s, Conn& c, const Address& from, bool outside) {
+  Porch::Place place(s.porch, outside);
   auto by = Clock::now() + std::chrono::seconds(kHandshakeSeconds);
   auto [t1, hello] = c.recv(kPreAuthLimit, by);
   if (t1 != kHandshake) throw Error("bad frame");
   bool pairing = ServerHandshake::peekMode(hello) == "pair";
-  if (pairing && !s.limiter.allow(from)) { activity().record("pair_limited", Json::object(), true); throw Error("too many pairing attempts"); }
+  if (pairing && !(outside ? s.outside : s.home).limiter.allow(from)) { activity().record("pair_limited", Json::object(), true); throw Error("too many pairing attempts"); }
   ServerHandshake hs(s.id, s.state.load().pairing, s.cfg.access);  // reread: the private code can change
   auto ch = [&] {
     try {
@@ -144,6 +162,7 @@ void session(Shared& s, Conn& c, const Address& from) {
       return hs.finish(msg);
     } catch (const std::exception&) { if (pairing) activity().record("pair_failed", Json::object(), true); throw; }
   }();
+  place.leave();
   auto id = hex(hs.clientFp);
   auto status = [&](const char* v, Json extra = Json::object()) {
     extra["event"] = "session"; extra["status"] = v;
@@ -153,21 +172,27 @@ void session(Shared& s, Conn& c, const Address& from) {
   if (hs.mode == "pair") {
     if (!approved()) {
       if (!s.state.request({id, hs.name, "pending", hs.number, int64_t(time(nullptr))})) return status("denied");
-      std::cout << "Device waiting for approval. Check it shows " << hs.number << ", then run: zestd approve " << id.substr(0, 8) << std::endl;
-      activity().record("device_waiting", {{"name", hs.name}});
+      if (!s.state.letIn()) {
+        std::cout << "Device waiting for approval. Check it shows " << hs.number << ", then run: zestd approve " << id.substr(0, 8) << std::endl;
+        activity().record("device_waiting", {{"name", hs.name}});
+      }
       status("pending");
       while (!approved()) {
+        if (std::string m; s.state.letIn() && s.state.approve(id, m, true)) break;  // it has shown that it knows the private code
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
         if (c.closed()) return;
         auto d = s.state.device(id);
         if (!d || (d->status == "pending" && d->number != hs.number)) return status("denied");
       }
     }
-    activity().record("device_paired", {{"name", hs.name}});
-    status("approved", {{"access_key", b64(s.cfg.access)}});
+    auto d = s.state.device(id);
+    const bool alone = d && d->alone;
+    activity().record(alone ? "device_let_in" : "device_paired", {{"name", hs.name}});
+    status("approved", {{"access_key", b64(s.cfg.access)}, {"places", s.remote.places()}, {"alone", alone}});
   } else {
     if (!approved()) { activity().record("device_refused", {{"name", hs.name}}, true); return status("denied"); }
-    status("approved");
+    auto now = s.state.load();  // how to find this server later, even if its address or the private code has changed
+    status("approved", {{"lookup", b64(now.lookup)}, {"record", b64(now.record)}, {"places", s.remote.places()}});
   }
   Activity::Connection open(activity(), id);
   int64_t chosen = 0; std::string chosenPin;
@@ -193,6 +218,7 @@ void session(Shared& s, Conn& c, const Address& from) {
     if (t != kApi) throw Error("bad frame");
     auto r = ch.openApi(body);
     if (!approved()) return status("denied");  // revoked while connected
+    if (outside && !s.remote.on()) return;     // or remote access switched off
     open.active();
     uint32_t rid = 0;
     auto fail = [&](const char* code, const std::string& m) { c.send(kApi, ch.sealApi({{"id", rid}, {"error", {{"code", code}, {"message", m}}}})); };
@@ -319,7 +345,7 @@ void DNSSD_API registered(DNSServiceRef, DNSServiceFlags, DNSServiceErrorType e,
 #endif
 }  // namespace
 
-// Remote access is not built yet: only home-network addresses may connect.
+// Only these addresses may connect, unless remote access is on.
 bool sameNetwork(const in6_addr& peer, const in6_addr& own, const in6_addr& mask) {
   for (int i = 0; i < 8; ++i) if (mask.s6_addr[i] != 0xff) return false;  // wider than one home subnet
   for (int i = 0; i < 16; ++i) if ((peer.s6_addr[i] ^ own.s6_addr[i]) & mask.s6_addr[i]) return false;
@@ -359,9 +385,9 @@ int listenOn(uint16_t port, bool loopbackOnly) {
   return fd;
 }
 
-int serve(State& state, Catalog& catalog, uint16_t port, bool loopbackOnly, bool discovery, std::optional<LookupOptions> lookups, std::function<void()> rescan) {
+int serve(State& state, Catalog& catalog, Remote& remote, uint16_t port, bool loopbackOnly, bool discovery, std::optional<LookupOptions> lookups, std::function<void()> rescan) {
   auto cfg = state.load();
-  Shared s{state, cfg, Identity::fromSeeds(cfg.edSeed, cfg.mldsaSeed), catalog, {}, {}, std::move(lookups), std::move(rescan), {}};
+  Shared s{state, cfg, Identity::fromSeeds(cfg.edSeed, cfg.mldsaSeed), catalog, remote, {}, std::move(lookups), std::move(rescan), {}, {}, {}};
   int fd = listenOn(port, loopbackOnly), on = 1;
 #ifndef ZEST_NO_DISCOVERY
   DNSServiceRef ref = nullptr;
@@ -373,22 +399,26 @@ int serve(State& state, Catalog& catalog, uint16_t port, bool loopbackOnly, bool
 #else
   (void)discovery;
 #endif
-  std::cout << "Zest is listening on port " << port << (loopbackOnly ? " (this machine only)" : " (home network only)") << std::endl;
+  std::cout << "Zest is listening on port " << port << (loopbackOnly ? " (this machine only)" : " (home network only, unless remote access is on)") << std::endl;
   activity().record("started", {{"port", port}});
+  if (remote.available()) std::thread([&remote] { remote.run(); }).detach();  // from here on, a test from outside can get through
   for (;;) {
     sockaddr_in6 peer{}; socklen_t n = sizeof peer;
     int c = ::accept(fd, reinterpret_cast<sockaddr*>(&peer), &n);
     if (c < 0) { if (errno != EINTR) std::this_thread::sleep_for(std::chrono::milliseconds(50)); continue; }
-    if (!isLocal(peer)) { ::close(c); activity().record("outside_refused", Json::object(), true); continue; }
+    const bool outside = !isLocal(peer) || (remote.test() && peer.sin6_addr.s6_addr[12] == 127);
+    if (outside && !remote.on()) { ::close(c); activity().record("outside_refused", Json::object(), true); continue; }
+    if (outside) remote.arrived();
+    auto& doors = (outside ? s.outside : s.home).doors;
     Address from; std::copy_n(peer.sin6_addr.s6_addr, 16, from.begin());
-    if (!s.doors.enter(from)) { ::close(c); continue; }
+    if (!doors.enter(from)) { ::close(c); continue; }
     ::setsockopt(c, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
     try {
-      std::thread([&s, c, from] {
-        { Conn conn(c); try { session(s, conn, from); } catch (...) {} }  // drop quietly; tell a prober nothing
-        s.doors.leave(from);
+      std::thread([&s, &doors, c, from, outside] {
+        { Conn conn(c); try { session(s, conn, from, outside); } catch (...) {} }  // drop quietly; tell a prober nothing
+        doors.leave(from);
       }).detach();
-    } catch (const std::system_error&) { ::close(c); s.doors.leave(from); }  // no room for another thread
+    } catch (const std::system_error&) { ::close(c); doors.leave(from); }  // no room for another thread
   }
 }
 }  // namespace zest

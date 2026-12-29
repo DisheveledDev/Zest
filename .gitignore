@@ -74,3 +74,4 @@ DerivedData/
 xcuserdata/
 .DS_Store
 apple/App/Info.plist
+__pycache__/

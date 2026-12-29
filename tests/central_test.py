@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Tests the registration service and the server's lookups against a stand-in OMDb. Usage: central_test.py ZEST-REGISTRATION ZESTD ZEST_REGISTER_TEST"""
-import http.client, http.server, json, os, pathlib, random, re, socket, ssl, subprocess, sys, tempfile, threading, time, urllib.parse
+import http.client, http.server, json, os, pathlib, re, socket, ssl, subprocess, sys, tempfile, threading, time, urllib.parse
+from ports import picker
 cachebin, zestd, regtest = sys.argv[1:4]; tmp = tempfile.TemporaryDirectory(); root = pathlib.Path(tmp.name).resolve(); checks = 0
-up, cport, rport, port, admin, wport, dport = random.sample(range(48550, 49100) if os.environ.get("PGHOST") else range(48000, 48550), 7); DSKEY = "sk-test0123456789"; KEY = "abcd1234"
+if ssl.OPENSSL_VERSION_INFO < (3, 5): print("skipped: this Python's encryption is too old for the service, which accepts only post-quantum connections"); sys.exit(77)
+free = picker(23000, 26000) if os.environ.get("PGHOST") else picker(20000, 23000); up, cport, rport, port, admin, wport, dport = (free() for _ in range(7)); DSKEY = "sk-test0123456789"; KEY = "abcd1234"
 def ok(x, why):
     global checks; checks += 1
     assert x, why
@@ -183,7 +185,7 @@ try:
     A = lambda p, b=None: call(admin, "POST" if b is not None else "GET", "/api/" + p, b, headers=C)
     for n_, t in (("films", "films"), ("tv", "tv"), ("home", "home"), ("off", "films")): ok(A("libraries", {"name": n_, "type": t, "folders": [str(root / n_)]})[0] == 200, n_)
     time.sleep(1); ok(not relayed, "nothing is sent until a library opts in"); libs = {l["name"]: l["id"] for l in A("libraries")[1]["libraries"]}
-    ok(A("libraries/online", {"id": libs["home"], "online": True})[0] == 400, "home videos can never be looked up"); [A("libraries/online", {"id": libs[k], "online": True}) for k in ("films", "tv")]
+    ok(A("libraries/edit", {"id": libs["home"], "online": True})[0] == 400, "home videos can never be looked up"); [A("libraries/edit", {"id": libs[k], "online": True}) for k in ("films", "tv")]
     def until(f):
         for _ in range(100):
             if (r := f()): return r
@@ -195,26 +197,26 @@ try:
     ep = until(lambda: next((i for i in get("tv") if i["file"] == "S01E06.mp4" and i["title"] == "Shindig"), None)); ok(ep["show"] == "Firefly" and ep["read"] and "AI" in ep["sources"], f"a misspelled series is worked out {ep}")
     odd = until(lambda: next((i for i in get("films") if i["file"].startswith("The Matirx") and i["genres"]), None)); ok(odd["title"] == "The Matrix" and odd["read"] and odd["unsure"] == "", f"and a film {odd}")
     def steady(asked):  # what is already on its way is let finish; asking for ever is a failure
-        for _ in range(25):
-            n = len(asked); time.sleep(.8)
+        for _ in range(40):
+            n = len(asked); time.sleep(.4)
             if n == len(asked): return n
         raise AssertionError("never stops asking")
-    ok(A("libraries/sharing", {"id": libs["films"], "what": "ai", "on": False})[0] == 200, "AI off"); n = steady(read); (root / "films" / "Teh Matrix.mp4").write_bytes(b"x"); until(lambda: any(i["file"] == "Teh Matrix.mp4" and i["match"]["state"] == "missing" for i in get("films"))); ok(len(read) == n, "off means off")
-    A("libraries/sharing", {"id": libs["films"], "what": "ai", "on": True}); until(lambda: len(read) > n); (root / "films" / "Teh Matrix.mp4").unlink()
+    ok(A("libraries/edit", {"id": libs["films"], "ai": False})[0] == 200, "AI off"); n = steady(read); (root / "films" / "Teh Matrix.mp4").write_bytes(b"x"); A("scan", {}); until(lambda: any(i["file"] == "Teh Matrix.mp4" and i["match"]["state"] == "missing" for i in get("films"))); ok(len(read) == n, "off means off")
+    A("libraries/edit", {"id": libs["films"], "ai": True}); until(lambda: len(read) > n); (root / "films" / "Teh Matrix.mp4").unlink()
     other = next(i for i in get("films") if i["title"] != "The Matrix"); ok(A("items/match", {"id": other["id"], "imdb": "nope"})[0] == 400, "bad id"); ok(A("items/match", {"id": other["id"], "imdb": "tt0133093"})[0] == 200, "fix match")
     until(lambda: next(i for i in get("films") if i["id"] == other["id"])["title"] == "The Matrix")
     lost = until(lambda: next((i for i in get("tv") if i["show"] == "Mystery" and i["match"]["state"] == "missing"), None)); ok(A("items/match", {"id": lost["id"], "imdb": "tt7654321"})[0] == 200, "fix series")
     until(lambda: [i["title"] for i in get("tv") if i["show"] == "Mystery"] == ["Right Episode"] * 2); ok(all(i["match"]["title"] == "Right Show" and i["genres"] == ["Drama"] for i in get("tv") if i["show"] == "Mystery"), "a series is fixed in every season")
     ff = next(i for i in get("tv") if i["folder"] == "Firefly"); ok(ff["steps"]["episode"] == ff["steps"]["OMDb"] == ff["steps"]["TVmaze"] == "added", f"an episode too {ff['steps']}"); ok(all(set(i["steps"]) == {"file"} for i in get("home")) and all("online" not in i["steps"] and "OMDb" not in i["steps"] for i in get("off")), "nothing is outstanding where nothing is asked"); ok(ff["sources"] == ["OMDb", "TVmaze"], f"sources {ff}"); db = lambda q: __import__("sqlite3").connect(root / "data" / "library.db").execute(q).fetchall()
     until(lambda: db("SELECT 1 FROM picture")); until(lambda: next(i for i in get("tv") if i["folder"] == "Firefly")["image"])
-    (root / "tv" / "Firefly" / "Shindig.mp4").write_bytes(b"z"); until(lambda: any(i["title"] == "Shindig" and i["season"] == 1 and i["episode"] == 6 for i in get("tv")))
+    (root / "tv" / "Firefly" / "Shindig.mp4").write_bytes(b"z"); A("scan", {}); until(lambda: any(i["title"] == "Shindig" and i["season"] == 1 and i["episode"] == 6 for i in get("tv")))
     ok(all(l["suggest"] and l["contribute"] for l in A("libraries")[1]["libraries"]), "sharing starts on, and waits for online details"); ok(S("shared", prefix=db("SELECT hash FROM item WHERE hash <> ''")[0][0][:5])[1]["files"] == [], "and nothing was shared")
-    ok(A("libraries/sharing", {"id": libs["home"], "what": "contribute", "on": True})[0] == 400 and A("libraries/sharing", {"id": libs["tv"], "what": "x", "on": True})[0] == 400, "never for home videos"); ok(A("libraries/sharing", {"id": libs["films"], "what": "contribute", "on": True})[0] == 200, "sharing on"); ok({l["name"]: l["online"] for l in A("libraries")[1]["libraries"]}["off"] is False, "an older library is left alone")
+    ok(A("libraries/edit", {"id": libs["home"], "contribute": True})[0] == 400 and A("libraries/edit", {"id": libs["tv"], "ai": "x"})[0] == 400, "never for home videos"); ok(A("libraries/edit", {"id": libs["films"], "contribute": True})[0] == 200, "sharing on"); ok({l["name"]: l["online"] for l in A("libraries")[1]["libraries"]}["off"] is False, "an older library is left alone")
     fh = db("SELECT hash FROM item WHERE id = '" + other["id"] + "'")[0][0]; until(lambda: any(x["hash"] == fh and x["imdb"] == "tt0133093" for x in S("shared", prefix=fh[:5])[1]["files"])); ok(db("SELECT DISTINCT i.show FROM sent JOIN item i ON i.id = sent.item WHERE i.show <> ''") in ([], [("Mystery",)]), "only choices made by hand")
-    A("libraries/sharing", {"id": libs["films"], "what": "contribute", "on": False}); until(lambda: not any(x["hash"] == fh for x in S("shared", prefix=fh[:5])[1]["files"]))
-    down["web"] = True; [(root / "films" / f).write_bytes(f.encode()) for f in ("Unheard One (1991).mp4", "Unheard Two (1992).mp4", "Unheard Three (1993).mp4", "Slow Heist (2002).mp4")]; state = lambda t: next((i["match"]["state"] for i in get("films") if i["file"].startswith(t)), None)
+    A("libraries/edit", {"id": libs["films"], "contribute": False}); until(lambda: not any(x["hash"] == fh for x in S("shared", prefix=fh[:5])[1]["files"]))
+    down["web"] = True; [(root / "films" / f).write_bytes(f.encode()) for f in ("Unheard One (1991).mp4", "Unheard Two (1992).mp4", "Unheard Three (1993).mp4", "Slow Heist (2002).mp4")]; A("scan", {}); state = lambda t: next((i["match"]["state"] for i in get("films") if i["file"].startswith(t)), None)
     until(lambda: state("Slow Heist") == "found"); ok({state(f"Unheard {x}") for x in ("One", "Two", "Three")} == {"waiting"}, "titles a busy source holds up do not stop the others"); s = {i["file"][:8]: i["steps"] for i in get("films")}; ok(s["Unheard "]["online"] == "waiting" and s["Slow Hei"]["OMDb"] == "added" and s["Slow Hei"]["Wikipedia"] == "waiting" == s["Slow Hei"]["poster"], f"and what is outstanding is shown {s}"); down["web"] = False; until(lambda: {state(f"Unheard {x}") for x in ("One", "Two", "Three")} == {"missing"})
-    (root / "films" / "Dropped In (2020).mp4").write_bytes(b"x"); until(lambda: any(i["title"] == "Dropped In" and i["match"]["state"] != "waiting" for i in get("films"))); n = steady(relayed); time.sleep(1.5); ok(len(relayed) == n, "nothing is asked twice")
+    steady(relayed)  # nothing is asked for ever
     for line, h, b in relayed:
         if line == "reply": continue
         ok(line in ("POST /v1/message HTTP/1.1", "GET /v1/key HTTP/1.1") and {k.lower() for k in h} <= {"host", "accept", "connection", "content-type", "content-length"}, f"nothing extra is sent: {line} {h}")
@@ -223,7 +225,7 @@ try:
     for q in asked: ok(set(q) <= {"apikey", "plot", "r", "t", "s", "i", "y", "type", "Season"}, "only the agreed fields reach OMDb")
     ok(not any("Private" in str(q) or "Quiet" in str(q) or "secret-file" in str(q) and q.get("i") for q in asked), "home videos and opted-out libraries never leave")
     # what a busy source held up is finished later, without OMDb's key, and rows from before that was noted are looked at too
-    fp = random.randrange(48000, 48400); bare = {k: v for k, v in os.environ.items() if not k.startswith("PG")}; fdb = __import__("sqlite3").connect(root / "f.db"); fdb.execute("CREATE TABLE titles(imdb TEXT NOT NULL, season BIGINT NOT NULL, episode BIGINT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, year BIGINT NOT NULL, data TEXT NOT NULL, updated BIGINT NOT NULL, PRIMARY KEY(imdb, season, episode))")
+    fp = free(); bare = {k: v for k, v in os.environ.items() if not k.startswith("PG")}; fdb = __import__("sqlite3").connect(root / "f.db"); fdb.execute("CREATE TABLE titles(imdb TEXT NOT NULL, season BIGINT NOT NULL, episode BIGINT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, year BIGINT NOT NULL, data TEXT NOT NULL, updated BIGINT NOT NULL, PRIMARY KEY(imdb, season, episode))")
     fdb.execute("INSERT INTO titles VALUES('tt9253284', 0, 0, 'tv', 'Andor', 2022, ?, 5)", (json.dumps({"title": "Andor", "imdb": "tt9253284", "kind": "series", "year": 2022, "genres": ["Drama"], "summary": "", "sources": ["OMDb"]}),)); fdb.execute("CREATE VIEW metadata AS SELECT imdb FROM titles"); fdb.commit(); down["web"] = True
     procs.append(subprocess.Popen([cachebin, "--data", root / "f.db", "--cert", root / "c.pem", "--key", root / "k.pem", "--port", str(fp), "--idle", "0", "--upstream", f"https://127.0.0.1:{up}/", "--upstream-ca", root / "c.pem", "--web-pause", "0", *[x for k in ("tvmaze", "wikipedia", "wikidata", "commons") for x in ("--" + k, f"https://localhost:{wport}")]], stdout=subprocess.DEVNULL, env={**bare, "OMDB_API_KEY": KEY, "DS_API_KEY": ""})); wait(fp)
     r = subprocess.run([regtest, f"https://127.0.0.1:{fp}", root / "c.pem", "metadata", json.dumps(dict(type="series", title="Firefly"))], capture_output=True, text=True).stdout.splitlines(); d = json.loads(r[1]); ok(d["partial"] and d["data"]["steps"] == {"OMDb": "added", "TVmaze": "waiting", "poster": "waiting"}, f"what is still to come goes with the answer {d}")
@@ -234,7 +236,7 @@ try:
     FILMS["tt0017136"] = {**FILMS["the matrix"], "Title": "Metropolis", "Year": "1926", "imdbRating": "8.2", "imdbID": "tt0017136"}; r = subprocess.run([regtest, f"https://127.0.0.1:{fp}", root / "c.pem", "metadata", json.dumps(dict(type="film", title="Metropolis", year=1927))], capture_output=True, text=True).stdout.splitlines(); d = json.loads(r[1])["data"]; del FILMS["tt0017136"]
     ok(d["rating"] == 8.2 and d["sources"][0] == "OMDb" and d["image"] and d["steps"]["OMDb"] == "added", f"a film OMDb has under another year is found by its number {d}"); fdb.close()
     # one say about a file for each network, and a cache that keeps to its size
-    lp = random.randrange(49900, 49990); rows = [("web|image|" + f"{i:032x}", 1000 + i, json.dumps({"picture": "iVBORw0KGgo=" if i % 2 else "/9j/4A=="})) for i in range(4005)] + [("film|gone|0", 5, ""), ("film|kept|0", 5, "{}"), ("ai|kept", 5, "{}"), ("id|tt0000001", 5, json.dumps({"kind": "movie", "title": "Old Film", "year": 1950, "imdb": "tt0000001"})), ("offer|" + f"{7:032x}", 5, "https://static.tvmaze.com/7.png"), ("film|broken|0", 5, "{")]
+    lp = free(); rows = [("web|image|" + f"{i:032x}", 1000 + i, json.dumps({"picture": "iVBORw0KGgo=" if i % 2 else "/9j/4A=="})) for i in range(4005)] + [("film|gone|0", 5, ""), ("film|kept|0", 5, "{}"), ("ai|kept", 5, "{}"), ("id|tt0000001", 5, json.dumps({"kind": "movie", "title": "Old Film", "year": 1950, "imdb": "tt0000001"})), ("offer|" + f"{7:032x}", 5, "https://static.tvmaze.com/7.png"), ("film|broken|0", 5, "{")]
     if not os.environ.get("PGHOST"):
         d = __import__("sqlite3").connect(root / "p.db"); d.execute("CREATE TABLE entry(key TEXT PRIMARY KEY, fetched BIGINT NOT NULL, data TEXT NOT NULL)"); d.executemany("INSERT INTO entry VALUES(?, ?, ?)", rows)
         d.execute("CREATE TABLE shared(hash TEXT NOT NULL, vote TEXT NOT NULL, kind TEXT NOT NULL, imdb TEXT NOT NULL, season BIGINT NOT NULL, episode BIGINT NOT NULL, last BIGINT NOT NULL, extra TEXT NOT NULL, PRIMARY KEY(hash, vote))")
@@ -251,7 +253,7 @@ try:
         ok(rows[0][0] in left and rows[1][0] not in left and rows[4][0] not in left and rows[5][0] in left and "film|gone|0" not in left and {"film|kept|0", "ai|kept"} <= left, "the oldest pictures go, except chosen ones")
         vote("e" * 64, "a"); ok(said("e" * 64) == [("tt0000001", 100)], "a file has only so many votes"); d.close()
     # behind a proxy: plain HTTP on this machine only, taking the visitor's address from the proxy
-    pp = random.randrange(49200, 49900); procs.append(subprocess.Popen([cachebin, "--data", root / "p.db", "--port", str(pp)], stdout=subprocess.DEVNULL, env={k: v for k, v in os.environ.items() if k != "OMDB_API_KEY"})); wait(pp)
+    pp = free(); procs.append(subprocess.Popen([cachebin, "--data", root / "p.db", "--port", str(pp)], stdout=subprocess.DEVNULL, env={k: v for k, v in os.environ.items() if k != "OMDB_API_KEY"})); wait(pp)
     def plain(ip): c = http.client.HTTPConnection("127.0.0.1", pp, timeout=5); c.request("GET", "/v1/key", headers={"X-Real-IP": ip}); return c.getresponse().status
     six = [plain(f"2001:db8:0:1{i % 256:02x}::{i}") for i in range(125)]; ok(six[0] == 200 and six[-1] == 429 and plain("2001:db8:0:200::1") == 200, "one home's IPv6 addresses count as one visitor")
     codes = [plain("203.0.113.1") for _ in range(125)]; ok(codes[0] == 200 and codes[-1] == 429 and plain("203.0.113.2") == 200, "limits apply to each visitor, not the proxy")

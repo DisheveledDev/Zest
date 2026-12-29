@@ -1,0 +1,13 @@
+#!/bin/sh
+set -e
+[ "$1" = configure ] || exit 0
+id zest >/dev/null 2>&1 || useradd --system --home-dir /var/lib/zest --no-create-home --shell /usr/sbin/nologin zest
+[ -d /run/systemd/system ] || exit 0
+FIRST=; [ -n "$2" ] || FIRST=yes  # $2 is the version before this one
+# Units put there before there was a package would hide the package's own.
+for u in zestd zest-convert; do
+  f=/etc/systemd/system/$u.service
+  if [ -f $f ] && grep -q '^ExecStart=/opt/zest/zestd ' $f; then systemctl disable -q $u; mv $f /opt/zest/$u.service.previous; FIRST=yes; fi
+done
+systemctl daemon-reload
+if [ -n "$FIRST" ]; then systemctl enable -q zestd zest-convert; systemctl restart zestd zest-convert; else systemctl try-restart zestd zest-convert; fi

@@ -39,7 +39,7 @@ class Attempts {  // failed logins and setup codes
 
 class Admin {
  public:
-  Admin(State& s, Catalog& c, Scanner& scanner, bool lookups) : state_(s), catalog_(c), scanner_(scanner), lookups_(lookups) {
+  Admin(State& s, Catalog& c, Scanner& scanner, Remote& remote, bool lookups, Json started) : state_(s), catalog_(c), scanner_(scanner), remote_(remote), lookups_(lookups), started_(std::move(started)) {
     if (!state_.exists() || !state_.hasPassword()) {
       for (int i = 0; i < 8; ++i) setupCode_ += char('0' + randomBelow(10));
       std::cout << "One-time setup code: " << setupCode_.substr(0, 4) << " " << setupCode_.substr(4) << std::endl;
@@ -65,9 +65,11 @@ class Admin {
     if (p == "POST /api/code") {
       std::lock_guard one(slow_);
       confirm(r, in);
-      auto k = account(in);
-      state_.setAccount(k);
+      auto [k, strong] = account(in);
+      if (!strong && state_.remote().on) throw Refuse{400, "weak_remote_on"};
+      state_.setAccount(k, strong);
       offered_.clear();
+      remote_.change();
       activity().record("code_changed", from(r));
       return json(Json::object());
     }
@@ -80,6 +82,39 @@ class Admin {
       activity().record("password_changed", from(r));
       return signedIn();
     }
+    if (p == "GET /api/settings") {
+      auto now = started_;
+      now["converter"] = catalog_.conversions()["running"];
+      return json({{"let_in", state_.letIn()}, {"easy_code", state_.load().strong == 0}, {"started", now}});
+    }
+    if (p == "POST /api/settings") {
+      const bool on = in.at("let_in");
+      std::lock_guard one(slow_);
+      if (on) confirm(r, in);  // it weakens who gets in, so being signed in is not enough
+      if (on != state_.letIn()) { state_.setLetIn(on); activity().record(on ? "let_in_on" : "let_in_off", from(r)); }
+      return json(Json::object());
+    }
+    if (p == "GET /api/remote") {
+      auto j = remote_.status();
+      j["wanted"] = state_.remote().on; j["known"] = state_.load().strong == 1; j["let_in"] = state_.letIn();
+      return json(j);
+    }
+    if (p == "POST /api/remote") {
+      if (!in.at("on").get<bool>()) { state_.setRemote(false); remote_.change(); activity().record("remote_off", from(r)); return json(Json::object()); }
+      std::lock_guard one(slow_);
+      confirm(r, in);
+      if (!remote_.available()) throw Refuse{409, "no_remote"};
+      if (auto now = state_.load(); now.strong != 1) {  // the code itself is not kept, so it has to be typed in once to be judged
+        std::string email = in.value("email", ""), code = in.value("code", "");
+        if (email.empty() || code.empty() || email.size() > 320 || code.size() > 1024 || !equal(deriveAccount(email, code).lookup, now.lookup)) throw Refuse{403, "wrong_code"};
+        if (!strongCode(code)) throw Refuse{400, "weak_remote"};
+        state_.setStrong();
+      }
+      state_.setRemote(true); remote_.change();
+      activity().record("remote_on", from(r));
+      return json(Json::object());
+    }
+    if (p == "POST /api/remote/check") { remote_.change(); return json(Json::object()); }
     if (p == "GET /api/libraries") return json({{"libraries", catalog_.libraries()}, {"scanning", catalog_.scanning()}, {"lookups", lookups_}});
     if (p == "POST /api/libraries") {
       try {
@@ -92,14 +127,27 @@ class Admin {
       scanSoon();
       return json(Json::object());
     }
-    if (p == "POST /api/libraries/folders") {  // one folder to add or remove
-      auto n = in.at("id").get<int64_t>();
-      bool add = in.contains("add");
-      auto folder = in.at(add ? "add" : "remove").get<std::string>();
-      try { if (add) catalog_.addFolder(n, folder); else catalog_.removeFolder(n, folder); }
-      catch (const Error& e) { throw Refuse{400, std::string("library_") + e.what()}; }
-      activity().record(add ? "folder_added" : "folder_removed", {{"folder", folder}, {"library", libraryName(n)}});
-      if (add) scanSoon();
+    if (p == "POST /api/libraries/edit") {
+      static const char* kinds[]{"online", "suggest", "contribute", "ai", "convert"};
+      const auto n = in.at("id").get<int64_t>();
+      auto find = [&]() -> Json { for (auto& l : catalog_.libraries()) if (l["id"] == n) return l; throw Refuse{404, "not_found"}; };
+      const auto before = find();
+      LibraryEdit e;
+      if (in.contains("name")) e.name = in.at("name").get<std::string>();
+      if (in.contains("type")) e.type = in.at("type").get<std::string>();
+      if (in.contains("folders")) e.folders = in.at("folders").get<std::vector<std::string>>();
+      for (auto k : kinds) if (in.contains(k)) e.on[k] = in.at(k).get<bool>();
+      if (!lookups_ && e.on["online"] && before["online"] == false) throw Refuse{409, "no_lookups"};
+      if (!in.contains("online")) e.on.erase("online");
+      try { catalog_.editLibrary(n, e); } catch (const Error& x) { throw Refuse{400, std::string("library_") + x.what()}; }
+      const auto after = find();
+      const std::string name = after["name"];
+      if (before["name"] != after["name"]) activity().record("library_renamed", {{"from", before["name"]}, {"library", name}});
+      if (before["type"] != after["type"]) activity().record("library_type", {{"library", name}});
+      auto moved = [&](const Json& a, const Json& b, const char* kind) { for (auto& f : a["folders"]) if (std::none_of(b["folders"].begin(), b["folders"].end(), [&](auto& g) { return g["path"] == f["path"]; })) activity().record(kind, {{"folder", f["path"]}, {"library", name}}); };
+      moved(after, before, "folder_added"); moved(before, after, "folder_removed");
+      for (std::string k : kinds) if (before[k] != after[k]) activity().record(k + (after[k] == true ? "_on" : "_off"), {{"library", name}});
+      if (before["type"] != after["type"] || before["folders"] != after["folders"]) scanSoon();
       return json(Json::object());
     }
     if (p == "POST /api/libraries/remove") {
@@ -108,32 +156,10 @@ class Admin {
       if (!catalog_.removeLibrary(n)) throw Refuse{404, "not_found"};
       activity().record("library_removed", {{"library", name}});
       return json(Json::object()); }
-    if (p == "POST /api/libraries/online") {
-      bool on = in.at("online");
-      if (on && !lookups_) throw Refuse{409, "no_lookups"};
-      if (!catalog_.setOnline(in.at("id").get<int64_t>(), on)) throw Refuse{400, "bad_request"};
-      activity().record(on ? "online_on" : "online_off", {{"library", libraryName(in.at("id").get<int64_t>())}});
-      return json(Json::object());
-    }
     if (p == "POST /api/libraries/answer") {  // whether libraries from before these choices existed should have them all on
       bool on = in.at("on");
       if (on && !lookups_) throw Refuse{409, "no_lookups"};
       for (auto& n : in.at("ids")) if (catalog_.answer(n.get<int64_t>(), on) && on) activity().record("everything_on", {{"library", libraryName(n.get<int64_t>())}});
-      return json(Json::object());
-    }
-    if (p == "POST /api/libraries/sharing") {
-      std::string what = in.at("what");
-      bool on = in.at("on");
-      if (what != "suggest" && what != "contribute" && what != "ai") throw Refuse{400, "bad_request"};
-      if (on && !lookups_) throw Refuse{409, "no_lookups"};
-      if (!catalog_.setSharing(in.at("id").get<int64_t>(), what, on)) throw Refuse{400, "bad_request"};
-      activity().record(what + (on ? "_on" : "_off"), {{"library", libraryName(in.at("id").get<int64_t>())}});
-      return json(Json::object());
-    }
-    if (p == "POST /api/libraries/convert") {
-      bool on = in.at("on");
-      if (!catalog_.setConvert(in.at("id").get<int64_t>(), on)) throw Refuse{404, "not_found"};
-      activity().record(on ? "convert_on" : "convert_off", {{"library", libraryName(in.at("id").get<int64_t>())}});
       return json(Json::object());
     }
     if (p == "GET /api/conversions") return json(catalog_.conversions());
@@ -154,8 +180,8 @@ class Admin {
     }
     if (p == "GET /api/devices") {
       Json out = Json::array();
-      if (state_.exists()) for (auto& d : state_.devices()) out.push_back({{"id", d.id}, {"name", d.name}, {"status", d.status}, {"number", d.number}, {"since", d.requested}});
-      return json({{"devices", out}});
+      if (state_.exists()) for (auto& d : state_.devices()) out.push_back({{"id", d.id}, {"name", d.name}, {"status", d.status}, {"number", d.number}, {"since", d.requested}, {"alone", d.alone}});
+      return json({{"devices", out}, {"let_in", state_.letIn()}});
     }
     if (p == "GET /api/profiles") {
       Json out = Json::array(), libs = Json::array();
@@ -209,7 +235,9 @@ class Admin {
   State& state_;
   Catalog& catalog_;
   Scanner& scanner_;
+  Remote& remote_;
   const bool lookups_;
+  const Json started_;
   std::mutex m_, slow_;
   std::string setupCode_, offered_;
   struct Session { Clock::time_point until; std::string password; };
@@ -297,10 +325,10 @@ class Admin {
     std::string password = in.at("password");
     if (password.size() > 1024 || estimate(password).bits < kMinPasswordBits) throw Refuse{400, "weak_password"};
     if (!state_.exists()) {
-      auto k = account(in);
+      auto [k, strong] = account(in);
       auto me = Identity::generate();
       state_.setPassword(password);  // first: the server starts as soon as the rest exists
-      state_.create({me.ed.seedBytes(), me.mldsa.seedBytes(), randomBytes(32), k.lookup, k.record, k.pairing, ""});
+      state_.create({me.ed.seedBytes(), me.mldsa.seedBytes(), randomBytes(32), k.lookup, k.record, k.pairing, "", strong});
     } else state_.setPassword(password);
     setupCode_.clear(); offered_.clear();
     activity().record("setup_done");
@@ -323,13 +351,14 @@ class Admin {
     }
     throw Refuse{404, "not_found"};
   }
-  AccountKeys account(const Json& in) {
+  std::pair<AccountKeys, bool> account(const Json& in) {  // and whether the code is hard to guess
     std::string email = in.at("email"), secret = in.at("code");
     if (normaliseEmail(email).find('@') == std::string::npos || email.size() > 320) throw Refuse{400, "bad_email"};
     bool ours = !offered_.empty() && normaliseCode(secret) == normaliseCode(offered_);
-    if (secret.size() > 1024 || (!ours && !in.value("weak", false) && estimate(normaliseCode(secret)).bits < kMinCodeBits)) throw Refuse{400, "weak_code"};
+    bool strong = secret.size() <= 1024 && (ours || strongCode(secret));
+    if (secret.size() > 1024 || (!strong && !in.value("weak", false))) throw Refuse{400, "weak_code"};
     if (normaliseCode(secret).size() < 4) throw Refuse{400, "short_code"};
-    return deriveAccount(email, secret);
+    return {deriveAccount(email, secret), strong};
   }
   // Being signed in is not enough to change how people get in.
   void confirm(const Request& r, const Json& in) {
@@ -385,10 +414,10 @@ SSL_CTX* tls(const fs::path& file) {
 
 }  // namespace
 
-void serveAdmin(State& state, Catalog& catalog, Scanner& scanner, uint16_t port, bool loopbackOnly, bool lookups) {
+void serveAdmin(State& state, Catalog& catalog, Scanner& scanner, Remote& remote, uint16_t port, bool loopbackOnly, bool lookups, Json started) {
   auto ctx = tls(state.dir() / "admin.pem");
   int fd = listenOn(port, loopbackOnly);
-  auto admin = std::make_shared<Admin>(state, catalog, scanner, lookups);
+  auto admin = std::make_shared<Admin>(state, catalog, scanner, remote, lookups, std::move(started));
   char name[256] = "";
   ::gethostname(name, sizeof name - 1);
   std::cout << "Web admin: https://" << (loopbackOnly ? "localhost" : name) << ":" << port << std::endl;

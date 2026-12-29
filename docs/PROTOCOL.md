@@ -1,6 +1,6 @@
 # Zest protocol, version 1
 
-Status: implemented for milestone 1. **Not yet independently reviewed.** Do not expose to the internet.
+Status: implemented. **Not yet independently reviewed.** Remote access puts it on the internet, so that is off until someone turns it on.
 
 `LP(x)` is a 4-byte big-endian length followed by `x`. `H(a, b, ...)` is SHA-256 over `LP(a) || LP(b) || ...`.
 Labels are ASCII. Binary values in JSON are standard base64.
@@ -62,7 +62,9 @@ GCM nonce: 4 zero bytes, then the 8-byte sequence number. API and media frames s
 
 The server's first message is `{"event":"session","status":...}`: `pending`, `approved` or `denied`.
 A `pending` connection stays open until a decision. `approved` after pairing includes `access_key`.
+`approved` also says how to find the server from outside: `places`, a list of `{host, port}`, empty while remote access is off. On a normal connection it adds `lookup` and `record`, base64, which change with the private code. A client replaces what it had saved with these, so a device that connects after the code changes can go on finding the server without being given the new code.
 Every pairing uses a new identity, so a client treats `approved` without an earlier `pending` as an error. After approval it asks the person whether the server showed the same number, and saves nothing until they say yes.
+If the server approves devices by itself, it still sends `pending` first, and `approved` has `alone: true`. Nobody was looking at the number, so the client asks whether the person expected that instead.
 
 Requests are `{id, method, params}`; replies are `{id, result}` or `{id, error: {code, message}}`.
 
@@ -109,10 +111,21 @@ Ordinary HTTPS, with every message also encrypted to the service. Binary values 
 | `register` | `lookup_id, time, record, ed, mldsa, sig_ed, sig_mldsa` | `{}`, or 409 if the ID belongs to another key or `time` is not newer |
 | `locate` | `lookup_id` | `record`. An unknown ID gets a consistent fake that looks the same |
 | `address` | nothing | `address`: the caller's public IP |
+| `reach` | `port`, 1024 to 65535 | `address` and `open`: whether that port on the caller's own public IP accepts a connection. The service sends nothing over it and closes it. No other address can be asked about |
 | `metadata` | `type` (`film`, `series`, `season`, `id`, `search`) with `title`, `year`, `season` or `imdb`. A `search` also has `kind` (`film` or `series`) and returns up to 10 `results`. A `season` takes either `title` or the series' `imdb` | `found`, `data` |
 
 - Signing keys: `prk = HKDF-Extract("zest/1 registration", server Ed25519 seed)`, then HKDF-Expand with `zest/1 ed25519` and `zest/1 mldsa65`.
 - Both keys sign `LP("zest/1 register") || LP(lookup_id) || LP(u64 time) || LP(record)`.
 - Record, always 1,072 bytes: `salt (32) || AES-256-GCM(HKDF-Expand(record_key, "zest/1 address" || salt), zero nonce, AAD "zest/1 address", JSON padded to 1,024 bytes)`.
-- Record JSON: a list of `{host, port}`.
+- Record JSON: a list of `{host, port}`, the public address first. An empty list means remote access is off.
 - Records expire 30 days after their last update.
+
+# Finding a server
+
+At home a device uses Bonjour (`_zest._tcp`) and the addresses it saved. It tries them together and keeps the first that proves to be the right server. If none has after 1.5 seconds, it also asks the registration service with `locate`, and tries the addresses in the record. A new device looks at home for 3 seconds before asking.
+
+A wrong email or code gives an ID nobody registered, or a record that does not open. The app cannot tell these apart, and neither can anyone else.
+
+# Opening the port
+
+With remote access on, the server asks the router for its TCP port with NAT-PMP (RFC 6886), for 2 hours at a time, and asks again well before that. It then asks the service to try it with `reach`, and registers the result. Switching off gives the port up and registers an empty list. If the router refuses or does not know NAT-PMP, the port has to be forwarded by hand.

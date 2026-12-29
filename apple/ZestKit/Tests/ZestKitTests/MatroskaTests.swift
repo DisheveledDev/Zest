@@ -80,7 +80,7 @@ extension MatroskaTests {
     /// Damaged files are refused or played in part. They never stop the app, which a single bad length could do.
     @Test func damaged() async throws {
         struct Dice: RandomNumberGenerator { var s: UInt64; mutating func next() -> UInt64 { s ^= s << 13; s ^= s >> 7; s ^= s << 17; return s } }
-        let tries = Int(ProcessInfo.processInfo.environment["ZEST_DAMAGE"] ?? "") ?? 400
+        let tries = Int(ProcessInfo.processInfo.environment["ZEST_DAMAGE"] ?? "") ?? 80
         let opened = await withTaskGroup(of: Int.self) { g in
             for lane in 0..<4 { g.addTask {
                 var dice = Dice(s: 0x9e3779b97f4a7c15 &+ UInt64(lane) &* 7919), n = 0

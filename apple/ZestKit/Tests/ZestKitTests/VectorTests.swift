@@ -16,11 +16,14 @@ private let root = URL(filePath: #filePath).appending(path: "../../../../..").st
             let msg, sig_ed, sig_mldsa, nonce_s, nonce_c, sid, commit, th, hs_server, hs_client, th2, app_server: Data
             let number: String
         }
-        let account: A, handshake: H, api_frame: String, media_frame: Data
+        struct Address: Decodable { let record: Data, places: [Place] }
+        let account: A, handshake: H, api_frame: String, media_frame: Data, address: Address
     }
     let v = try JSONDecoder().decode(V.self, from: Data(contentsOf: root.appending(path: "tests/vectors/protocol.json")))
     let a = try AccountKeys(email: v.account.email, code: v.account.code), h = v.handshake
     #expect(a.lookup == v.account.lookup && a.record == v.account.record && a.pairing == v.account.pairing)
+    #expect(Directory.read(v.address.record, a.record) == v.address.places)
+    #expect(Directory.read(v.address.record, a.lookup) == nil && Directory.read(Data(count: 1072), a.record) == nil && Directory.read(v.address.record.dropLast(), a.record) == nil)
     let x = try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: h.x_seed)
     let kem = try MLKEM768.PrivateKey(seedRepresentation: h.kem_seed, publicKey: nil)
     #expect(kem.publicKey.rawRepresentation == h.ek)
@@ -146,7 +149,7 @@ private final class Tap: Sendable {
     let address = "127.0.0.1:\(try await tap.start())"
 
     await #expect(throws: ZestError.wrongDetails) {
-        _ = try await ZestClient.pair(email: "me@example.com", code: "00000000000000000000", address: address, deviceName: "x", onNumber: { _ in }, confirm: { _ in true })
+        _ = try await ZestClient.pair(email: "me@example.com", code: "00000000000000000000", address: address, deviceName: "x", onNumber: { _ in }, confirm: { _, _ in true })
     }
     @Sendable func approve(_ number: String) {
         let list = try? run(["devices"]).1
@@ -155,11 +158,11 @@ private final class Tap: Sendable {
     }
     // Approved, but the person says the server showed another number.
     await #expect(throws: ZestError.notConfirmed) {
-        _ = try await ZestClient.pair(email: "me@example.com", code: code, address: address, deviceName: "Test phone", onNumber: approve, confirm: { _ in false })
+        _ = try await ZestClient.pair(email: "me@example.com", code: code, address: address, deviceName: "Test phone", onNumber: approve, confirm: { _, _ in false })
     }
     _ = try run(["revoke", String(try run(["devices"]).1.prefix(8))])
-    let paired = try await ZestClient.pair(email: " ME@example.com", code: code, address: address, deviceName: "Test phone", onNumber: approve, confirm: { $0.count == 6 })
-    let client = ZestClient(paired)
+    let paired = try await ZestClient.pair(email: " ME@example.com", code: code, address: address, deviceName: "Test phone", onNumber: approve, confirm: { n, alone in n.count == 6 && !alone })
+    let client = ZestClient(paired, directory: nil)
     #expect(try await client.profiles().map(\.name) == ["Everyone"])
     let listing = try await client.list(), items = listing.items
     #expect(listing.libraries.count == 1 && listing.continue.isEmpty)
@@ -215,7 +218,7 @@ private final class Tap: Sendable {
 
     _ = try run(["revoke", String(try run(["devices"]).1.prefix(8))])
     await #expect(throws: ZestError.denied) { _ = try await client.list() }            // already connected
-    await #expect(throws: ZestError.denied) { _ = try await ZestClient(paired).list() }  // reconnecting
+    await #expect(throws: ZestError.denied) { _ = try await ZestClient(paired, directory: nil).list() }  // reconnecting
 
     let seen = tap.recorded
     #expect(seen.count > film.count)  // the recording really does include the video

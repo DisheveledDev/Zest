@@ -1,0 +1,5 @@
+#!/bin/sh
+# Runs a zestd command as the server's own account, on its own data. For example: zest devices
+if [ "$(id -un)" = zest ]; then exec /opt/zest/zestd --data-dir /var/lib/zest "$@"; fi
+if [ "$(id -u)" = 0 ]; then exec runuser -u zest -- /opt/zest/zestd --data-dir /var/lib/zest "$@"; fi
+exec sudo -u zest /opt/zest/zestd --data-dir /var/lib/zest "$@"
