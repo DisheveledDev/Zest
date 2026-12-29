@@ -67,6 +67,8 @@ public struct Suggestions: Codable, Sendable {
     /// The library shares corrections.
     public let sharing: Bool?
     public let trouble: Bool?
+    /// The server takes the person’s own posters. Missing from older ones.
+    public let upload: Bool?
     public let suggestions: [Choice]
 }
 /// What someone said a video is. A nil kind keeps the name as it is.
@@ -76,9 +78,12 @@ public struct Identification: Sendable {
     public var whole = false, folder = false
     /// A poster from `ZestClient.pictures`. Empty leaves it as it is.
     public var image = ""
+    /// The person’s own poster, as a JPEG or PNG of up to 700 KiB. It stays on their server.
+    public var picture: Data?
     /// Details that win over everything else. Blank ones go back to what Zest finds.
-    public struct Edits: Codable, Sendable {
-        public var name = "", certificate = "", rating = 0.0, genres: [String] = []
+    public struct Edits: Encodable, Sendable {
+        public var name = "", certificate = "", genres: [String] = []
+        private let rating = 0  // servers up to 0.1.1 refuse edits without one
         /// Keeps this correction on the server, even if its library shares them.
         public var `private` = false
         public init() {}
@@ -154,11 +159,13 @@ actor Connection {
     deinit { nw.cancel() }
     nonisolated func close() { nw.cancel() }
 
-    static func open(_ endpoint: NWEndpoint, handshake: ClientHandshake, expecting fp: Data?) async throws -> Connection {
+    static func open(_ endpoint: NWEndpoint, handshake: ClientHandshake, expecting fp: Data?, mobile: Bool = true) async throws -> Connection {
         let tcp = NWProtocolTCP.Options()
         tcp.noDelay = true; tcp.connectionTimeout = 5
         tcp.enableKeepalive = true; tcp.keepaliveIdle = 20; tcp.keepaliveInterval = 5; tcp.keepaliveCount = 3  // notices a connection that has quietly gone
-        let nw = NWConnection(to: endpoint, using: NWParameters(tls: nil, tcp: tcp))
+        let how = NWParameters(tls: nil, tcp: tcp)
+        if !mobile { how.prohibitedInterfaceTypes = [.cellular]; how.prohibitExpensivePaths = true }  // the second covers hotspots, and VPNs over mobile data
+        let nw = NWConnection(to: endpoint, using: how)
         // The system would go on waiting for an address that refuses or never answers. Other reasons are left alone: someone may
         // just be answering the question about the local network.
         nw.stateUpdateHandler = { [weak nw] in if case .waiting(.posix(let e)) = $0, e == .ECONNREFUSED || e == .ETIMEDOUT { nw?.cancel() } }
@@ -297,8 +304,8 @@ actor Connection {
         return try await ask("identify.suggest", P(item: item, kind: kind?.rawValue ?? "", query: query), Suggestions.self)
     }
     func identify(_ item: String, _ d: Identification) async throws {
-        struct P: Encodable { let item, kind, title, imdb, image: String; let year, season, episode, last: Int; let whole, folder: Bool; let edits: Identification.Edits? }
-        _ = try await ask("identify.set", P(item: item, kind: d.kind?.rawValue ?? "", title: d.title, imdb: d.imdb, image: d.image, year: d.year, season: d.season, episode: d.episode, last: d.last, whole: d.whole, folder: d.folder, edits: d.edits), None.self)
+        struct P: Encodable { let item, kind, title, imdb, image: String; let picture: Data?; let year, season, episode, last: Int; let whole, folder: Bool; let edits: Identification.Edits? }
+        _ = try await ask("identify.set", P(item: item, kind: d.kind?.rawValue ?? "", title: d.title, imdb: d.imdb, image: d.image, picture: d.picture, year: d.year, season: d.season, episode: d.episode, last: d.last, whole: d.whole, folder: d.folder, edits: d.edits), None.self)
     }
     func pictures(_ item: String, kind: Library.Kind, title: String, year: Int, imdb: String) async throws -> Pictures {
         struct P: Encodable { let item, kind, title, imdb: String; let year: Int }

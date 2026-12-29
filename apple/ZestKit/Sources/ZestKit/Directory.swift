@@ -15,12 +15,12 @@ public struct Directory: Sendable {
     init(service: URL) { self.service = service }
 
     /// Nil if no server is registered with this email and code.
-    func places(_ keys: AccountKeys) async throws -> [Place]? {
+    func places(_ keys: AccountKeys, mobile: Bool = true) async throws -> [Place]? {
         struct Ask: Encodable { struct Body: Encodable { let lookup_id: Data }; let `do` = "locate"; let body: Body }
         struct Answer: Decodable { struct Body: Decodable { let record: Data? }; let status: Int; let body: Body }
-        let key = try JSONDecoder().decode(ServiceKey.self, from: await fetch("v1/key", nil))
+        let key = try JSONDecoder().decode(ServiceKey.self, from: await fetch("v1/key", nil, mobile))
         let (message, reply) = try key.seal(Ask(body: .init(lookup_id: keys.lookup)))
-        let a = try JSONDecoder().decode(Answer.self, from: ServiceKey.open(await fetch("v1/message", message), reply))
+        let a = try JSONDecoder().decode(Answer.self, from: ServiceKey.open(await fetch("v1/message", message, mobile), reply))
         guard a.status == 200, let record = a.body.record else { throw ZestError.badMessage }
         return Self.read(record, keys.record)
     }
@@ -32,13 +32,14 @@ public struct Directory: Sendable {
         return (try? JSONDecoder().decode([Place].self, from: plain)).map { Array($0.prefix(8)) }
     }
 
-    private func fetch(_ path: String, _ body: Data?) async throws -> Data {
+    private func fetch(_ path: String, _ body: Data?, _ mobile: Bool) async throws -> Data {
         var r = URLRequest(url: service.appending(path: path), timeoutInterval: 10)
         if let body { r.httpMethod = "POST"; r.httpBody = body; r.setValue("application/json", forHTTPHeaderField: "Content-Type") }
         // Otherwise the system adds its version, the app's name and the person's languages.
         r.setValue("Zest", forHTTPHeaderField: "User-Agent"); r.setValue("*", forHTTPHeaderField: "Accept-Language")
         let c = URLSessionConfiguration.ephemeral
         c.httpShouldSetCookies = false; c.waitsForConnectivity = false
+        c.allowsCellularAccess = mobile; c.allowsExpensiveNetworkAccess = mobile
         let s = URLSession(configuration: c, delegate: NoRedirects(), delegateQueue: nil)
         defer { s.finishTasksAndInvalidate() }
         let (d, response) = try await s.data(for: r)

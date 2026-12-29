@@ -2,10 +2,17 @@ import AVKit
 import SwiftUI
 import ZestKit
 
-struct PlayerScreen: View {
-    let client: ZestClient, item: MediaItem
+/// What to play. Shown with `fullScreenCover(item:)`, which hands over the values as they are when the button is pressed.
+struct Playing: Identifiable {
+    let id = UUID()
     let from: Double  // seconds
     let subtitle: (index: Int, format: String)?
+}
+
+struct PlayerScreen: View {
+    let client: ZestClient, item: MediaItem
+    let from: Double, subtitle: (index: Int, format: String)?
+    @State private var landed = false  // playing began where it should
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var player: AVPlayer?
@@ -19,7 +26,7 @@ struct PlayerScreen: View {
             if let problem {
                 VStack(spacing: 16) { ProblemLabel(text: problem); Button("Close") { dismiss() } }.padding()
             } else if let player { Player(player: player, subtitles: subtitles) { dismiss() }.ignoresSafeArea() } else {
-                ProgressView()
+                Working(text: from > 0 ? "Finding your place" : "Loading")
                 Button("Close", systemImage: "xmark") { dismiss() }.labelStyle(.iconOnly).font(.title3.weight(.semibold)).frame(width: 48, height: 48).contentShape(.circle).background(.white.opacity(0.14), in: .circle)
                     .padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
@@ -43,11 +50,17 @@ struct PlayerScreen: View {
                     p.appliesMediaSelectionCriteriaAutomatically = false
                     if let i = p.currentItem, let g = try? await i.asset.loadMediaSelectionGroup(for: .legible) { i.select(nil, in: g) }
                 }
-                player = p
-                if from > 0 {
+                // Shown once it is at the right place, so the start is not seen first.
+                landed = from <= 0
+                for _ in 0..<5 where !landed {
                     while p.currentItem?.status == .unknown { try await Task.sleep(for: .milliseconds(50)) }  // seeking works only once it is ready
-                    await p.seek(to: CMTime(seconds: from, preferredTimescale: 600), toleranceBefore: CMTime(value: 2, timescale: 1), toleranceAfter: .zero)
+                    guard p.currentItem?.status == .readyToPlay else { break }
+                    let there = await p.seek(to: CMTime(seconds: from, preferredTimescale: 600), toleranceBefore: CMTime(value: 2, timescale: 1), toleranceAfter: .zero)
+                    try Task.checkCancellation()
+                    landed = there && p.currentTime().seconds > from - 10
+                    if !landed { try await Task.sleep(for: .milliseconds(200)) }
                 }
+                player = p
                 if !noSubtitles { p.play() }
                 var ticks = 0
                 while !Task.isCancelled {
@@ -67,6 +80,7 @@ struct PlayerScreen: View {
     }
     private func place(_ p: AVPlayer) -> (Double, Double)? {
         guard let d = p.currentItem?.duration.seconds, d.isFinite, d > 0, p.currentTime().seconds.isFinite else { return nil }
+        guard landed || p.currentTime().seconds > 60 else { return nil }  // keeps the place it could not go to
         return (max(0, p.currentTime().seconds), d)
     }
     private func save(_ place: (Double, Double)?) async {
@@ -126,7 +140,7 @@ private final class SubtitleLabel: UILabel {
     init() {
         super.init(frame: .zero)
         numberOfLines = 0; textAlignment = .center; textColor = .white; isHidden = true
-        font = UIFontMetrics(forTextStyle: .title3).scaledFont(for: .systemFont(ofSize: UIDevice.current.userInterfaceIdiom == .pad ? 28 : 20, weight: .semibold), maximumPointSize: 44)
+        font = UIFontMetrics(forTextStyle: .title3).scaledFont(for: .systemFont(ofSize: (UIDevice.current.userInterfaceIdiom == .pad ? 28 : 20) * Preferences.subtitleScale, weight: .semibold), maximumPointSize: 44 * max(1, Preferences.subtitleScale))
         adjustsFontForContentSizeCategory = true
         backgroundColor = .black.withAlphaComponent(0.6); layer.cornerRadius = 8; clipsToBounds = true
         accessibilityIdentifier = "subtitle"

@@ -9,6 +9,16 @@ struct ProblemLabel: View {
     }
 }
 
+/// Shown over a screen while the server does something.
+struct Working: View {
+    let text: LocalizedStringKey
+    var body: some View {
+        HStack(spacing: 12) { ProgressView(); Text(text) }
+            .padding(.horizontal, 20).padding(.vertical, 14).background(Color.zestSlate, in: .capsule).shadow(color: .black.opacity(0.35), radius: 16, y: 6)
+            .accessibilityElement(children: .combine).accessibilityIdentifier("working")
+    }
+}
+
 struct SetupView: View {
     @Environment(AppModel.self) private var model
     @State private var email = ""
@@ -23,9 +33,10 @@ struct SetupView: View {
                     Image("Logo").resizable().scaledToFit().frame(width: 44).accessibilityHidden(true)
                     Text(verbatim: "Zest").font(.zest(24).weight(.semibold))
                     Text("by ZestDeck").font(.subheadline).foregroundStyle(Color.zestDim)
+                    if !model.servers.isEmpty { Spacer(minLength: 0); Button("Cancel") { model.stopAdding() }.foregroundStyle(Color.zestBright).frame(minWidth: 60, minHeight: 44, alignment: .trailing).contentShape(.rect) }
                 }
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Pair with your server").font(.zest(34, .largeTitle).weight(.medium)).accessibilityAddTraits(.isHeader)
+                    Text(model.servers.isEmpty ? "Pair with your server" : "Add a server").font(.zest(34, .largeTitle).weight(.medium)).accessibilityAddTraits(.isHeader)
                     Text("Use the email and private code from when you set up your server. They stay on this device.").foregroundStyle(Color.zestDim)
                 }
                 .padding(.top, 20)
@@ -39,7 +50,12 @@ struct SetupView: View {
                     }
                 }
                 if manual { field("Server address") { TextField("Server address", text: $address, prompt: Text(verbatim: "192.168.1.20").foregroundStyle(Color.zestDim)).keyboardType(.URL).accessibilityIdentifier("address") } }
-                Button("Pair this device") { model.pair(email: email, code: code, address: manual ? address : "") }
+                Button("Pair this device") {
+                    // Emptied before this screen goes. Otherwise iOS offers to save the code as a password, and those can leave the device.
+                    let (e, c) = (email, code)
+                    email = ""; code = ""
+                    Task { model.pair(email: e, code: c, address: manual ? address : "") }
+                }
                     .buttonStyle(ZestButton()).disabled(!email.contains("@") || code.isEmpty || (manual && address.isEmpty)).accessibilityIdentifier("pair").padding(.top, 4)
                 Button(manual ? "Find my server automatically" : "Enter the server’s address") { manual.toggle() }
                     .font(.callout).foregroundStyle(Color.zestBright).frame(maxWidth: .infinity, minHeight: 44).accessibilityIdentifier("manual")

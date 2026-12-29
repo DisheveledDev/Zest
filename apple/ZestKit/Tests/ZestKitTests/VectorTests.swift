@@ -113,6 +113,19 @@ private final class Tap: Sendable {
     #expect(split("fd00::5") == ["fd00::5", "42420"] && split("[fd00::5]:4000") == ["fd00::5", "4000"] && split("[fd00::5]") == ["fd00::5", "42420"])
 }
 
+/// Pairings from before there could be several still open, and what a connection learns does not undo a new name.
+@Test func keptServers() throws {
+    let old = #"{"serverFingerprint":"AQ==","keys":{"lookup":"AQ==","record":"AQ==","pairing":"AQ=="},"accessKey":"AQ==","edSeed":"AQ==","mldsaSeed":"AQ==","address":"nas.local"}"#
+    var a = try JSONDecoder().decode(PairedServer.self, from: Data(old.utf8))
+    #expect(a.name == nil && a.used == nil && a.id == Data([1]))
+    var found = a
+    found.places = [Place(host: "10.0.0.2", port: 42420)]
+    a.name = "Cabin"; a.used = .now
+    let kept = found.keeping(a)
+    #expect(kept.name == "Cabin" && kept.used == a.used && kept.places == found.places)
+    #expect(SecretStore.newestFirst([found, a]).map(\.name) == ["Cabin", nil])
+}
+
 /// Runs the real server: pair, approve, list, play, seek, revoke.
 @Test(.enabled(if: ProcessInfo.processInfo.environment["ZESTD"] != nil)) func endToEnd() async throws {
     let zestd = ProcessInfo.processInfo.environment["ZESTD"]!
@@ -191,6 +204,15 @@ private final class Tap: Sendable {
     try await client.identify(item.id, as: id)
     let changed = try #require(try await client.list().items.first)
     #expect(changed.kind == .tv && changed.show == "Firefly" && changed.episode == 2)
+    // A poster of the person's own, for the series
+    #expect(asked.upload == true)
+    let own = Data([0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, 0, 90, 0, 60, 1, 1, 0x11, 0]) + randomData(700 << 10 - 15)
+    id.picture = own; id.edits = .init(); id.edits?.name = "The Train Job"
+    try await client.identify(item.id, as: id)
+    #expect(try await client.artwork(item.id, show: true) == own)
+    #expect(try await client.list().items.first?.title == "The Train Job")
+    id.picture = Data("not a picture".utf8)
+    await #expect(throws: (any Error).self) { try await client.identify(item.id, as: id) }
     #expect(try await client.unidentified().isEmpty)
     try await client.keepNames()
     try await client.forgetIdentity(item.id)

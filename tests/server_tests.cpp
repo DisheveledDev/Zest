@@ -369,7 +369,7 @@ int main() {
       put(m / "Big one.mp4", S(70000, 'b')); put(h / "Lost/Lost S01E04.mp4", S(70000, 'l')); c.scan();
       Catalog::Identification e{"films", "My own title", "tt0113277", 1994}; e.edits = Json{{"name", ""}, {"certificate", "15"}, {"rating", 7.5}, {"genres", {"Crime", "Odd one"}}, {"private", false}};
       auto big = now("Big one.mp4")["id"].get<S>(); c.identify(big, e);
-      auto n = now("Big one.mp4"); CHECK(n["title"] == "My own title" && n["year"] == 1994 && n["certificate"] == "15" && n["rating"] == 7.5 && n["genres"] == Json({"Crime", "Odd one"}) && n["edited"] == true && c.details(big)->at("imdb") == "tt0113277");
+      auto n = now("Big one.mp4"); CHECK(n["title"] == "My own title" && n["year"] == 1994 && n["certificate"] == "15" && n["rating"] == 0.0 && n["genres"] == Json({"Crime", "Odd one"}) && n["edited"] == true && c.details(big)->at("imdb") == "tt0113277");
       c.setOnline(fl, true); c.setOnline(tl, true);
       std::vector<Json> sent; for (auto x = c.toShare(); x && sent.size() < 20; x = c.toShare()) { sent.push_back(x->request); c.shared(*x); }
       CHECK(sent.size() == 2);
@@ -377,8 +377,16 @@ int main() {
       e.edits->at("private") = true; e.edits->at("certificate") = ""; c.identify(big, e); CHECK(now("Big one.mp4")["certificate"] == "");
       auto back = c.toShare(); CHECK(back && back->request["imdb"] == ""); if (back) c.shared(*back); CHECK(!c.toShare());  // marked private: taken back
       Catalog::Identification ep{"tv", "Lost", "tt0411008", 2004, 1, 4}; ep.edits = Json{{"name", "Walkabout"}, {"certificate", "TV-14"}, {"rating", 9}, {"genres", {"Drama"}}, {"private", false}};
-      c.identify(now("Lost S01E04.mp4")["id"], ep); CHECK(now("Lost S01E04.mp4")["title"] == "Walkabout" && now("Lost S01E04.mp4")["rating"] == 9 && now("Lost S01E02.mp4")["certificate"] == "TV-14" && now("Lost S01E02.mp4")["title"] == "Shindig");  // an age rating covers the series
-      for (auto bad : {Json{{"name", ""}}, Json{{"name", S(201, 'a')}, {"certificate", ""}, {"rating", 0}, {"genres", Json::array()}}, Json{{"name", ""}, {"certificate", ""}, {"rating", 11}, {"genres", Json::array()}}, Json{{"name", ""}, {"certificate", ""}, {"rating", 1}, {"genres", {1}}}}) { ep.edits = bad; bool threw = false; try { c.identify(big, ep); } catch (const std::exception&) { threw = true; } CHECK(threw); }
+      c.identify(now("Lost S01E04.mp4")["id"], ep); CHECK(now("Lost S01E04.mp4")["title"] == "Walkabout" && now("Lost S01E04.mp4")["rating"] == 0.0 && now("Lost S01E02.mp4")["certificate"] == "TV-14" && now("Lost S01E02.mp4")["title"] == "Shindig");  // an age rating covers the series
+      for (auto bad : {Json{{"name", ""}}, Json{{"name", S(201, 'a')}, {"certificate", ""}, {"rating", 0}, {"genres", Json::array()}}, Json{{"name", ""}, {"certificate", ""}, {"rating", 1}, {"genres", {1}}}}) { ep.edits = bad; bool threw = false; try { c.identify(big, ep); } catch (const std::exception&) { threw = true; } CHECK(threw); }
+      // A poster of the person's own is used, is never shared or looked for online, and has to be a picture
+      { auto x = e; x.edits->at("private") = false; x.picture = bytes(pic); c.identify(big, x); CHECK(str(c.artwork(big)->second) == pic);
+        S ref = now("Big one.mp4")["image"]; CHECK(ref.size() == 32 && ref.starts_with("own") && c.picture(ref));
+        int films = 0; for (auto y = c.toShare(); y; y = c.toShare()) { if (y->request["imdb"] == "tt0113277") { ++films; CHECK(!y->request.contains("image")); } CHECK(y->request.dump().find(ref) == S::npos); c.shared(*y); }
+        CHECK(films == 1);
+        for (auto& l : c.wanted(500)) CHECK(l.key.find("own") == S::npos);
+        for (auto bad : {bytes("not a picture"), Bytes((700 << 10) + 1, 0xff)}) { x.picture = bad; CHECK(throws([&] { c.identify(big, x); })); }
+        x.picture.clear(); x.image = ref; CHECK(throws([&] { c.identify(big, x); })); }
       c.forgetIdentity(big); c.scan(); CHECK(now("Big one.mp4")["title"] == "Big one" && now("Big one.mp4")["edited"] == false);
     }
     // In a library: files beside the video come first, and a series without a poster borrows an episode's cover

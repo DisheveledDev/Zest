@@ -6,10 +6,16 @@ struct ProfilesView: View {
     @State private var asking: Profile?
     @State private var pin = ""
     @State private var busy = false
+    @State private var settings = false
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                Text("Who’s watching?").font(.zest(34, .largeTitle).weight(.medium)).accessibilityAddTraits(.isHeader)
+                HStack(alignment: .firstTextBaseline) {
+                    Text("Who’s watching?").font(.zest(34, .largeTitle).weight(.medium)).accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 0)
+                    Button("Settings", systemImage: "gearshape") { settings = true }.labelStyle(.iconOnly).font(.title3).foregroundStyle(Color.zestBright).frame(width: 44, height: 44).contentShape(.rect)
+                }
+                if model.servers.count > 1, let s = model.server { Text(verbatim: s.label).foregroundStyle(Color.zestDim).padding(.top, -16) }
                 if let p = model.problem { ProblemLabel(text: p) }
                 VStack(spacing: 0) {
                     ForEach(model.profiles) { p in
@@ -27,12 +33,13 @@ struct ProfilesView: View {
                         Divider().overlay(Color.zestDim.opacity(0.2))
                     }
                 }
-                if model.profiles.isEmpty { Button("Try again") { Task { await model.switchProfile() } }.buttonStyle(ZestButton()) }
+                if model.profiles.isEmpty, !model.loading { Button("Try again") { Task { await model.switchProfile() } }.buttonStyle(ZestButton()) }
             }
             .padding(24).frame(maxWidth: 460).frame(maxWidth: .infinity).disabled(busy)
         }
         .background(Color.zestNavy)
-        .overlay { if busy { ProgressView() } }
+        .overlay { if busy { Working(text: "Opening the library") } else if model.loading, model.profiles.isEmpty { Working(text: "Connecting") } }
+        .sheet(isPresented: $settings) { SettingsView() }
         .alert(Text("PIN for \(asking?.name ?? "")"), isPresented: Binding { asking != nil } set: { if !$0 { asking = nil } }, presenting: asking) { p in
             SecureField("PIN", text: $pin).keyboardType(.numberPad)
             Button("Continue") { choose(p, pin) }

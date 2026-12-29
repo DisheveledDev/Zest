@@ -87,8 +87,9 @@ class Catalog {
   void setWatched(const Profile& who, const std::string& item, bool watched);                       // false forgets the item entirely
 
   // Saying what a video is. `kind` is films, tv or home, or empty to keep the name as it is.
-  struct Identification { std::string kind, title{}, imdb{}; int year = 0, season = 0, episode = 0, last = 0; bool whole = false, folder = false; std::string image{}; std::optional<Json> edits{}; };  // whole: the series it belongs to. folder: every unsure video beside it.
-  // edits: {name, certificate, rating, genres, private}. They win over every other source. A blank one goes back to what Zest finds.
+  struct Identification { std::string kind, title{}, imdb{}; int year = 0, season = 0, episode = 0, last = 0; bool whole = false, folder = false; std::string image{}; std::optional<Json> edits{}; Bytes picture{}; };  // whole: the series it belongs to. folder: every unsure video beside it.
+  // edits: {name, certificate, genres, private}. They win over every other source. A blank one goes back to what Zest finds.
+  // image: a poster the service offered. picture: one of the person's own, which is kept here and never shared.
   Json unidentified(const Profile& who);                                                    // {videos, total}. Empty for a profile with limits.
   Json guess(const std::string& item, const std::string& kind, const std::string& query);   // {guess, title, year, online, suggestions}
   std::optional<Json> searched(const std::string& key);

@@ -38,6 +38,10 @@ struct MatroskaTests {
     defer { p.replaceCurrentItem(with: nil); s.stop() }
     func wait(_ what: String, _ f: () -> Bool) async throws { for _ in 0..<120 { if f() { return }; if item.status == .failed { break }; try await Task.sleep(for: .milliseconds(50)) }; throw ZestError.remote("\(what): \(item.error.map { "\($0 as NSError)" } ?? "too slow") \(item.errorLog()?.events.map { $0.errorComment ?? "" } ?? [])") }
     try await wait("opening") { item.status == .readyToPlay }
+    // Starting part-way through, as when resuming
+    let part = item.duration.seconds / 4
+    guard await p.seek(to: CMTime(seconds: part, preferredTimescale: 600), toleranceBefore: CMTime(value: 2, timescale: 1), toleranceAfter: .zero), p.currentTime().seconds > part - 2.1, p.currentTime().seconds > 0 else { throw ZestError.remote("resuming") }
+    await p.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
     p.play()
     try await wait("starting") { p.currentTime().seconds > 0.6 && sight.hasNewPixelBuffer(forItemTime: p.currentTime()) }
     let to = item.duration.seconds / 2

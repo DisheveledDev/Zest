@@ -24,6 +24,7 @@ struct NeedsIdentifyingView: View {
     @State private var videos: [Unidentified]?
     @State private var problem: LocalizedStringResource?
     @State private var confirming = false
+    @State private var saving = false
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
@@ -50,7 +51,7 @@ struct NeedsIdentifyingView: View {
             .padding(16).frame(maxWidth: 720).frame(maxWidth: .infinity)
         }
         .background(Color.zestNavy).navigationTitle("Needs identifying").navigationBarTitleDisplayMode(.inline)
-        .overlay { if videos == nil, problem == nil { ProgressView() } else if videos?.isEmpty == true { ContentUnavailableView("Nothing left to identify", systemImage: "checkmark") } }
+        .overlay { if saving { Working(text: "Saving") } else if videos == nil, problem == nil { Working(text: "Loading") } else if videos?.isEmpty == true { ContentUnavailableView("Nothing left to identify", systemImage: "checkmark") } }
         .toolbar {
             if videos?.contains(where: { $0.reason == "no_year" }) == true {
                 Menu("List options", systemImage: "ellipsis") { Button("Keep names without a year", systemImage: "checkmark") { confirming = true } }
@@ -64,6 +65,8 @@ struct NeedsIdentifyingView: View {
     private func load() async { do { videos = try await model.client?.unidentified(); problem = nil } catch is CancellationError {} catch { problem = AppModel.describe(error) } }
     private func act(_ f: (ZestClient) async throws -> Void) async {
         guard let c = model.client else { return }
+        saving = true
+        defer { saving = false }
         do { try await f(c); await load(); await model.refresh() } catch { problem = AppModel.describe(error) }
     }
     private func reason(_ v: Unidentified) -> LocalizedStringResource {
@@ -90,7 +93,6 @@ struct IdentifyView: View {
     @State private var year = 0
     @State private var name = ""  // of the episode
     @State private var certificate = ""
-    @State private var rating = 0.0
     @State private var genres: Set<String> = []
     @State private var byHand = false  // season and episode typed, not picked
     @State private var share = true
@@ -106,6 +108,8 @@ struct IdentifyView: View {
     @State private var folder = false
     @State private var startingQuery = ""
     @State private var busy = false
+    @State private var saving = false
+    @State private var own: OwnPoster?  // a picture from this device
     @State private var problem: LocalizedStringResource?
     private var listed: Bool { !video.reason.isEmpty }
     var body: some View {
@@ -131,21 +135,21 @@ struct IdentifyView: View {
                 }
                 .disabled(busy)
             }
-            .padding(16).frame(maxWidth: 560, alignment: .leading).frame(maxWidth: .infinity)
+            .padding(16).frame(maxWidth: 560, alignment: .leading).frame(maxWidth: .infinity).disabled(saving)
         }
         .scrollDismissesKeyboard(.interactively)
         .background(Color.zestNavy).navigationTitle(editing ? "Edit details" : "Identify video").navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if editing { ToolbarItem(placement: .cancellationAction) { Button("Cancel", role: .cancel) { dismiss() } } }
-            ToolbarItem(placement: .confirmationAction) { Button("Save") { Task { await save() } }.disabled(!ready || busy).accessibilityIdentifier("save") }
+            if editing { ToolbarItem(placement: .cancellationAction) { Button("Cancel", role: .cancel) { dismiss() }.disabled(saving) } }
+            ToolbarItem(placement: .confirmationAction) { if saving { ProgressView().accessibilityLabel(Text("Saving")) } else { Button("Save") { Task { await save() } }.disabled(!ready || busy).accessibilityIdentifier("save") } }
         }
-        .overlay { if busy, found == nil { ProgressView() } }
+        .overlay { if saving { Working(text: "Saving") } else if busy, found == nil { Working(text: "Loading") } }
         .safeAreaInset(edge: .bottom) { if let problem { ProblemLabel(text: problem).padding(.horizontal, 16).padding(.bottom, 8).frame(maxWidth: 592) } }  // in sight wherever the form is scrolled to
         .task {
             guard found == nil else { return }
             whole = video.together > 1
             now = try? await model.client?.details(video.item)
-            if let n = now { share = n.private != true; imdb = n.imdb ?? ""; certificate = n.certificate; rating = n.rating; genres = Set(n.genres) }
+            if let n = now { share = n.private != true; imdb = n.imdb ?? ""; certificate = n.certificate; genres = Set(n.genres) }
             year = video.year; name = video.kind == .tv ? video.title : ""
             await suggest(nil, search: false)
         }
@@ -163,7 +167,8 @@ struct IdentifyView: View {
             HStack(spacing: 10) {
                 TextField("Title and year", text: $query).textFieldStyle(.plain).autocorrectionDisabled().submitLabel(.search).padding(.horizontal, 14).frame(minHeight: 48)
                     .background(Color.zestSlate.opacity(0.6), in: .rect(cornerRadius: 12)).accessibilityIdentifier("title").onSubmit { Task { await suggest(kind, search: true) } }
-                Button("Search", systemImage: "magnifyingglass") { Task { await suggest(kind, search: true) } }.labelStyle(.iconOnly).foregroundStyle(Color.zestBright).frame(width: 48, height: 48).contentShape(.rect).disabled(busy)
+                if busy { ProgressView().accessibilityLabel(Text("Searching")).frame(width: 48, height: 48) }
+                else { Button("Search", systemImage: "magnifyingglass") { Task { await suggest(kind, search: true) } }.labelStyle(.iconOnly).foregroundStyle(Color.zestBright).frame(width: 48, height: 48).contentShape(.rect) }
             }
         }
         if let f = found {
@@ -193,7 +198,7 @@ struct IdentifyView: View {
                 .font(.footnote).foregroundStyle(Color.zestDim).padding(.top, 10)
             }
         }
-        if chosen != nil, found?.online == true { posters }
+        if chosen != nil { posters }
         if kind == .tv {
             if !video.show.isEmpty, video.kind == .tv, !listed || video.together > 1 { Toggle("Change every episode of \(video.show)", isOn: $whole).tint(.zestBright) }
             if !whole { episodes }
@@ -234,12 +239,6 @@ struct IdentifyView: View {
                 Text("Not set").tag("")
                 ForEach(with(looked?.certificates ?? Self.usualCertificates, [certificate]), id: \.self) { Text(verbatim: $0).tag($0) }
             } }
-            if kind == .films || !whole {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack { Text("Rating"); Spacer(); Group { if rating > 0 { Text("\(rating, format: .number.precision(.fractionLength(1))) out of 10") } else { Text("Not set") } }.foregroundStyle(Color.zestDim).monospacedDigit() }.accessibilityHidden(true)
-                    Slider(value: $rating, in: 0...10, step: 0.1) { Text("Rating") }.tint(.zestBright)
-                }
-            }
             VStack(alignment: .leading, spacing: 4) {
                 Text("Genres")
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 12, alignment: .leading)], alignment: .leading, spacing: 0) {
@@ -266,7 +265,7 @@ struct IdentifyView: View {
         if found?.sharing == true {
             VStack(alignment: .leading, spacing: 10) {
                 Label("Nothing Zest sends says who you are", systemImage: "person.fill.questionmark").font(.zest(20, .title3).weight(.medium)).accessibilityAddTraits(.isHeader)
-                Text("Your correction helps other people with the same file. Zest shares its fingerprint, the IMDb number, season and episode, the age rating, genres and poster you picked, and a random number that can’t be traced back to you. For a series, that covers each of its episodes. It never shares your name, email, server, file name or the titles you typed. Our service sees an internet address while it answers, as every website does, and never records it.").font(.subheadline).foregroundStyle(Color.zestDim)
+                Text("Your correction helps other people with the same file. Zest shares its fingerprint, the IMDb number, season and episode, the age rating, genres and poster you picked, and a random number that can’t be traced back to you. For a series, that covers each of its episodes. It never shares your name, email, server, file name, the titles you typed or a poster from your device. Our service sees an internet address while it answers, as every website does, and never records it.").font(.subheadline).foregroundStyle(Color.zestDim)
                 Toggle("Share this correction", isOn: $share).tint(.zestBright).frame(minHeight: 44)
                 if share, imdb.isEmpty { Text("Without an IMDb number there’s nothing to share, so this stays on your server.").font(.footnote).foregroundStyle(Color.zestDim) }
             }
@@ -309,7 +308,6 @@ struct IdentifyView: View {
         if d.year > 0, fill || year == 0 || kind == .tv { year = d.year }
         if !d.certificate.isEmpty, fill || certificate.isEmpty { certificate = d.certificate }
         if !d.genres.isEmpty, fill || genres.isEmpty { genres = Set(d.genres) }
-        if d.rating > 0, kind == .films, fill || rating == 0 { rating = d.rating }
     }
     /// The poster in use, and others to choose from.
     private var posters: some View {
@@ -317,17 +315,18 @@ struct IdentifyView: View {
             Text(kind == .tv ? "Poster for the series" : "Poster").font(.subheadline.weight(.medium))
             if let item {
                 HStack(spacing: 14) {
-                    Poster(item: item, name: item.show.isEmpty ? item.title : item.show, show: !item.show.isEmpty).frame(width: 104).opacity(picture.isEmpty ? 1 : 0.4)
-                    Text(picture.isEmpty ? "In use now. If it’s missing or not good enough, choose another below." : "The one you chose will replace this.").font(.subheadline).foregroundStyle(Color.zestDim)
+                    let staying = picture.isEmpty && own == nil
+                    Poster(item: item, name: item.show.isEmpty ? item.title : item.show, show: !item.show.isEmpty).frame(width: 104).opacity(staying ? 1 : 0.4)
+                    Text(staying ? "In use now. If it’s missing or not good enough, choose another below." : "The one you chose will replace this.").font(.subheadline).foregroundStyle(Color.zestDim)
                 }
             }
-            if let p = pictures {
+            if found?.online != true {} else if let p = pictures {
                 if p.pictures.isEmpty { Text(p.trouble ? "Zest couldn’t look for posters just now." : "No free posters found for this title.").foregroundStyle(Color.zestDim) }
                 else {
                     ScrollView(.horizontal) {
                         LazyHStack(spacing: 12) {
                             ForEach(Array(p.pictures.enumerated()), id: \.element) { n, x in
-                                Button { picture = picture == x.image ? "" : x.image } label: { PictureChoice(picture: x, chosen: picture == x.image) }
+                                Button { picture = picture == x.image ? "" : x.image; own = nil } label: { PictureChoice(picture: x, chosen: picture == x.image) }
                                     .buttonStyle(.plain).accessibilityLabel(Text("Poster \(n + 1) of \(p.pictures.count), from \(x.from)")).accessibilityAddTraits(picture == x.image ? .isSelected : []).accessibilityIdentifier("picture")
                             }
                         }
@@ -336,11 +335,13 @@ struct IdentifyView: View {
                     .scrollIndicators(.hidden).frame(height: 162)
                     Text("\(editing ? "" : String(localized: "If you don’t choose one, Zest picks for you. "))Posters from \(Set(p.pictures.map(\.from)).sorted().formatted(.list(type: .and))).").font(.footnote).foregroundStyle(Color.zestDim)
                 }
-            } else { ProgressView().frame(maxWidth: .infinity, minHeight: 162) }
+            } else { ProgressView().accessibilityLabel(Text("Looking for posters")).frame(maxWidth: .infinity, minHeight: 162) }
+            if found?.upload == true { OwnPosterPicker(title: chosen.map { $0.year > 0 ? "\($0.title) \($0.year)" : $0.title } ?? "", own: Binding { own } set: { own = $0; if $0 != nil { picture = "" } }) }
+            else if found != nil { Text("Update your server to use a picture from this device.").font(.footnote).foregroundStyle(Color.zestDim) }
         }
         .task(id: chosen) {
-            pictures = nil; picture = chosen?.image ?? ""
-            guard let c = chosen, let kind, let client = model.client else { return }
+            pictures = nil; picture = own == nil ? chosen?.image ?? "" : ""
+            guard found?.online == true, let c = chosen, let kind, let client = model.client else { return }
             let p = try? await client.pictures(video.item, kind: kind, title: c.title, year: c.year, imdb: c.imdb)
             if !Task.isCancelled { pictures = p ?? .unreachable }
         }
@@ -396,7 +397,7 @@ struct IdentifyView: View {
         var d = Identification(kind: kind)
         if kind == .home { let f = (found?.file ?? video.file) as NSString; d.title = f.deletingPathExtension; d.folder = folder }
         else if let chosen {
-            d.title = chosen.title; d.year = year; d.imdb = imdb; d.whole = kind == .tv && whole; d.image = picture
+            d.title = chosen.title; d.year = year; d.imdb = imdb; d.whole = kind == .tv && whole; d.image = picture; d.picture = own?.data
             if kind == .tv, !whole { d.season = Int(season) ?? 0; d.episode = Int(episode) ?? 0; if let l = chosen.last, l > d.episode, chosen.episode == d.episode { d.last = l } else if let g = found?.guess, g.episode == d.episode, g.last > g.episode { d.last = g.last } }
         }
         if kind != .home {
@@ -406,7 +407,6 @@ struct IdentifyView: View {
             if certificate != on?.certificate, was || certificate != now?.certificate { e.certificate = certificate }
             if genres != Set(on?.genres ?? []), was || genres != Set(now?.genres ?? []) { e.genres = genres.sorted() }
             if kind == .tv { if !whole, name != video.title || was, !name.hasPrefix("Episode ") { e.name = name.trimmingCharacters(in: .whitespaces) } }
-            if kind == .tv ? (was || rating != now?.rating) : (rating != on?.rating && (was || rating != now?.rating)) { e.rating = (rating * 10).rounded() / 10 }
             e.private = !share
             d.edits = e
         }
@@ -414,8 +414,8 @@ struct IdentifyView: View {
     }
     private func act(_ f: (ZestClient) async throws -> Void) async {
         guard let c = model.client else { return }
-        busy = true
-        defer { busy = false }
+        busy = true; saving = true
+        defer { busy = false; saving = false }
         do { try await f(c); model.posters.clear(); await model.refresh(); dismiss() } catch { problem = AppModel.describe(error) }
     }
 }

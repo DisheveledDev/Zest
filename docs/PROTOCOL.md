@@ -74,8 +74,8 @@ Requests are `{id, method, params}`; replies are `{id, result}` or `{id, error: 
 | `profile.use` | `profile, pin` | Empty. Lasts until the connection closes |
 | `library.list` | `offset` | `libraries`, `items`, and `next`: the offset of the next page, or null. The first page has `continue`: item IDs to carry on with. Items that were started have `position`, `duration` and `watched`. `last` is the last episode in a file with several, or 0. `kind` is `films`, `tv` or `home`. `unidentified` counts what `identify.list` holds |
 | `identify.list` | | `videos`: up to 200 that Zest is unsure about, `[{item, file, folder, library, kind, title, show, year, season, episode, reason, together, nearby}]`, and `total` |
-| `identify.suggest` | `item`, and optionally `kind` and `query` | `guess: {kind, title, year, season, episode, last}`, `file`, the search as understood (`title, year`), `online`, `trouble` if a search failed, and `suggestions: [{title, year, imdb, source}]` |
-| `identify.set` | `item, kind, title, year, imdb, season, episode, last`. An empty `kind` keeps the name. `whole: true` for every episode, `folder: true` for every unsure video in the folder | Empty |
+| `identify.suggest` | `item`, and optionally `kind` and `query` | `guess: {kind, title, year, season, episode, last}`, `file`, the search as understood (`title, year`), `online`, `trouble` if a search failed, `upload` if `identify.set` takes a `picture`, and `suggestions: [{title, year, imdb, source}]` |
+| `identify.set` | `item, kind, title, year, imdb, season, episode, last`. An empty `kind` keeps the name. `whole: true` for every episode, `folder: true` for every unsure video in the folder. Optionally a poster: `image`, one that `identify.pictures` offered, or `picture`, the person's own as a base64 JPEG or PNG of up to 700 KiB, which is what fits in a message. `edits: {name, certificate, genres, private}` win over other sources | Empty |
 | `identify.keep_all` | | Empty. Accepts films that only lack a year |
 | `identify.forget` | `item` | Empty. Back to the file name after the next scan |
 | `progress.set` | `item, position, duration` in seconds, or `item, watched` | Empty |

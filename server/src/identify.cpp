@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <set>
 #include "catalog.hpp"
+#include "embedded.hpp"
 #include "http.hpp"
 #include "sql.hpp"
 
@@ -187,11 +188,11 @@ void Catalog::identify(const std::string& item, const Identification& d) {
     if (d.season < 0 || d.season > 9999 || d.episode < 0 || d.episode > 9999 || (d.last && (d.last <= d.episode || d.last > 9999))) throw Error("episode");
     if (!d.imdb.empty() && (!d.imdb.starts_with("tt") || d.imdb.size() < 9 || d.imdb.size() > 12 || d.imdb.find_first_not_of("0123456789", 2) != d.imdb.npos)) throw Error("imdb");
     if (!d.image.empty() && (d.image.size() != 32 || d.image.find_first_not_of("0123456789abcdef") != d.image.npos)) throw Error("image");
+    if (!d.picture.empty() && (d.picture.size() > 700 << 10 || !usablePicture(d.picture))) throw Error("picture");
     if (d.edits) {
       auto fine = [](const std::string& s, size_t most) { return s.size() <= most && std::none_of(s.begin(), s.end(), [](unsigned char c) { return c < 32 || c == 127; }); };
       auto& e = *d.edits;
-      auto rating = e.at("rating").get<double>();
-      if (!fine(e.at("name"), 200) || !fine(e.at("certificate"), 20) || !(rating >= 0 && rating <= 10) || !e.at("genres").is_array() || e["genres"].size() > 20) throw Error("edits");
+      if (!fine(e.at("name"), 200) || !fine(e.at("certificate"), 20) || !e.at("genres").is_array() || e["genres"].size() > 20) throw Error("edits");
       for (auto& g : e["genres"]) if (!fine(g.get<std::string>(), 40) || g == "") throw Error("edits");
     }
   }
@@ -222,18 +223,23 @@ void Catalog::identify(const std::string& item, const Identification& d) {
   else set(item, d);
   if (!d.imdb.empty()) { Stmt q(db_, "DELETE FROM online WHERE data = '' AND (key = 'id|' || ?1 OR key LIKE 'idseason|' || ?1 || '|%')"); q << d.imdb; q.step(); }
   settleShows(library);
-  if (!d.image.empty() && (d.kind == "films" || d.kind == "tv")) {
+  auto image = d.image;
+  if (!d.picture.empty()) {
+    image = "own" + hex(sha256(d.picture)).substr(0, 29);  // cannot be taken for one of the service's, which are hexadecimal
+    Stmt q(db_, "INSERT OR REPLACE INTO picture VALUES(?, ?)"); q << image << b64(d.picture); q.step();
+  }
+  if (!image.empty() && (d.kind == "films" || d.kind == "tv")) {
     std::string show;
     { Stmt q(db_, "SELECT lower(show) FROM item WHERE id = ?"); q << item; if (q.step()) show = q.text(0); }
-    if (d.kind == "films") { Stmt q(db_, "REPLACE INTO poster VALUES(?, ?)"); q << item << d.image; q.step(); }
-    else if (!show.empty()) { Stmt q(db_, "REPLACE INTO show_poster VALUES(?, ?, ?)"); q << library << show << d.image; q.step(); }
+    if (d.kind == "films") { Stmt q(db_, "REPLACE INTO poster VALUES(?, ?)"); q << item << image; q.step(); }
+    else if (!show.empty()) { Stmt q(db_, "REPLACE INTO show_poster VALUES(?, ?, ?)"); q << library << show << image; q.step(); }
   }
   if (d.edits && (d.kind == "films" || d.kind == "tv")) {
     auto& e = *d.edits;
     bool hidden = e.value("private", false), film = d.kind == "films";
     Json mine{{"private", hidden}}, series{{"certificate", e["certificate"]}, {"genres", e["genres"]}};
-    if (film) { mine["title"] = d.title; mine["year"] = d.year; mine["rating"] = e["rating"]; mine.update(series); }
-    else if (!d.whole) { mine["title"] = e["name"]; mine["rating"] = e["rating"]; }
+    if (film) { mine["title"] = d.title; mine["year"] = d.year; mine.update(series); }
+    else if (!d.whole) mine["title"] = e["name"];
     if (film || !d.whole) { Stmt q(db_, "REPLACE INTO edited VALUES(?, ?)"); q << item << mine.dump(); q.step(); }
     else for (auto& i : all) if (i["library"] == library && i["show"] == one["show"]) {
       Stmt q(db_, "INSERT INTO edited VALUES(?1, json_object('private', json(?2))) ON CONFLICT(item) DO UPDATE SET data = json_set(data, '$.private', json(?2))"); q << i["id"].get<std::string>() << (hidden ? "true" : "false"); q.step();
@@ -309,7 +315,7 @@ std::optional<Catalog::Share> Catalog::toShare() {
       Json g = Json::array(); for (auto& x : e.value("genres", Json::array())) if (in(genreNames(), x)) g.push_back(x);
       if (!g.empty()) r["genres"] = g;
     }
-    if (auto ref = q.text(10); !ref.empty()) r["image"] = ref;
+    if (auto ref = q.text(10); !ref.empty() && !ref.starts_with("own")) r["image"] = ref;  // a picture of their own stays here
     return ask(q.text(0), q.num(11), q.text(1), q.text(7), r);
   }
   // Taken back when contributing is switched off or the library is removed, even if the file has gone since,

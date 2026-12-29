@@ -487,7 +487,7 @@ Json Catalog::items(std::optional<int64_t> library, bool playableOnly, const std
       auto e = edited.find(key);
       if (e == edited.end() || !e->second.is_object() || o["kind"] == "home") return;
       o["edited"] = true;
-      for (auto k : {"title", "year", "certificate", "rating", "genres"}) if (auto v = e->second.find(k); v != e->second.end() && !v->empty() && *v != "" && *v != 0 && *v != 0.0) o[k] = *v;
+      for (auto k : {"title", "year", "certificate", "genres"}) if (auto v = e->second.find(k); v != e->second.end() && !v->empty() && *v != "" && *v != 0 && *v != 0.0) o[k] = *v;
     };
     if (tv) change(std::to_string(q.num(1)) + "|" + o["show_key"].get<std::string>());
     change(id);
@@ -592,7 +592,7 @@ std::vector<Catalog::Lookup> Catalog::wanted(size_t limit, const std::set<std::s
     }
   }
   // Posters for what has been found, once something has.
-  { Stmt p(db_, "SELECT DISTINCT ref FROM (SELECT json_extract(data, '$.image') AS ref FROM online WHERE data LIKE '{%' UNION SELECT ref FROM poster UNION SELECT ref FROM show_poster) WHERE ref <> '' AND ref NOT IN (SELECT ref FROM picture) AND EXISTS (SELECT 1 FROM library WHERE online)");
+  { Stmt p(db_, "SELECT DISTINCT ref FROM (SELECT json_extract(data, '$.image') AS ref FROM online WHERE data LIKE '{%' UNION SELECT ref FROM poster UNION SELECT ref FROM show_poster) WHERE ref <> '' AND ref NOT LIKE 'own%' AND ref NOT IN (SELECT ref FROM picture) AND EXISTS (SELECT 1 FROM library WHERE online)");
     while (p.step()) all["image|" + p.text(0)] = {{"type", "image"}, {"image", p.text(0)}}; }
   // Found details are refreshed twice a year; misses are retried monthly.
   Stmt known(db_, "SELECT key FROM online WHERE checked > unixepoch() - CASE WHEN data = '' THEN 2592000 ELSE 15552000 END");

@@ -3,35 +3,57 @@ import Network
 import Security
 
 /// What a paired device keeps. Stored only in this device's Keychain.
-public struct PairedServer: Codable, Sendable, Equatable {
+public struct PairedServer: Codable, Sendable, Equatable, Identifiable {
+    public var id: Data { serverFingerprint }
     public let serverFingerprint: Data
     var keys: AccountKeys
     let accessKey, edSeed, mldsaSeed: Data
     var address: String?
     /// Where it said it could be found, the last time it was reached. Optional, as older pairings have none.
     var places: [Place]?
+    /// What the person calls it. The server is never told.
+    public var name: String?
+    /// When it was last chosen on this device.
+    var used: Date?
 }
 
+/// Every server this device is paired with, one Keychain entry for each.
 public enum SecretStore {
     private static var base: [CFString: Any] { [kSecClass: kSecClassGenericPassword, kSecAttrService: "zest.server", kSecUseDataProtectionKeychain: true] }
-    public static func load() -> PairedServer? {
+    private static func one(_ id: Data) -> [CFString: Any] { base.merging([kSecAttrAccount: id.base64EncodedString()]) { $1 } }
+    /// The one used last comes first.
+    public static func all() -> [PairedServer] {
         var out: CFTypeRef?
-        guard SecItemCopyMatching(base.merging([kSecReturnData: true]) { $1 } as CFDictionary, &out) == errSecSuccess, let d = out as? Data else { return nil }
+        guard SecItemCopyMatching(base.merging([kSecReturnData: true, kSecMatchLimit: kSecMatchLimitAll]) { $1 } as CFDictionary, &out) == errSecSuccess, let found = out as? [Data] else { return [] }
+        return newestFirst(found.compactMap { try? JSONDecoder().decode(PairedServer.self, from: $0) })
+    }
+    static func newestFirst(_ s: [PairedServer]) -> [PairedServer] { s.sorted { ($0.used ?? .distantPast, $0.id.base64EncodedString()) > ($1.used ?? .distantPast, $1.id.base64EncodedString()) } }
+    private static func load(_ id: Data) -> PairedServer? {
+        var out: CFTypeRef?
+        guard SecItemCopyMatching(one(id).merging([kSecReturnData: true]) { $1 } as CFDictionary, &out) == errSecSuccess, let d = out as? Data else { return nil }
         return try? JSONDecoder().decode(PairedServer.self, from: d)
     }
+    /// Adds it, or replaces an earlier pairing with the same server.
     public static func save(_ s: PairedServer) throws {
-        clear()
+        remove(s.id)
         let add: [CFString: Any] = [kSecAttrAccount: s.serverFingerprint.base64EncodedString(), kSecValueData: try JSONEncoder().encode(s),
                                     kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly, kSecAttrSynchronizable: false]
         let r = SecItemAdd(base.merging(add) { $1 } as CFDictionary, nil)
         guard r == errSecSuccess else { throw ZestError.remote("Keychain error \(r)") }
     }
-    /// Updates what is kept about this pairing. Does nothing if it has been forgotten or replaced meanwhile.
+    /// Updates how this server can be found. Does nothing if it has been forgotten or paired again meanwhile.
     public static func update(_ s: PairedServer) {
-        guard let now = load(), now != s, now.serverFingerprint == s.serverFingerprint, now.edSeed == s.edSeed, let d = try? JSONEncoder().encode(s) else { return }
-        SecItemUpdate(base as CFDictionary, [kSecValueData: d] as CFDictionary)
+        guard let now = load(s.id), now.edSeed == s.edSeed else { return }
+        write(s.keeping(now), over: now)
     }
-    public static func clear() { SecItemDelete(base as CFDictionary) }
+    public static func rename(_ id: Data, _ name: String) { if let now = load(id) { var s = now; s.name = name; write(s, over: now) } }
+    public static func use(_ id: Data) { if let now = load(id) { var s = now; s.used = .now; write(s, over: now) } }
+    private static func write(_ s: PairedServer, over now: PairedServer) {
+        guard s != now, let d = try? JSONEncoder().encode(s) else { return }
+        SecItemUpdate(one(s.id) as CFDictionary, [kSecValueData: d] as CFDictionary)
+    }
+    public static func remove(_ id: Data) { SecItemDelete(one(id) as CFDictionary) }
+    static func clear() { SecItemDelete(base as CFDictionary) }
     /// Deleting an app leaves its Keychain behind. A pairing older than the app's own folder is from before it was installed again.
     public static func clearIfReinstalled() {
         guard !UserDefaults.standard.bool(forKey: "installed") else { return }
@@ -41,6 +63,11 @@ public enum SecretStore {
               let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first, let made = try? library.resourceValues(forKeys: [.creationDateKey]).creationDate, saved < made else { return }
         clear()
     }
+}
+
+extension PairedServer {
+    /// A connection knows nothing of what was changed on this device since it opened.
+    func keeping(_ now: PairedServer) -> PairedServer { var s = self; s.name = now.name; s.used = now.used; return s }
 }
 
 public enum Discovery {
@@ -80,18 +107,20 @@ public actor ZestClient {
     private var server: PairedServer
     private let directory: Directory?
     private let remember: @Sendable (PairedServer) -> Void
+    private let mobile: @Sendable () -> Bool
     private var connection: Connection?
     private var connecting: Task<(Connection, Connection.Approval), Error>?
     private var profile: (id: Int, pin: String)?  // in memory only, for when the connection drops
     /// `remember` is given what to keep when the server can be found in a new way.
-    public init(_ server: PairedServer, directory: Directory? = .standard, remember: @escaping @Sendable (PairedServer) -> Void = { _ in }) {
-        self.server = server; self.directory = directory; self.remember = remember
+    /// `mobile` says whether mobile data and personal hotspots may be used, and is asked before each connection.
+    public init(_ server: PairedServer, directory: Directory? = .standard, remember: @escaping @Sendable (PairedServer) -> Void = { _ in }, mobile: @escaping @Sendable () -> Bool = { true }) {
+        self.server = server; self.directory = directory; self.mobile = mobile; self.remember = remember
     }
 
     /// Pairs with a server. `onNumber` gives the number to compare. Once the server has approved the device, `confirm` asks whether
     /// it showed the same number: someone who knows the code could otherwise answer in the server's place.
     /// If the server approves devices by itself, `alone` is true, and the question is whether that was expected.
-    public static func pair(email: String, code: String, address: String?, deviceName: String, directory: Directory? = .standard,
+    public static func pair(email: String, code: String, address: String?, deviceName: String, directory: Directory? = .standard, mobile: Bool = true,
                             onNumber: @escaping @Sendable (String) -> Void, confirm: @escaping @Sendable (_ number: String, _ alone: Bool) async -> Bool) async throws -> PairedServer {
         let keys = try await Task.detached { try AccountKeys(email: email, code: code) }.value
         let id = try Identity()
@@ -101,13 +130,13 @@ public actor ZestClient {
         let typed = Discovery.typed(address)
         let sources: [@Sendable () async -> [NWEndpoint]] = !typed.isEmpty ? [{ typed }] : [
             { await Discovery.find(seconds: 3) },
-            { Discovery.endpoints((try? await directory?.places(keys)) ?? []) },
+            { Discovery.endpoints((try? await directory?.places(keys, mobile: mobile)) ?? []) },
             { await Discovery.find(seconds: 15) },
         ]
         for places in sources {
             for e in await places() {
                 let c: Connection
-                do { c = try await Connection.open(e, handshake: .init(identity: id, mode: .pair, psk: keys.pairing, name: deviceName), expecting: nil) }
+                do { c = try await Connection.open(e, handshake: .init(identity: id, mode: .pair, psk: keys.pairing, name: deviceName), expecting: nil, mobile: mobile) }
                 catch { try Task.checkCancellation(); last = error; continue }  // perhaps someone else's server
                 defer { c.close() }
                 var shown = false
@@ -132,7 +161,7 @@ public actor ZestClient {
     private func connect() async throws -> Connection {
         if let c = connection, await !c.failed { return c }
         if let t = connecting { return try await t.value.0 }
-        let s = server, who = profile, directory = directory
+        let s = server, who = profile, directory = directory, mobile = mobile()
         let t = Task { () -> (Connection, Connection.Approval) in
             let id = try Identity(edSeed: s.edSeed, mldsaSeed: s.mldsaSeed)
             let found = try await Self.first([
@@ -140,10 +169,10 @@ public actor ZestClient {
                 { await Discovery.find() },                                            // this network
                 {  // where it is registered, if neither of those works soon
                     try? await Task.sleep(for: .seconds(1.5))
-                    guard !Task.isCancelled, let directory, let places = try? await directory.places(s.keys) else { return [] }
+                    guard !Task.isCancelled, let directory, let places = try? await directory.places(s.keys, mobile: mobile) else { return [] }
                     return Discovery.endpoints(places)
                 },
-            ], s, id)
+            ], s, id, mobile)
             await found.0.start()
             // If the PIN has changed since, the next request says to choose a profile again.
             if let who { do { try await found.0.use(who.id, pin: who.pin) } catch ZestError.wrongPin {} catch ZestError.tooManyPins {} catch ZestError.missing {} }
@@ -161,11 +190,11 @@ public actor ZestClient {
         return c
     }
     /// Tries every place from every source at the same time, and keeps the first connection to the right server.
-    private static func first(_ sources: [@Sendable () async -> [NWEndpoint]], _ s: PairedServer, _ id: Identity) async throws -> (Connection, Connection.Approval) {
+    private static func first(_ sources: [@Sendable () async -> [NWEndpoint]], _ s: PairedServer, _ id: Identity, _ mobile: Bool) async throws -> (Connection, Connection.Approval) {
         typealias Found = (Connection, Connection.Approval)
         @Sendable func one(_ e: NWEndpoint) async -> Result<Found, Error> {
             do {
-                let c = try await Connection.open(e, handshake: .init(identity: id, mode: .device, psk: s.accessKey, name: ""), expecting: s.serverFingerprint)
+                let c = try await Connection.open(e, handshake: .init(identity: id, mode: .device, psk: s.accessKey, name: ""), expecting: s.serverFingerprint, mobile: mobile)
                 guard case .approved(let a) = try await c.status() else { c.close(); throw ZestError.denied }
                 return .success((c, a))
             } catch { return .failure(error) }
@@ -199,7 +228,9 @@ public actor ZestClient {
         try await retrying { try await $0.use(p.id, pin: pin) }
         profile = (p.id, pin)
     }
-    public func leaveProfile() { profile = nil; connection?.close(); connection = nil }
+    public func leaveProfile() { profile = nil; reconnect() }
+    /// Closes the connection. The next request opens another, with the same profile.
+    public func reconnect() { connection?.close(); connection = nil }
     /// Remembers where this profile stopped.
     public func progress(_ item: String, position: Double, duration: Double) async throws { try await retrying { try await $0.progress(item, position: position, duration: duration) } }
     /// Marks an item as watched, or forgets that it was started.

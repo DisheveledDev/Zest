@@ -56,7 +56,8 @@ In the app, enter the same email and private code. The app shows a six-digit num
 - **Plays MP4, MOV and most MKV files as they are**, with no loss of quality. The app repackages MKV on your device as it plays.
 - **Converts the rest** to something Apple devices can play, for the libraries where you turn that on. The original is deleted, but only after the new copy has been read from start to finish and compared with it.
 - **Profiles for everyone at home**, each with its own place in every video. A profile can have a PIN, an age limit and a list of libraries it can see, and the server enforces them.
-- **Works away from home** without a company in the middle: your devices connect straight to your server.
+- **Lets you fix anything it got wrong** in the app: the title, season, episode and poster, including a poster from your own photos.
+- **Works away from home** without a company in the middle: your devices connect straight to your server. The app can switch between several servers, such as yours and a relative's.
 
 It doesn't do music, live TV or offline downloads, and there is no Apple TV app yet.
 

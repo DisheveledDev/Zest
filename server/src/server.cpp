@@ -263,6 +263,7 @@ void session(Shared& s, Conn& c, const Address& from, bool outside) {
           if (query.size() > 200) { fail("bad_request", "bad request"); continue; }
           try { result = s.lib.guess(p.at("item"), p.value("kind", std::string()), query); } catch (const Error&) { fail("not_found", "not found"); continue; }
           if (!s.lookups) result["online"] = false;
+          result["upload"] = true;  // identify.set takes a picture
           if (auto hash = result["online"] == true && query.empty() ? s.lib.hashFor(p.at("item")) : ""; !hash.empty()) {
             auto said = sharedAnswers(*s.lookups, hash);
             // Others may know that it is not the kind of video its library suggests.
@@ -293,7 +294,7 @@ void session(Shared& s, Conn& c, const Address& from, bool outside) {
         } else if (method == "identify.set") {
           Catalog::Identification d;
           d.kind = p.at("kind"); d.title = p.value("title", ""); d.imdb = p.value("imdb", ""); d.image = p.value("image", ""); if (p.contains("edits")) d.edits = p["edits"]; d.year = p.value("year", 0); d.season = p.value("season", 0); d.episode = p.value("episode", 0); d.last = p.value("last", 0); d.whole = p.value("whole", false); d.folder = p.value("folder", false);
-          try { s.lib.identify(p.at("item"), d); } catch (const Json::exception&) { fail("bad_request", "bad request"); continue; } catch (const Error& e) { if (std::string(e.what()) == "missing") fail("not_found", "not found"); else fail("bad_request", "bad request"); continue; }
+          try { if (p.contains("picture") && !p["picture"].is_null()) d.picture = unb64(p["picture"].get<std::string>()); s.lib.identify(p.at("item"), d); } catch (const Json::exception&) { fail("bad_request", "bad request"); continue; } catch (const Error& e) { if (std::string(e.what()) == "missing") fail("not_found", "not found"); else fail("bad_request", "bad request"); continue; }
         } else if (method == "identify.keep_all") s.lib.keepNames();
         else if (method == "identify.forget") { if (!s.lib.forgetIdentity(p.at("item"))) { fail("not_found", "not found"); continue; } if (s.rescan) s.rescan(); }
         else { fail("unknown_method", "unknown method"); continue; }

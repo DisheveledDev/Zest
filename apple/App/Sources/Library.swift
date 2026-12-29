@@ -99,15 +99,18 @@ struct Poster: View {
     let item: MediaItem, name: String
     var show = false
     @State private var image: UIImage?
+    @State private var loading = false
     var body: some View {
         Color.zestSlate.aspectRatio(2 / 3, contentMode: .fit)
             .overlay {
                 if let i = image ?? model.posters.cached(item.id, show: show) { Image(uiImage: i).resizable().scaledToFill() }
-                else { TitleCard(name: name) }
+                else { TitleCard(name: name).overlay(alignment: .bottomTrailing) { if loading { ProgressView().padding(10) } } }
             }
             .clipShape(.rect(cornerRadius: 12)).accessibilityHidden(true)
             .task(id: "\(item.id) \(item.artwork) \(model.posterRound)") {
                 guard item.artwork || show, let c = model.client else { return }
+                let slow = Task { try? await Task.sleep(for: .milliseconds(400)); if !Task.isCancelled { loading = true } }  // most arrive sooner
+                defer { slow.cancel(); loading = false }
                 if let i = await model.posters.image(item.id, show: show, from: c) { image = i }
             }
     }
@@ -193,7 +196,7 @@ struct ShelfGrid: View {
 struct LibraryView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dynamicTypeSize) private var type
-    @State private var confirming = false
+    @State private var settings = false
     @State private var query = ""
     private var searching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
     var body: some View {
@@ -214,7 +217,7 @@ struct LibraryView: View {
             .searchable(text: $query, prompt: Text("Films, series and episodes")).autocorrectionDisabled()
             .overlay {
                 if !searching, model.shelves.isEmpty, model.problem == nil {
-                    if model.loading { ProgressView() } else { ContentUnavailableView("No videos yet", systemImage: "film", description: Text("Add a library in your server’s web admin. MP4 and MOV videos will appear here.")) }
+                    if model.loading { Working(text: model.profile == nil ? "Connecting" : "Loading your library") } else { ContentUnavailableView("No videos yet", systemImage: "film", description: Text("Add a library in your server’s web admin. MP4 and MOV videos will appear here.")) }
                 }
             }
             .navigationTitle(model.shelves.count == 1 ? Text(verbatim: model.shelves[0].library.name) : Text("Library"))
@@ -227,12 +230,21 @@ struct LibraryView: View {
                 ScrollView { ShelfGrid(shelf: s).padding(16) }.background(Color.zestNavy).navigationTitle(Text(verbatim: s.library.name))
             }
             .refreshable { await model.refresh() }.task { if model.shelves.isEmpty { await model.refresh() } }
-            .toolbar { Menu("Server options", systemImage: "ellipsis") {
-                if let p = model.profile, model.profiles.count > 1 { Section { Button("Switch profile", systemImage: "person.2") { Task { await model.switchProfile() } } } header: { Text(verbatim: p.name) } }
-                Button("Forget server", systemImage: "trash", role: .destructive) { confirming = true } } }
-            .confirmationDialog("Forget this server?", isPresented: $confirming, titleVisibility: .visible) {
-                Button("Forget server", role: .destructive) { model.forget() }
-            } message: { Text("You’ll need your email and private code to pair again. Your server keeps this device on its list until you remove it there.") }
+            .toolbar {
+                if model.loading, !model.shelves.isEmpty { ToolbarItem(placement: .topBarTrailing) { ProgressView().accessibilityLabel(Text("Loading your library")) }.sharedBackgroundVisibility(.hidden) }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu("Options", systemImage: "ellipsis") {
+                        if let p = model.profile, model.profiles.count > 1 { Section { Button("Switch profile", systemImage: "person.2") { Task { await model.switchProfile() } } } header: { Text(verbatim: p.name) } }
+                        if model.servers.count > 1 {
+                            Picker("Server", selection: Binding { model.server?.id } set: { id in if id != model.server?.id, let s = model.servers.first(where: { $0.id == id }) { model.open(s) } }) {
+                                ForEach(model.servers) { Text(verbatim: $0.label).tag(Data?.some($0.id)) }
+                            }
+                        }
+                        Button("Settings", systemImage: "gearshape") { settings = true }
+                    }
+                }
+            }
+            .sheet(isPresented: $settings) { SettingsView() }
         }
     }
     private var going: some View {

@@ -319,11 +319,12 @@ Trailers, samples and folders such as `Extras` and `Featurettes` inside a film's
 - Films that only lack a year come last in the list, and can all be accepted together.
 - Videos Zest is unsure about go in a "Needs identifying" list. The app shows it as a row in the library, only to profiles with no age limit and access to every library.
 - The app shows the file name, asks for film, series or personal video, and offers suggestions from connected services, plus a search.
-- The same screen edits any video later. Titles and episode names come from what is found online, and year, season, episode, age rating, score and genres are chosen from lists. Typing is only for a title nobody knows and the IMDb number.
+- The same screen edits any video later. Titles and episode names come from what is found online, and year, season, episode, age rating and genres are chosen from lists. Typing is only for a title nobody knows and the IMDb number. The score cannot be edited **[decided]**.
 - A video marked as another kind stays in its library and is shown as the chosen kind. Files are never moved.
 - A personal video in a film or TV library stays hidden from profiles with an age limit, so a wrong answer cannot show them something unsuitable. It is not looked up online from then on.
 - Searches happen only when someone opens a video to identify it or presses search, and only in libraries with online lookups on. They go through the central cache, and the home server keeps the answers for 30 days.
 - After choosing a title, a person can choose its poster from those found online. The choice covers the whole series, and wins over a poster beside the files.
+- A person can also use a picture of their own, from Photos, a file, or copied from a web search that opens in their browser **[decided]**. The app shrinks it and writes it out again, so details such as where a photo was taken are left behind. It is kept on the home server, and is never shared.
 - Any video can be corrected later from its own page, or set back to its file name.
 
 ### Sharing identifications [decided]
@@ -333,7 +334,7 @@ Built, but not for public release until the privacy page describes it.
 - Settings per library: get suggestions, contribute corrections, and AI reading. They start on **[decided]**, but do nothing until online details are switched on for the library.
 - Libraries made before this existed start with all three off. The web admin asks about them once, so nothing corrected earlier is sent without a question.
 - Only choices people make by hand are contributed: the hash, film or series, IMDb ID, season and episode, and the age rating, genres and poster if they were changed. File names, accounts and server IDs are never sent. A correction to a series is sent for each of its episodes.
-- Age ratings and genres come from fixed lists, and posters are ones the service has offered, so nobody can put their own words or pictures in front of other people.
+- Age ratings and genres come from fixed lists, and shared posters are ones the service has offered, so nobody can put their own words or pictures in front of other people.
 - The app shows a switch with each correction, to keep that one on the server.
 - Nothing about personal videos is ever sent, including that a file is one.
 - Lookups send only the first part of a hash, and the server picks the match from the results.
@@ -432,7 +433,10 @@ Pages: setup, libraries, metadata matching, profiles, devices and approvals, set
 - The server sets the default layout and each profile can override it **[decided]**. Overrides follow the profile across devices.
 - Standard features: continue watching, next episode, search, subtitle and audio selection.
 - Playback uses Apple's native player.
-- v1 connects to one server at a time **[decided]**. Stored data is keyed by server so more can be added later.
+- A device can be paired with several servers, and is connected to one at a time **[decided]**. Settings adds, renames, switches and forgets them. Each has its own Keychain entry, kept on this device only, and the app opens the one used last.
+- Settings on the device: servers, subtitle language and size, and whether to use mobile data **[decided]**. Servers are not told about them. With mobile data off, personal hotspots and VPNs over mobile data are not used either.
+- Anything that loads or is being saved shows a spinner, and says what it is doing where it covers the screen.
+- Playing starts at the saved place before the picture is shown. If the app cannot get there, it keeps the saved place until a minute has been watched.
 - English at launch, with all text translatable from the start **[decided]**.
 
 ### Main technical risk
