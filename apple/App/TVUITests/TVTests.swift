@@ -63,6 +63,19 @@ import XCTest
         back(app, until: app.buttons["episode"].firstMatch)
         back(app, until: app.buttons["continue"].firstMatch)
         shot("9-continue")
+        // From there to any other episode of the series
+        press(app, app.buttons.matching(NSPredicate(format: "identifier == 'continue' AND label CONTAINS 'Paper Lanterns'")).firstMatch)
+        XCTAssert(app.buttons["all-episodes"].waitForExistence(timeout: 10))
+        sleep(1)
+        shot("9b-from-continue")
+        press(app, app.buttons["all-episodes"])
+        let same = app.buttons.matching(NSPredicate(format: "identifier == 'episode' AND label CONTAINS 'The Crossing'")).firstMatch
+        XCTAssert(same.waitForExistence(timeout: 10))
+        sleep(2)
+        shot("9c-all-episodes")
+        XCTAssert(same.hasFocus)
+        back(app, until: app.buttons["all-episodes"])
+        back(app, until: app.buttons["continue"].firstMatch)
     }
     /// Subtitles, and going on from where it stopped
     private func film(_ app: XCUIApplication) {

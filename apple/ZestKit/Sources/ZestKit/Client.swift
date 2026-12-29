@@ -251,6 +251,8 @@ public actor ZestClient {
     public func forgetIdentity(_ item: String) async throws { try await retrying { try await $0.forgetIdentity(item) } }
     public func list() async throws -> Listing { try await retrying { try await $0.list() } }
     public func details(_ item: String) async throws -> MediaDetails { try await retrying { try await $0.details(item) } }
+    /// Every episode of the season this one is in.
+    public func season(_ item: String) async throws -> [EpisodeFacts] { try await retrying { try await $0.season(item) } }
     /// The original image file. `show` asks for the whole series' poster.
     public func artwork(_ item: String, show: Bool = false) async throws -> Data { try await retrying { try await $0.artwork(item, show: show) } }
     public func subtitles(_ item: String, index: Int, format: String) async throws -> Subtitles {

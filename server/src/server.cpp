@@ -303,6 +303,8 @@ void session(Shared& s, Conn& c, const Address& from, bool outside) {
       }
       else if (method == "item.get") {
         if (auto d = s.lib.details(r.at("params").at("item"), &*who)) c.send(kApi, ch.sealApi({{"id", rid}, {"result", *d}})); else fail("not_found", "not found");
+      } else if (method == "season.get") {
+        if (auto d = s.lib.season(r.at("params").at("item"), &*who)) c.send(kApi, ch.sealApi({{"id", rid}, {"result", *d}})); else fail("not_found", "not found");
       } else if (method == "picture.read") {  // one of the posters offered above
         auto& p = r.at("params");
         auto off = p.at("offset").get<uint64_t>();

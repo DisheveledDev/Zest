@@ -439,6 +439,10 @@ Pages: setup, libraries, metadata matching, profiles, devices and approvals, set
 - The Apple TV app pairs, plays, searches, goes on to the next episode and has settings, all with the remote. Identifying videos, editing details and choosing posters are left to iPhone and iPad.
 - The Apple TV app does not use the email keyboard, because tvOS remembers addresses typed there and offers them to every app.
 - When an episode ends, the next one starts after a 10-second countdown that can be cancelled. It goes on into the next season, skips other copies of the same episode, and leaves out specials unless a special was playing. Subtitles stay in the chosen language.
+- A season is a list of large cards, each with a picture, the title, the length, how far the person has got and a summary **[decided]**.
+- An episode opened from continue watching or a search has a link to all the episodes of its series. It opens at that episode, and another season can be chosen there **[decided]**.
+- The picture is the episode's own: one beside the file or inside it. Without one, the server uses FFmpeg to take a frame from half way through **[decided]**. A proper picture takes its place as soon as there is one. Frames stay in the server's library and are never shared or sent to the registration service.
+- `zest-convert` takes the frames, reading each video without changing it. It starts with series someone is watching, and does them before any conversion. A frame is taken again if the file changes, and goes when the video does. Frames from HDR videos can look pale.
 - Settings on the device: servers, subtitle language and size, whether to play the next episode, and whether to use mobile data **[decided]**. Servers are not told about them. With mobile data off, personal hotspots and VPNs over mobile data are not used either.
 - Anything that loads or is being saved shows a spinner, and says what it is doing where it covers the screen.
 - Playing starts at the saved place before the picture is shown. If the app cannot get there, it keeps the saved place until a minute has been watched.

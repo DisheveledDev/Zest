@@ -14,12 +14,14 @@ class Stmt {
   Stmt& operator<<(const std::string& v) { sqlite3_bind_text(s_, ++n_, v.data(), int(v.size()), SQLITE_TRANSIENT); return *this; }
   Stmt& operator<<(std::integral auto v) { sqlite3_bind_int64(s_, ++n_, sqlite3_int64(v)); return *this; }
   Stmt& operator<<(double v) { sqlite3_bind_double(s_, ++n_, v); return *this; }
+  Stmt& operator<<(const Bytes& v) { sqlite3_bind_blob(s_, ++n_, v.empty() ? "" : static_cast<const void*>(v.data()), int(v.size()), SQLITE_TRANSIENT); return *this; }
   bool step() {
     int r = sqlite3_step(s_);
     if (r != SQLITE_ROW && r != SQLITE_DONE) throw Error(std::string("database: ") + sqlite3_errmsg(db_));
     return r == SQLITE_ROW;
   }
   std::string text(int i) { auto p = sqlite3_column_text(s_, i); return p ? std::string(reinterpret_cast<const char*>(p), size_t(sqlite3_column_bytes(s_, i))) : ""; }
+  Bytes blob(int i) { auto p = static_cast<const uint8_t*>(sqlite3_column_blob(s_, i)); return p ? Bytes(p, p + sqlite3_column_bytes(s_, i)) : Bytes(); }
   int64_t num(int i) { return sqlite3_column_int64(s_, i); }
   double real(int i) { return sqlite3_column_double(s_, i); }
  private:

@@ -132,7 +132,7 @@ Catalog::Catalog(const fs::path& file) {
   sqlite3_busy_timeout(db_, 5000);
   exec(db_, "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;");
   int64_t v; { Stmt q(db_, "PRAGMA user_version"); q.step(); v = q.num(0); }
-  if (v > 9) throw Error("this library was made by a newer version of Zest");
+  if (v > 10) throw Error("this library was made by a newer version of Zest");
   if (v == 0) {
     Transaction t(db_);
     exec(db_, R"(
@@ -249,6 +249,8 @@ Catalog::Catalog(const fs::path& file) {
     t.commit();
   }
   if (v < 9) exec(db_, "BEGIN; ALTER TABLE profile ADD COLUMN next_episode INTEGER NOT NULL DEFAULT 1; PRAGMA user_version = 9; COMMIT");
+  // frame: a picture from half way through each episode, and how long it is in seconds. stamp: the file it was taken from.
+  if (v < 10) exec(db_, "BEGIN; CREATE TABLE frame(item TEXT PRIMARY KEY, stamp TEXT NOT NULL, length REAL NOT NULL, data BLOB NOT NULL); PRAGMA user_version = 10; COMMIT");
 }
 Catalog::~Catalog() { sqlite3_close(db_); }
 
@@ -289,8 +291,10 @@ void Catalog::removeFolder(int64_t library, const std::string& folder) {
   settleShows(library);
   t.commit();
 }
+static const char* const kLostFrames = "DELETE FROM frame WHERE item NOT IN (SELECT id FROM item)";  // pictures of videos that have gone
 void Catalog::dropFolder(int64_t library, const std::string& folder) {
   { Stmt q(db_, "DELETE FROM item WHERE library = ? AND root = ?"); q << library << folder; q.step(); }
+  exec(db_, kLostFrames);
   Stmt q(db_, "DELETE FROM folder WHERE library = ? AND path = ?"); q << library << folder; q.step();
 }
 void Catalog::editLibrary(int64_t id, const LibraryEdit& e) {
@@ -334,6 +338,7 @@ bool Catalog::removeLibrary(int64_t id) {
   Stmt q(db_, "DELETE FROM library WHERE id = ?");
   q << id; q.step();
   bool known = sqlite3_changes(db_) > 0;
+  exec(db_, kLostFrames);
   t.commit();
   return known;
 }
@@ -551,6 +556,23 @@ std::optional<Json> Catalog::details(const std::string& item, const Profile* who
   Stmt p(db_, "SELECT coalesce((SELECT json_extract(data, '$.private') FROM edited WHERE item = ?1), (SELECT json_extract(data, '$.private') FROM edited_show WHERE library = item.library AND show = lower(item.show) AND item.show <> ''), 0) FROM item WHERE id = ?1");
   p << item; o["private"] = p.step() && p.num(0) != 0;  // chosen earlier: do not share corrections to this
   return o;
+}
+// What the list of a season shows about each of its episodes.
+std::optional<Json> Catalog::season(const std::string& item, const Profile* who) {
+  std::lock_guard l(m_);
+  auto one = item.empty() ? Json::array() : visible(who, item);
+  if (one.empty() || one[0]["kind"] != "tv" || one[0]["show"] == "") return std::nullopt;
+  Json out = Json::array();
+  for (auto& i : visible(who)) {
+    if (i["kind"] != "tv" || i["library"] != one[0]["library"] || i["show_key"] != one[0]["show_key"] || i["season"] != one[0]["season"]) continue;
+    Stmt q(db_, "SELECT item.stamp, coalesce(frame.length, 0), coalesce(frame.stamp, ''), coalesce(length(frame.data), 0) FROM item LEFT JOIN frame ON frame.item = item.id WHERE item.id = ?");
+    q << i["id"].get<std::string>();
+    if (!q.step()) continue;
+    // The name changes with the picture, so that a proper one takes the place of a frame the app already has.
+    auto from = i["artwork"] == true ? "own" + q.text(0) : q.num(3) ? "frame" + q.text(2) : "";
+    out.push_back({{"id", i["id"]}, {"summary", i["summary"]}, {"seconds", q.real(1)}, {"picture", from.empty() ? "" : hex(sha256(bytes(from))).substr(0, 16)}});
+  }
+  return Json{{"episodes", out}};
 }
 
 bool Catalog::setOnline(int64_t id, bool on) {
@@ -822,6 +844,7 @@ void Catalog::scanFolder(int64_t library, const std::string& type, const std::st
     for (auto& [rel, sub] : f.subs) { Stmt s(db_, "INSERT INTO subtitle VALUES(?,?,?,?)"); s << id << rel << sub.language << sub.kind; s.step(); }
   }
   for (auto& [id, _] : known) { Stmt q(db_, "DELETE FROM item WHERE id = ?"); q << id; q.step(); }
+  exec(db_, kLostFrames);
   settleShows(library);
   t.commit();
   if (!before) activity().record("folder_back", {{"folder", folder}, {"library", name}});
@@ -941,6 +964,7 @@ std::optional<std::pair<std::string, Bytes>> Catalog::artwork(const std::string&
     if (auto v = from.empty() ? std::nullopt : safePath("rel", from)) b = embeddedCover(*v);
   }
   if (!b && !ref.empty()) b = picture(ref);
+  if (!b && !show) { std::lock_guard l(m_); Stmt q(db_, "SELECT data FROM frame WHERE item = ?"); q << item; if (q.step()) b = q.blob(0); }  // better than nothing
   if (!b) return std::nullopt;
   if (b->size() > 8 && (*b)[0] == 0xff && (*b)[1] == 0xd8) return {{"image/jpeg", *b}};
   if (b->size() > 8 && (*b)[0] == 0x89 && (*b)[1] == 'P') return {{"image/png", *b}};

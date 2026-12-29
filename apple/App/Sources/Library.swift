@@ -9,7 +9,13 @@ struct Title: Identifiable, Hashable {
     let series: Bool
     var id: String { (series ? "show-" : "") + first.id }
     var first: MediaItem { episodes[0] }
+    /// In order, with anything not numbered last.
+    var seasons: [Season] { Dictionary(grouping: episodes, by: \.season).sorted { ($0.key == 0 ? Int.max : $0.key) < ($1.key == 0 ? Int.max : $1.key) }.map { Season(show: name, number: $0.key, episodes: $0.value) } }
 }
+/// A series opened from one of its episodes.
+struct EpisodeList: Hashable { let title: Title, current: MediaItem }
+/// An episode opened from the list of its season, which going back returns to.
+struct ListedEpisode: Hashable { let item: MediaItem }
 /// A library and its titles.
 struct Shelf: Identifiable, Hashable {
     let library: Library
@@ -68,10 +74,10 @@ struct SearchIndex {
     private var loading: [String: Task<UIImage?, Never>] = [:]
     init() { cache.totalCostLimit = 96 << 20 }
     func clear() { cache.removeAllObjects(); loading.values.forEach { $0.cancel() }; loading = [:] }
-    func cached(_ item: String, show: Bool) -> UIImage? { cache.object(forKey: (item + (show ? "s" : "")) as NSString) }
-    func image(_ item: String, show: Bool, from client: ZestClient) async -> UIImage? {
-        if let i = cached(item, show: show) { return i }
-        let key = item + (show ? "s" : "")
+    func cached(_ item: String, show: Bool, version: String = "") -> UIImage? { cache.object(forKey: (item + (show ? "s" : "") + version) as NSString) }
+    func image(_ item: String, show: Bool, version: String = "", from client: ZestClient) async -> UIImage? {
+        if let i = cached(item, show: show, version: version) { return i }
+        let key = item + (show ? "s" : "") + version
         if let t = loading[key] { return await t.value }
         let t = Task.detached(priority: .utility) { () -> UIImage? in
             guard let d = try? await client.artwork(item, show: show) else { return nil }

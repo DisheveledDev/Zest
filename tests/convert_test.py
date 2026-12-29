@@ -114,9 +114,29 @@ def stops(root):
             try: os.kill(int(p), signal.SIGKILL)
             except OSError: pass
 
+def pictures(root):
+    s = Server(root, apart=True); d = s.media / "Show (2001)" / "Season 1"; d.mkdir(parents=True); red, blue = [["-f", "lavfi", "-i", f"color={c}:s=320x180:r=24:d=3"] for c in ("red", "blue")]
+    one, two, bad = d / "S01E01 One.mkv", d / "S01E02 Two.mp4", d / "S01E03 Bad.mp4"
+    ff(*red, *blue, *red, "-filter_complex", "[0]trim=0:1[a];[1]trim=0:2[b];[2]trim=0:1[c];[a][b][c]concat=n=3", *X, one)  # blue only in the middle
+    ff("-f", "lavfi", "-i", "color=blue:s=360x576:r=24:d=4", "-vf", "setsar=16/9", *X, two); bad.write_bytes(os.urandom(50000)); film = s.media / "Film (2001).mp4"; ff(*V, *X, film)
+    was = {f: (digest(f), os.stat(f).st_mtime_ns) for f in (one, two, bad, film)}; s.start()
+    def row(f): return (s.db("SELECT length, data, frame.stamp FROM frame JOIN item ON item.id = frame.item WHERE rel LIKE ?", "%" + f.name) or [None])[0]
+    def look(f, name):
+        (root / name).write_bytes(row(f)[1]); v = probe(root / name)["streams"][0]
+        return v["codec_name"], v["width"], v["height"], list(subprocess.run(["ffmpeg", "-v", "error", "-i", str(root / name), "-vf", "scale=1:1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True).stdout)
+    try:
+        s.until(lambda: all(row(f) for f in (one, two, bad)), "taking pictures"); a, b = look(one, "a.jpg"), look(two, "b.jpg")
+        ok(a[:3] == ("mjpeg", 640, 360) and a[3][2] > 200 and a[3][0] < 60, f"it is from half way through {a}"); ok(b[:3] == ("mjpeg", 640, 576), f"its shape is right {b}")
+        ok(abs(row(one)[0] - 4) < .2 and abs(row(two)[0] - 4) < .2 and row(bad)[0] == 0 and row(bad)[1] == b"", "how long they are"); ok(not row(film), "episodes only")
+        ok({f: (digest(f), os.stat(f).st_mtime_ns) for f in was} == was, "nothing is changed"); ok(not s.left(), "nothing left behind")
+        first = row(one)[2]; s.stop(); ff(*red, *X, one); two.unlink(); s.start()  # another file under the same name, and one gone
+        s.until(lambda: row(one) and row(one)[2] != first and look(one, "c.jpg")[3][0] > 200, "a new picture for a new file"); ok(s.db("SELECT count(*) FROM frame WHERE item NOT IN (SELECT id FROM item)") == [(0,)] and not row(two), "the picture goes with its video")
+        ok(not any(w in (root / "log").read_text() for w in ("Show", "One")), "no names in the log")
+    finally: s.stop()
+
 with tempfile.TemporaryDirectory() as t:
     t = pathlib.Path(t).resolve(); short = "if making: i = a.index('-f', a.index('-progress')); a[i:i] = ['-t', '2']"
-    todo = [lambda: works(t / "works"), lambda: refuses(t / "refuses"), lambda: stops(t / "stops"), lambda: cheats(t / "short", "cut short", short, "check"),
+    todo = [lambda: works(t / "works"), lambda: pictures(t / "pictures"), lambda: refuses(t / "refuses"), lambda: stops(t / "stops"), lambda: cheats(t / "short", "cut short", short, "check"),
             lambda: cheats(t / "less", "a track missing", "if making: i = a.index('-map'); j = len(a) - 1 - a[::-1].index('-map'); del a[j:j + 2]; a = [x for x in a]", "check"), lambda: cheats(t / "quiet", "sound that stops early", "if making: i = a.index('-f', a.index('-progress')); a[i:i] = ['-af:0', 'atrim=end=2']", "check"), lambda: cheats(t / "gap", "one frame lost", "if making: i = a.index('-f', a.index('-progress')); a[i:i] = ['-bsf:0', 'noise=drop=not(n-50)']", "check"), lambda: cheats(t / "none", "nothing made", "if making: print('progress=end'); sys.exit(0)", "failed"),
             lambda: cheats(t / "bad", "failing", "if making: sys.exit(1)", "damaged"), lambda: cheats(t / "same", "still not playable", "if making: a = [{'eac3': 'dca', '640k': '1536k'}.get(x, x) for x in a]; i = a.index('-f', a.index('-progress')); a[i:i] = ['-strict', '-2']", "check"),
             lambda: cheats(t / "other", "changed meanwhile", "if making and not os.path.exists(media + '/../changed'): open(media + '/Film (2001).mkv', 'wb').write(open(media + '/../other.mkv', 'rb').read()); open(media + '/../changed', 'w').close()", "")]

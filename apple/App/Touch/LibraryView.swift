@@ -81,6 +81,8 @@ struct LibraryView: View {
             .navigationDestination(for: Title.self) { t in if t.series { SeriesView(title: t) } else { DetailsView(item: t.first) } }
             .navigationDestination(for: Season.self) { SeasonView(season: $0) }
             .navigationDestination(for: MediaItem.self) { DetailsView(item: $0) }
+            .navigationDestination(for: ListedEpisode.self) { DetailsView(item: $0.item, listed: true) }
+            .navigationDestination(for: EpisodeList.self) { l in if let s = l.title.seasons.first(where: { $0.episodes.contains { $0.id == l.current.id } }) { SeasonView(season: s, current: l.current) } }
             .navigationDestination(for: NeedsIdentifying.self) { _ in NeedsIdentifyingView() }
             .navigationDestination(for: Unidentified.self) { IdentifyView(video: $0) }
             .navigationDestination(for: Shelf.self) { s in

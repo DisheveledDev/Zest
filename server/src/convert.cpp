@@ -157,6 +157,34 @@ class Work {
     if (!q.step()) return std::nullopt;
     return Job{q.text(0), q.text(1), q.text(2), q.text(3)};
   }
+  // Episodes with no picture from half way through yet. Series someone is watching come first.
+  std::optional<Job> frameless(const std::set<std::string>& skip) {
+    Stmt q(db_, "SELECT item.id, item.root, item.rel, substr(item.stamp, 1, instr(item.stamp || '|', '|') - 1) AS made FROM item JOIN library ON library.id = item.library JOIN folder ON folder.library = item.library AND folder.path = item.root "
+                "LEFT JOIN frame ON frame.item = item.id WHERE folder.available AND item.playable AND item.stamp <> '' AND item.show <> '' AND coalesce(nullif(item.kind, ''), library.type) = 'tv' AND (frame.item IS NULL OR frame.stamp <> made) "
+                "ORDER BY EXISTS (SELECT 1 FROM progress p JOIN item o ON o.id = p.item WHERE o.library = item.library AND o.show = item.show) DESC, item.library, item.show, item.season, item.episode");
+    while (q.step()) if (!skip.count(q.text(0))) return Job{q.text(0), q.text(1), q.text(2), q.text(3)};
+    return std::nullopt;
+  }
+  bool frame(const Job& j) {  // false if the file could not be opened, which may only be for now
+    Fd dir(folder(j));
+    Fd in(dir.n < 0 ? -1 : ::openat(dir.n, fs::path(j.rel).filename().c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
+    struct stat st{};
+    if (in.n < 0 || ::fstat(in.n, &st) || !S_ISREG(st.st_mode)) return false;
+    auto about = probe(o_, in.n);
+    double length = about ? number((*about)["format"], "duration") : 0;
+    if (length < 0 || length > 604800) length = 0;
+    Bytes picture;
+    // A damaged file may have nothing at half way, but something nearer the start.
+    if (about) for (double at : {length / 2, length / 10}) {
+      ::lseek(in.n, 0, SEEK_SET);
+      auto r = run({o_.ffmpeg, "-nostdin", "-v", "error", "-threads", std::to_string(threads()), "-protocol_whitelist", "fd", "-ss", std::to_string(at), "-fd", "3", "-i", "fd:", "-map", "0:V:0", "-frames:v", "1",
+                    "-vf", "scale=iw*sar:ih,scale=640:-2:out_range=pc,setsar=1,format=yuvj420p", "-map_metadata", "-1", "-c:v", "mjpeg", "-q:v", "4", "-f", "image2pipe", "pipe:1"}, in.n, -1, std::min(o_.stuckSeconds, 120));
+      if (r.code == 127) throw Error("no ffmpeg");
+      if (!r.code && !r.stopped && !r.stuck && r.out.size() > 100 && r.out.size() < 1 << 20 && r.out.starts_with("\xff\xd8")) { picture.assign(r.out.begin(), r.out.end()); break; }
+    }
+    Stmt q(db_, "INSERT OR REPLACE INTO frame SELECT id, ?2, ?3, ?4 FROM item WHERE id = ?1"); q << j.item << j.stamp << length << picture; q.step();
+    return true;
+  }
   bool wanted(const Job& j) {
     Stmt q(db_, "SELECT 1 FROM item JOIN library ON library.id = item.library WHERE item.id = ? AND item.stamp = ? AND library.convert"); q << j.item << j.stamp; return q.step();
   }
@@ -408,6 +436,8 @@ void convertLoop(const ConvertOptions& o) {
   // One at a time, whoever starts it. The lock goes when the program ends.
   int lock = ::open((o.database.string() + ".convert").c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
   bool ready = false, tools = false;
+  std::set<std::string> shut;  // could not be opened just now
+  auto since = Clock::now();
   for (;;) {
     bool worked = false;
     try {
@@ -417,7 +447,10 @@ void convertLoop(const ConvertOptions& o) {
       auto have = [&](const std::string& p) { Fd null(::open("/dev/null", O_RDONLY | O_CLOEXEC)); return run({p, "-version"}, null.n, -1, 60).code == 0; };
       if (!tools) tools = have(o.ffmpeg) && have(o.ffprobe);
       w.here(tools ? "" : "no_ffmpeg");
-      if (auto j = tools ? w.next() : std::nullopt) { w.convert(*j); worked = true; }
+      if (Clock::now() - since > std::chrono::hours(1)) { shut.clear(); since = Clock::now(); }
+      // Pictures take a moment each, and a conversion can take hours.
+      if (auto j = tools ? w.frameless(shut) : std::nullopt) { if (!w.frame(*j)) shut.insert(j->item); worked = true; }
+      else if (auto j = tools ? w.next() : std::nullopt) { w.convert(*j); worked = true; }
     } catch (const std::exception&) { tools = false; }  // the library may not be set up yet, or FFmpeg has gone
     if (!worked) std::this_thread::sleep_for(std::chrono::milliseconds(o.pauseMs));
   }

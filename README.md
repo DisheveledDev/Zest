@@ -126,7 +126,7 @@ There is no relay. If your internet provider shares one address between several 
 
 - The web admin needs its own password, uses HTTPS, slows down repeated guesses, and refuses requests that come from other websites. Changing who can get in needs the password again.
 - Keys and settings are in files that only the server's account can read.
-- On Ubuntu, the server runs as a user with no rights of its own. It can't change your videos or write outside its own folder. The converter is a separate service. It has to be able to replace videos, so it has no access to the network.
+- On Ubuntu, the server runs as a user with no rights of its own. It can't change your videos or write outside its own folder. The converter, which also takes a picture from each episode, is a separate service. It has to be able to replace videos, so it has no access to the network.
 - Video files can come from anywhere, so every part that reads one checks each length and limits how much work it will do. FFmpeg runs separately, with less access still.
 - Zest won't play a video that tells the player to fetch something from another address, since that would show whoever made the file when and where you watched it.
 

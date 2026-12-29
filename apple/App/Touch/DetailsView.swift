@@ -7,7 +7,7 @@ struct SeriesView: View {
     @State private var details: MediaDetails?
     @State private var loading = true
     var body: some View {
-        let seasons = Dictionary(grouping: title.episodes, by: \.season).sorted { ($0.key == 0 ? Int.max : $0.key) < ($1.key == 0 ? Int.max : $1.key) }.map { Season(show: title.name, number: $0.key, episodes: $0.value) }
+        let seasons = title.seasons
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
                 HStack(alignment: .top, spacing: 18) {
@@ -46,19 +46,66 @@ struct SeasonTile: View {
     }
 }
 struct SeasonView: View {
+    @Environment(AppModel.self) private var model
     let season: Season
+    var current: MediaItem?  // the episode it was opened from
+    @State private var number: Int?
+    @State private var facts: [String: EpisodeFacts] = [:]
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 4) {
-                Text(verbatim: season.show).foregroundStyle(Color.zestDim)
-                Text(season.name).font(.zest(28).weight(.medium)).accessibilityAddTraits(.isHeader).padding(.bottom, 12)
-                ForEach(season.episodes) { e in EpisodeRow(episode: e); Divider().overlay(Color.zestDim.opacity(0.2)) }
+        let all = model.series(of: season.episodes[0])?.seasons ?? [season]
+        let now = number.flatMap { n in all.first { $0.number == n } } ?? season
+        ScrollViewReader { page in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    Text(verbatim: now.show).foregroundStyle(Color.zestDim)
+                    if all.count > 1 {
+                        Menu {
+                            Picker("Season", selection: Binding { now.number } set: { number = $0 }) { ForEach(all) { Text($0.name).tag($0.number) } }
+                        } label: {
+                            HStack(spacing: 10) { Text(now.name).font(.zest(28).weight(.medium)); Image(systemName: "chevron.up.chevron.down").font(.footnote.weight(.semibold)).foregroundStyle(Color.zestBright) }
+                                .foregroundStyle(Color.zestInk).frame(minHeight: 44).contentShape(.rect)
+                        }
+                        .accessibilityAddTraits(.isHeader).accessibilityHint(Text("Choose another season")).accessibilityIdentifier("seasons")
+                    } else { Text(now.name).font(.zest(28).weight(.medium)).accessibilityAddTraits(.isHeader).padding(.bottom, 4) }
+                    ForEach(now.episodes) { EpisodeCard(episode: $0, facts: facts[$0.id]) }
+                }
+                .padding(16).frame(maxWidth: 860, alignment: .leading).frame(maxWidth: .infinity)
             }
-            .padding(16).frame(maxWidth: 720, alignment: .leading).frame(maxWidth: .infinity)
+            .onAppear { if number == nil, let c = current, now.episodes.first?.id != c.id { page.scrollTo(c.id, anchor: .center) } }
         }
-        .background(Color.zestNavy).navigationBarTitleDisplayMode(.inline)
+        .background(Color.zestNavy).navigationBarTitleDisplayMode(.inline).episodeFacts($facts, for: now)
     }
 }
+struct EpisodeCard: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.horizontalSizeClass) private var width
+    @Environment(\.dynamicTypeSize) private var type
+    let episode: MediaItem, facts: EpisodeFacts?
+    var body: some View {
+        let e = model.latest(episode), wide = width == .regular
+        NavigationLink(value: ListedEpisode(item: episode)) {
+            VStack(alignment: .leading, spacing: 10) {
+                (type.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10)) : AnyLayout(HStackLayout(alignment: wide ? .top : .center, spacing: wide ? 20 : 14))) {
+                    EpisodePicture(episode: e, version: facts?.picture ?? "").frame(width: type.isAccessibilitySize ? nil : wide ? 280 : 148).fixedSize(horizontal: false, vertical: true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        if e.episode > 0 { Text(e.last ?? 0 > e.episode ? "Episodes \(e.episodes)" : "Episode \(e.episodes)").font(.footnote).foregroundStyle(Color.zestDim) }
+                        Text(verbatim: e.title).font(wide ? .title3.weight(.semibold) : .body.weight(.semibold)).lineLimit(3)
+                        EpisodeLength(episode: e, facts: facts).font(.footnote).foregroundStyle(Color.zestDim)
+                        if wide { synopsis.padding(.top, 4) }
+                    }
+                    .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
+                }
+                if !wide { synopsis }
+            }
+            .padding(12).background(Color.zestRaised, in: .rect(cornerRadius: 16)).contentShape(.rect)
+        }
+        .buttonStyle(.plain).accessibilityElement(children: .combine).accessibilityIdentifier("episode")
+    }
+    @ViewBuilder private var synopsis: some View {
+        if let s = facts?.summary, !s.isEmpty { Text(verbatim: s).font(.subheadline).foregroundStyle(Color.zestDim).lineSpacing(2).lineLimit(4).multilineTextAlignment(.leading) }
+    }
+}
+/// An episode among search results, which says which series it is from.
 struct EpisodeRow: View {
     @Environment(AppModel.self) private var model
     let episode: MediaItem
@@ -87,6 +134,7 @@ struct DetailsView: View {
     @Environment(AppModel.self) private var model
     @AppStorage(Preferences.subtitles) private var language = ""  // remembered for the next video; empty means off
     let item: MediaItem
+    var listed = false  // opened from the list of its season
     @State private var details: MediaDetails?
     @State private var problem: LocalizedStringResource?
     @State private var chosen: Int?
@@ -134,6 +182,10 @@ struct DetailsView: View {
                             .foregroundStyle(Color.zestBright).frame(maxWidth: .infinity, minHeight: 44).contentShape(.rect)
                         }
                         .accessibilityIdentifier("subtitles")
+                    }
+                    if !listed, let t = model.series(of: item) {
+                        NavigationLink(value: EpisodeList(title: t, current: now)) { Label("All episodes", systemImage: "rectangle.stack").foregroundStyle(Color.zestBright).frame(maxWidth: .infinity, minHeight: 44).contentShape(.rect) }
+                            .accessibilityIdentifier("all-episodes")
                     }
                 }
                 if let details {

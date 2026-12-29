@@ -79,6 +79,7 @@ Requests are `{id, method, params}`; replies are `{id, result}` or `{id, error: 
 | `identify.keep_all` | | Empty. Accepts films that only lack a year |
 | `identify.forget` | `item` | Empty. Back to the file name after the next scan |
 | `progress.set` | `item, position, duration` in seconds, or `item, watched` | Empty |
+| `season.get` | `item` | `episodes: [{id, summary, seconds, picture}]`, for every episode of the season this one is in. `seconds` is 0 until it is known. `picture` is empty without one and changes when the picture does; read it with `artwork.read` |
 | `item.get` | `item` | `summary, show_summary, certificate, rating, genres, cast, subtitles: [{language, format, kind}], credit`. `credit` is true when OMDb details are included |
 | `media.read` | `item, offset, length` (up to 1 MiB) | A media frame |
 | `artwork.read` | `item, offset`, and `show: true` for a series poster | A media frame of up to 1 MiB. A shorter or empty one is the last |

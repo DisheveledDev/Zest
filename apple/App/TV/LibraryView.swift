@@ -66,6 +66,8 @@ struct LibraryView: View {
             .background(Color.zestNavy)
             .navigationDestination(for: Title.self) { t in if t.series { SeriesView(title: t) } else { DetailsView(item: t.first) } }
             .navigationDestination(for: MediaItem.self) { DetailsView(item: $0) }
+            .navigationDestination(for: ListedEpisode.self) { DetailsView(item: $0.item, listed: true) }
+            .navigationDestination(for: EpisodeList.self) { SeriesView(title: $0.title, current: $0.current) }
             .navigationDestination(for: Shelf.self) { s in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 40) {

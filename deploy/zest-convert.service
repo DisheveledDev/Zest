@@ -1,9 +1,9 @@
 [Unit]
-Description=Zest video converter
+Description=Zest episode pictures and video converter
 After=zestd.service
 
 [Service]
-# Does nothing until converting is switched on for a library in the web admin. It then replaces files that cannot be played.
+# Takes a picture from each episode, and only reads to do so. Converts nothing until converting is switched on for a library in the web admin. It then replaces files that cannot be played.
 ExecStart=/opt/zest/zestd --data-dir /var/lib/zest convert
 User=zest
 Group=zest

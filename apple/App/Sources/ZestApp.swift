@@ -167,8 +167,9 @@ import ZestKit
     /// The episode to go on to, if both this device and the profile are set to.
     func next(after i: MediaItem) -> MediaItem? {
         guard Preferences.nextEpisode, profile?.next_episode != false else { return nil }
-        return shelves.lazy.flatMap(\.titles).first { $0.series && $0.episodes.contains { $0.id == i.id } }?.episodes.next(after: latest(i))
+        return series(of: i)?.episodes.next(after: latest(i))
     }
+    func series(of i: MediaItem) -> Title? { shelves.lazy.flatMap(\.titles).first { $0.series && $0.episodes.contains { $0.id == i.id } } }
     func setWatched(_ i: MediaItem, _ watched: Bool) async {
         do { try await client?.setWatched(i.id, watched); await refresh() } catch { problem = Self.describe(error) }
     }

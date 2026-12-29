@@ -24,15 +24,56 @@ struct EpisodeButton: View {
     }
 }
 
+/// A large card for each episode of a season.
+struct EpisodeCard: View {
+    @Environment(AppModel.self) private var model
+    let episode: MediaItem, facts: EpisodeFacts?
+    var body: some View {
+        let e = model.latest(episode)
+        NavigationLink(value: ListedEpisode(item: e)) {
+            HStack(alignment: .top, spacing: 32) {
+                EpisodePicture(episode: e, version: facts?.picture ?? "").frame(width: 400)
+                VStack(alignment: .leading, spacing: 8) {
+                    if e.episode > 0 { Text(e.last ?? 0 > e.episode ? "Episodes \(e.episodes)" : "Episode \(e.episodes)").font(.caption).foregroundStyle(Color.zestDim) }
+                    Text(verbatim: e.title).font(.body.weight(.semibold)).lineLimit(2)
+                    EpisodeLength(episode: e, facts: facts).font(.caption).foregroundStyle(Color.zestDim)
+                    if let s = facts?.summary, !s.isEmpty { Text(verbatim: s).font(.caption).foregroundStyle(Color.zestDim).lineLimit(3) }
+                }
+                .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .foregroundStyle(Color.zestInk)
+        }
+        .buttonStyle(CardButton()).padding(.horizontal, 24).accessibilityIdentifier("episode")
+    }
+}
+/// An orange edge while the remote is on it, so that small text stays easy to read.
+private struct CardButton: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View { Face(configuration: configuration) }
+    private struct Face: View {
+        let configuration: Configuration
+        @Environment(\.isFocused) private var focused
+        @Environment(\.accessibilityReduceMotion) private var still
+        var body: some View {
+            configuration.label.padding(20).background(focused ? Color.zestSlate : .zestRaised, in: .rect(cornerRadius: 24))
+                .overlay { RoundedRectangle(cornerRadius: 24).strokeBorder(Color.zestBright, lineWidth: focused ? 5 : 0) }
+                .scaleEffect(focused && !still ? (configuration.isPressed ? 1 : 1.02) : 1).animation(still ? nil : .easeOut(duration: 0.15), value: focused)
+        }
+    }
+}
+
 /// A series: its seasons along the top, and the episodes of the chosen one below.
 struct SeriesView: View {
     @Environment(AppModel.self) private var model
     let title: Title
+    var current: MediaItem?  // the episode it was opened from
+    @FocusState private var lit: String?
     @State private var details: MediaDetails?
     @State private var number: Int?
+    @State private var started = false
+    @State private var facts: [String: EpisodeFacts] = [:]
     var body: some View {
-        let seasons = Dictionary(grouping: title.episodes, by: \.season).sorted { ($0.key == 0 ? Int.max : $0.key) < ($1.key == 0 ? Int.max : $1.key) }.map { Season(show: title.name, number: $0.key, episodes: $0.value) }
-        let now = seasons.first { $0.number == number } ?? seasons.first { $0.episodes.contains { model.latest($0).watched != true } } ?? seasons[0]
+        let seasons = title.seasons
+        let now = seasons.first { $0.number == number ?? current?.season } ?? seasons.first { $0.episodes.contains { model.latest($0).watched != true } } ?? seasons[0]
         HStack(alignment: .top, spacing: 80) {
             VStack(alignment: .leading, spacing: 20) {
                 Poster(item: title.first, name: title.name, show: true).frame(width: 340)
@@ -40,7 +81,7 @@ struct SeriesView: View {
                 if let d = details, d.credit { Credit(sources: d.sources) }
             }
             .frame(width: 400, alignment: .leading)
-            ScrollView {
+            ScrollViewReader { page in ScrollView {
                 VStack(alignment: .leading, spacing: 30) {
                     Text(verbatim: title.name).font(.zest(64, .largeTitle).weight(.medium)).accessibilityAddTraits(.isHeader)
                     if let s = details?.show_summary, !s.isEmpty { Text(verbatim: s).font(.callout).foregroundStyle(Color.zestDim).lineLimit(4) }
@@ -56,11 +97,18 @@ struct SeriesView: View {
                         }
                         .scrollClipDisabled().scrollIndicators(.hidden).focusSection()
                     }
-                    VStack(spacing: 16) { ForEach(now.episodes) { EpisodeButton(episode: $0) } }.focusSection()
+                    LazyVStack(spacing: 24) { ForEach(now.episodes) { EpisodeCard(episode: $0, facts: facts[$0.id]).focused($lit, equals: $0.id) } }.focusSection().episodeFacts($facts, for: now)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .scrollClipDisabled()
+            .task {  // start at the episode it was opened from, but not again on the way back to here
+                guard let c = current, !started else { return }
+                started = true
+                page.scrollTo(c.id, anchor: .center)
+                try? await Task.sleep(for: .milliseconds(200))
+                lit = c.id
+            } }
         }
         .background(Color.zestNavy)
         .task { details = try? await model.client?.details(title.first.id) }
@@ -71,6 +119,7 @@ struct DetailsView: View {
     @Environment(AppModel.self) private var model
     @AppStorage(Preferences.subtitles) private var language = ""
     let item: MediaItem
+    var listed = false  // opened from the list of its season
     @State private var details: MediaDetails?
     @State private var problem: LocalizedStringResource?
     @State private var chosen: Int?
@@ -96,6 +145,7 @@ struct DetailsView: View {
                         }
                         .focused($ready).accessibilityIdentifier("play")
                         if now.resume != nil { Button("Play from the start") { play(0) } }
+                        if !listed, let t = model.series(of: item) { NavigationLink(value: EpisodeList(title: t, current: now)) { Label("All episodes", systemImage: "rectangle.stack") }.accessibilityIdentifier("all-episodes") }
                         if let subs = details?.subtitles, !subs.isEmpty {
                             Menu {
                                 Picker("Subtitles", selection: $chosen) {

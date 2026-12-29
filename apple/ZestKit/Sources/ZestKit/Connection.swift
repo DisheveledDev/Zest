@@ -125,6 +125,14 @@ public struct Library: Codable, Sendable, Identifiable, Hashable {
     public let name: String
     public let type: Kind
 }
+/// What the list of a season shows about an episode.
+public struct EpisodeFacts: Codable, Sendable, Identifiable, Hashable {
+    public let id, summary: String
+    /// How long it is, or 0 if that isn’t known yet.
+    public let seconds: Double
+    /// Empty without a picture. It changes when the picture does.
+    public let picture: String
+}
 public struct MediaDetails: Codable, Sendable, Hashable {
     public struct Subtitle: Codable, Sendable, Hashable { public let language, format: String
         /// “forced” for foreign dialogue only, “sdh” with sounds described, or empty.
@@ -338,6 +346,11 @@ actor Connection {
         struct P: Encodable { let item: String }
         guard case .api(let d) = try await call("item.get", P(item: item)) else { throw ZestError.badMessage }
         return try check(d, MediaDetails.self)
+    }
+    func season(_ item: String) async throws -> [EpisodeFacts] {
+        struct P: Encodable { let item: String }
+        struct R: Decodable { let episodes: [EpisodeFacts] }
+        return try await ask("season.get", P(item: item), R.self).episodes
     }
     func artwork(_ item: String, show: Bool) async throws -> Data {
         struct P: Encodable { let item: String; let show: Bool; let offset: Int }

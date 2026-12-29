@@ -235,6 +235,9 @@ import XCTest
         app.buttons["Done"].tap()
         app.buttons.matching(NSPredicate(format: "identifier == 'item' AND label CONTAINS 'Paper Lanterns' AND label CONTAINS '3 episodes'")).firstMatch.tap()
         app.buttons["season"].firstMatch.tap()
+        XCTAssert(app.buttons.matching(NSPredicate(format: "identifier == 'episode' AND label CONTAINS 'Episode 1' AND label CONTAINS 'First Light' AND label CONTAINS 'lantern shop' AND label CONTAINS 'min'")).firstMatch.waitForExistence(timeout: 10))
+        sleep(3)
+        shot("31b-cards")
         app.buttons["episode"].firstMatch.tap()
         let now = app.buttons["next-play"].firstMatch, cancel = app.buttons["next-cancel"].firstMatch
         XCTAssert(app.buttons["play"].waitForExistence(timeout: 10))
@@ -249,6 +252,7 @@ import XCTest
         XCTAssertEqual(app.staticTexts["subtitle"].label, "This line belongs to the second episode.")
         XCTAssertFalse(now.exists)
         shot("33-second")
+        sleep(11)  // less than ten seconds would not count as started
         close(app)
         XCTAssert(app.buttons["play"].waitForExistence(timeout: 10))
         for _ in 0..<3 { app.navigationBars.buttons.element(boundBy: 0).tap(); sleep(1) }
@@ -257,6 +261,9 @@ import XCTest
         app.buttons["Done"].tap()
         app.buttons.matching(NSPredicate(format: "identifier == 'item' AND label CONTAINS 'Paper Lanterns' AND label CONTAINS '3 episodes'")).firstMatch.tap()
         app.buttons["season"].firstMatch.tap()
+        XCTAssert(app.buttons.matching(NSPredicate(format: "identifier == 'episode' AND label CONTAINS 'left of'")).firstMatch.waitForExistence(timeout: 10))
+        sleep(2)
+        shot("33b-cards")
         app.buttons["episode"].firstMatch.tap()
         XCTAssert(app.buttons["play"].waitForExistence(timeout: 10))
         app.buttons["play"].tap()
@@ -267,6 +274,23 @@ import XCTest
         settings(app)
         turn(app, on: true)
         app.buttons["Done"].tap()
+        // From “Continue watching” to any other episode of the series
+        app.buttons.matching(NSPredicate(format: "identifier == 'continue' AND label CONTAINS 'Paper Lanterns'")).firstMatch.tap()
+        XCTAssert(app.buttons["all-episodes"].waitForExistence(timeout: 10))
+        shot("34-from-continue")
+        app.buttons["all-episodes"].tap()
+        XCTAssert(app.buttons.matching(NSPredicate(format: "identifier == 'episode' AND label CONTAINS 'The Crossing'")).firstMatch.waitForExistence(timeout: 10))
+        app.buttons["seasons"].tap()
+        app.buttons["Season 2"].firstMatch.tap()
+        let other = app.buttons.matching(NSPredicate(format: "identifier == 'episode' AND label CONTAINS 'Home Again'")).firstMatch
+        XCTAssert(other.waitForExistence(timeout: 10))
+        sleep(2)
+        shot("35-season-2")
+        other.tap()
+        XCTAssert(app.buttons["play"].waitForExistence(timeout: 10))
+        XCTAssert(app.staticTexts["Home Again"].exists)
+        XCTAssertFalse(app.buttons["all-episodes"].exists)  // going back is enough
+        for _ in 0..<3 { app.navigationBars.buttons.element(boundBy: 0).tap(); sleep(1) }
     }
     private func turn(_ app: XCUIApplication, on: Bool) {
         let s = app.switches["next"].firstMatch, want = on ? "1" : "0"

@@ -29,6 +29,9 @@ for n in "Season 1/S01E01 First Light" "Season 1/S01E02 The Crossing" "Season 2/
 # A first episode that ends soon, and subtitles for the one after it
 P="$W/tv/Paper Lanterns/Season 1"; rm "$P/S01E01 First Light.mp4"; ffmpeg -v error -i "$W/card.mp4" -t 8 -c copy -movflags +faststart "$P/S01E01 First Light.mp4"
 printf '1\n00:00:00,000 --> 00:00:58,000\nThis line belongs to the second episode.\n' > "$P/S01E02 The Crossing.en.srt"
+# The second has a picture of its own. The server takes a frame from the others.
+art "$P/S01E02 The Crossing-thumb.jpg" 0x12355b 0xe08e45
+echo '<episodedetails><title>First Light</title><plot>Mara opens the lantern shop before dawn and finds a letter that was never meant for her. By the evening the whole harbour knows what it says.</plot></episodedetails>' > "$P/S01E01 First Light.nfo"
 # One film with its cover and subtitles stored inside it
 art "$W/cover.jpg" 0x3b1c5a 0xf08a5d; printf '1\n00:00:00,000 --> 00:00:58,000\nThis line is stored inside the film.\n' > "$W/in.srt"
 rm "$W/media/Films/Copper Hill (1987).mp4"; ffmpeg -v error -i "$W/card.mp4" -i "$W/in.srt" -i "$W/cover.jpg" -map 0 -map 1 -map 2 -c copy -c:s mov_text -metadata:s:s:0 language=eng -disposition:v:1 attached_pic -movflags +faststart "$W/media/Films/Copper Hill (1987).mp4"
@@ -40,7 +43,7 @@ openssl req -x509 -newkey rsa:2048 -nodes -keyout "$W/k.pem" -out "$W/c.pem" -da
 mkdir "$W/posters"; art "$W/posters/0.jpg" 0x12355b 0xe08e45; art "$W/posters/1.jpg" 0x4a1942 0x7fb7be; art "$W/posters/2.jpg" 0x2d6a4f 0xf4d35e
 python3 scripts/standin-tv.py 42427 "$W/c.pem" "$W/k.pem" "$W/posters" & WEB=$!
 L=https://localhost:42427; env -u OMDB_API_KEY ./build/zest-registration --data "$W/central.db" --cert "$W/c.pem" --key "$W/k.pem" --port 42426 --upstream-ca "$W/c.pem" --tvmaze $L --wikipedia $L --wikidata $L --commons $L --web-pause 0 > "$OUT/central.log" 2>&1 & CENTRAL=$!
-./build/zestd --data-dir "$W/data" run --port 42429 --admin-port 42428 --admin-local-only --metadata-url https://127.0.0.1:42426 --metadata-ca "$W/c.pem" --metadata-pause 50 > "$OUT/server.log" 2>&1 & SERVER=$!
+./build/zestd --data-dir "$W/data" run --convert --convert-pause 500 --port 42429 --admin-port 42428 --admin-local-only --metadata-url https://127.0.0.1:42426 --metadata-ca "$W/c.pem" --metadata-pause 50 > "$OUT/server.log" 2>&1 & SERVER=$!
 # Another server, on another port, to be added by its address.
 Z2() { ./build/zestd --data-dir "$W/data2" "$@"; }
 mkdir "$W/second"; ln "$W/card.mp4" "$W/second/Another House (2011).mp4"; CODE2=$(echo tester@example.com | Z2 setup --type films --media "$W/second" | sed -n 's/.*Private code: //p')
@@ -57,6 +60,7 @@ api profiles '{"name":"Kids","age":8,"restricted":false,"libraries":[],"history"
 ( while sleep 0.5; do for z in Z Z2; do ID=$($z devices | awk '$2=="pending"{print $1}' | head -1); if [ -n "$ID" ]; then sleep 3; $z devices >> "$OUT/server.log"; $z approve "$ID" >> "$OUT/server.log"; fi; done; done ) & APPROVER=$!
 TEST_RUNNER_ZEST_PART="${PART:-}" TEST_RUNNER_ZEST_SECOND="127.0.0.1:42431" TEST_RUNNER_ZEST_CODE2="$CODE2" TEST_RUNNER_ZEST_CODE="$CODE" TEST_RUNNER_ZEST_EMAIL=tester@example.com xcodebuild test-without-building "${BUILD[@]}" -test-timeouts-enabled YES -maximum-test-execution-time-allowance 900 -resultBundlePath "$OUT/result.xcresult"
 xcrun xcresulttool export attachments --path "$OUT/result.xcresult" --output-path "$OUT/shots" >/dev/null
+[ "$(sqlite3 "$W/data/library.db" "SELECT count(*) FROM frame WHERE length > 5 AND length(data) > 1000")" -ge 3 ] || { echo "The server took no pictures from the episodes"; exit 1; }
 # The poster chosen from the simulator's photos is on the server, and did not go to the service.
 [ -n "${PART:-}" ] || [ "${PLATFORM:-iOS}" = tvOS ] || [ "$(sqlite3 "$W/data/library.db" "SELECT count(*) FROM poster JOIN picture USING(ref) WHERE ref LIKE 'own%'")" = 1 ] || { echo "The person's own poster is not on the server"; exit 1; }
 echo "Passed. Screenshots: $OUT/shots"
