@@ -5,6 +5,7 @@ The text in App Store Connect, for iPhone, iPad and Apple TV.
 | | |
 |---|---|
 | Name | Zest by ZestDeck |
+| Version | 0.1.4, which needs a server from 0.1.4 or later |
 | Subtitle | Your films, from your server |
 | Bundle ID | `com.zestdeck.zest` |
 | Category | Entertainment, then Photo & Video |
@@ -57,6 +58,5 @@ To try it: install the server on a Mac or Ubuntu computer with the command in th
 - Which countries it is sold in, and whether the rights to show online film details and posters are in order
 - The review contact's name, phone number and email, entered on the website and not kept here
 - A test server Apple can reach
-- The version number. The listing says 0.1.3, but the app now needs a server newer than 0.1.3, so both should go out together as the next version
 - The export questions about encryption. Zest has its own protocol, built from standard algorithms
 - The age rating and app privacy answers
