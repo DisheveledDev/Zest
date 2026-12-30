@@ -126,4 +126,4 @@ jobs:
       - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Zest ${GITHUB_REF_NAME#v}" --generate-notes --notes "$NOTES" dist/*
         env:
           GH_TOKEN: ${{ github.token }}
-          NOTES: `zest-webos.ipk` and `zest-roku.zip` are early apps for LG and Roku TVs. Nobody has tried them on a real TV yet. `tv/README.md` says how to install them.
+          NOTES: '`zest-webos.ipk` and `zest-roku.zip` are early apps for LG and Roku TVs. Nobody has tried them on a real TV yet. `tv/README.md` says how to install them.'
