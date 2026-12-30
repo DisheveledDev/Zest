@@ -24,7 +24,9 @@ import ZestKit
 
 @MainActor @Observable final class AppModel {
     enum Stage: Equatable { case setup, waiting(String?), confirming(String, alone: Bool), profiles, library }
+    enum HomeTab: Hashable { case library, categories, search, settings }  // the last two are tabs only on Apple TV
     private(set) var stage = Stage.setup
+    var tab = HomeTab.library
     private(set) var shelves: [Shelf] = []
     private(set) var profiles: [Profile] = []
     private(set) var unidentified = 0
@@ -127,6 +129,7 @@ import ZestKit
                 try await client.use(all[0])
                 guard client === self.client else { return }
                 profile = all[0]
+                openFirstTab()
             } else {
                 let got = try await client.profiles()
                 guard client === self.client else { return }
@@ -134,9 +137,7 @@ import ZestKit
                 if let p = got.profiles.first(where: { $0.id == profile?.id }), p != profile { profile = p }  // changed on the server since it was chosen
             }
             let l = try await client.list()
-            let groups = byCategory ? try? await client.categories() : nil
             guard client === self.client else { return }
-            categories = groups
             items = Dictionary(l.items.map { ($0.id, $0) }) { a, _ in a }
             going = l.continue.compactMap { items[$0] }
             unidentified = l.unidentified
@@ -145,6 +146,9 @@ import ZestKit
             index = SearchIndex(shelves)
             posterRound += 1
             problem = nil
+            // Afterwards, so that the library need not wait for them.
+            let who = profile?.id
+            if hasCategories, let groups = try? await client.categories(), client === self.client, who == profile?.id { categories = groups }
         } catch ZestError.chooseProfile { if client === self.client { await switchProfile() } } catch is CancellationError {} catch { if !Task.isCancelled, client === self.client { shelves = []; problem = Self.describe(error) } }
     }
     private func done(_ c: ZestClient) { if c === client { jobs = max(0, jobs - 1) } }
@@ -155,6 +159,7 @@ import ZestKit
         guard client === self.client else { return nil }
         clearLibrary()
         profile = p
+        openFirstTab()
         stage = .library
         return nil
     }
@@ -171,9 +176,14 @@ import ZestKit
             if client === self.client { profiles = all; problem = nil }
         } catch { if client === self.client { problem = Self.describe(error) } }
     }
-    private func clearLibrary() { unidentified = 0; shelves = []; index = SearchIndex([]); going = []; items = [:]; titles = [:]; categories = nil; posters.clear() }
+    private func clearLibrary() { unidentified = 0; shelves = []; index = SearchIndex([]); going = []; items = [:]; titles = [:]; categories = nil; tab = .library; posters.clear() }
     func title(_ item: String) -> Title? { titles[item] }
-    var byCategory: Bool { let own = profile?.layout ?? ""; return (own.isEmpty ? usualLayout : own) == "categories" }
+    /// Servers up to 0.1.2 cannot group videos.
+    var hasCategories: Bool { profile?.layout != nil }
+    private func openFirstTab() {
+        let own = profile?.layout ?? ""
+        if tab == .library, hasCategories, (own.isEmpty ? usualLayout : own) == "categories" { tab = .categories }
+    }
     /// The language subtitles start in, or empty for none. The profile’s choice comes before this device’s.
     var subtitles: String { switch profile?.subtitles ?? "" { case "": deviceSubtitles; case "off": ""; case let l: l } }
     /// Kept with the profile, where the server can, and on this device for the servers that cannot.
@@ -190,7 +200,7 @@ import ZestKit
         profile = p
         Task {
             do { try await client.choose(audio: audio, subtitles: said, layout: layout) } catch { if client === self.client { problem = Self.describe(error) } }
-            if layout != nil || problem != nil { await refresh() }
+            if problem != nil { await refresh() }
         }
     }
     /// The latest copy of an item, with where this profile stopped.

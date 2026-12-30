@@ -26,7 +26,7 @@ target_include_directories(zestcore PUBLIC core/include)
 target_include_directories(zestcore SYSTEM PUBLIC third_party)
 target_link_libraries(zestcore PUBLIC OpenSSL::Crypto)
 
-set(embedded third_party/eff/words.txt third_party/passwords/common.txt assets/brand/zest-logo.png assets/brand/SpaceGrotesk.ttf
+set(embedded third_party/eff/words.txt third_party/passwords/common.txt assets/brand/zestdeck-logo.png assets/brand/SpaceGrotesk.ttf
   server/web/index.html server/web/app.js server/web/strings.js server/web/style.css)
 list(TRANSFORM embedded PREPEND ${CMAKE_SOURCE_DIR}/)
 add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/assets.cpp DEPENDS ${embedded} cmake/embed.cmake VERBATIM

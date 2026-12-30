@@ -1,0 +1,347 @@
+# Zest protocol, version 2
+
+Status: **draft, 2026-12-30. The main decisions are made. Nothing here is built yet.** [Version 1](PROTOCOL.md) is what Zest 0.1.3 uses.
+
+Version 2 replaces the connection between an app and a home server. It is ordinary HTTP with encrypted JSON, so it also suits webOS and, with a simpler kind of pairing, Roku. The registration service gains one way of asking, for Roku, and otherwise stays as it is.
+
+## In short
+
+1. The email and private code find the server and start pairing. They protect nothing after that.
+2. Someone approves the device, and it gets a random number and a random 256-bit secret of its own.
+3. Every later request is encrypted with keys made from that secret. If the server can open it, it answers. If not, it refuses, always in the same way.
+
+The secret is sent once, inside the encrypted pairing, and never again. The design does not rely on being kept secret: everything needed to attack it is in this document and the [worked examples](protocol-2-examples.json).
+
+## Decisions
+
+Made on 2026-12-30.
+
+| | Decision | What it means |
+|---|---|---|
+| 1 | Version 1 is removed, not kept beside this | No app has been released. Existing devices pair once more. Servers keep their email, code and libraries |
+| 2 | Devices no longer have separate signing keys | The secret proves both sides, which makes TV apps much simpler. The cost: someone who steals the server's files could also pretend to be its devices |
+| 3 | A Roku's one-time code is 20 letters and digits | 100 bits, and about the most that is manageable with a remote |
+| 4 | A Roku may connect from outside the home | It gets an address record of its own. See [Roku away from home](#roku-away-from-home) |
+| 5 | Whether Roku ships is decided after the prototype | It depends on whether the video key can stay inside the TV. See [Roku](#roku) |
+
+## What each attacker gets
+
+| Attacker | Gets | Does not get |
+|---|---|---|
+| Watches or records the network | Addresses, times, sizes, and which requests come from the same device | Titles, video, email, code. Guessing the code later does not help |
+| Knows the email and guesses codes over the internet | One guess for each attempt, a few an hour. A right guess shows the server's address and lets a device ask for approval | Titles or video, until someone approves the device. If approval is automatic, a right guess gets in |
+| Pretends to be the server while someone is pairing at home | A way to test guesses of the code offline | The device, unless it finds the code at once **and** the person confirms a number that does not match |
+| Steals the registration service's database | Can test guesses offline for an email it knows. An easy code then gives away the server's address. A Roku's record cannot be guessed | Anything on the server |
+| Steals one paired device | What that device could see, until it is removed | Other devices' traffic, or this one's earlier sessions |
+| Steals the server's files | Everything on the server, and it can pose as the server or its devices | Recorded sessions |
+| Has a large quantum computer, later | Nothing more. Each key exchange has a post-quantum half, and the rest uses only AES and SHA-256 | |
+
+Two improvements on version 1:
+
+- Today, anyone who can reach the server can start pairing and take away something to test guesses against. Here the **device proves the code first**, so a wrong guess learns only that it was wrong.
+- Today every device shares one access key, and a signing key tells them apart. Here each secret belongs to one device.
+
+An easy private code stays the owner's choice. Zest warns and never refuses.
+
+## Notation
+
+As version 1. `LP(x)` is a 4-byte big-endian length, then `x`. `A(a, b, ...)` is each one's `LP`, joined. `H(...)` is SHA-256 of `A(...)`. `||` joins bytes. `u64` is 8 bytes, big endian. HKDF is HKDF-SHA-256, and `Expand` gives 32 bytes unless it says otherwise. Labels are ASCII, and binary values in JSON are standard base64.
+
+Encryption is AES-GCM with a 16-byte tag at the end. `nonce(n)` is 4 zero bytes, then `u64 n`. "Zero nonce" is 12 zero bytes, used only with a key that encrypts once. JSON is padded with spaces to a power of two, at least 256 bytes, before encryption.
+
+There are two kinds of device. The server remembers which kind each one is and refuses the other, so nobody can talk a device down to the simpler one.
+
+| Kind | `alg` | For |
+|---|---|---|
+| Full | `X25519-MLKEM768/AES-256-GCM` | iPhone, iPad, Apple TV, webOS |
+| Basic | `PSK/AES-128-GCM` | Roku |
+
+## HTTP
+
+HTTP/1.1 on TCP port 42420. The addresses are plain `http://`, because the messages carry their own encryption. A home server cannot get a certificate that a TV would trust without a central service naming every home.
+
+| Request | For |
+|---|---|
+| `POST /v2/pair` | Pairing |
+| `POST /v2/session` | Starting a session |
+| `POST /v2/message` | Everything else, answered in JSON |
+| `POST /v2/media` | Video, posters and subtitles, answered in encrypted bytes |
+
+- The body is always JSON. The device number is in the body rather than a header, so that a web-based TV need not ask permission before each request.
+- `Content-Length` is required, and chunked requests are refused. Headers may be 8 KiB. Bodies may be 64 KiB, or 2 MiB for `/v2/message` and `/v2/media` when `sid` is a session in use.
+- A device may keep connections open and use up to 6 at once.
+- `Access-Control-Allow-Origin: *` is sent, because a web-based TV needs it. It is safe here: there are no cookies, and a web page without a secret can do nothing.
+- Nothing reads `Host`, `Origin` or cookies.
+
+### Refusals
+
+Anything that cannot be opened, is unknown, repeated, badly formed or for the wrong kind of device gets the same answer:
+
+```
+HTTP/1.1 403 Forbidden
+{"v":2,"error":"refused"}
+```
+
+- For an unknown device or session the server still tries to decrypt, with a random key, so that the time taken says little.
+- `429` means too many attempts from this address. It is decided before looking at the contents.
+- Errors in a request that did open, such as `not_found`, are inside the encrypted reply with status 200.
+- **A refusal is not proof.** Anyone on the network can forge one. An app that gets one starts a new session, once. If that is refused too, it says it cannot connect. It never deletes its secret because of a refusal.
+
+## Keys from the email and code
+
+As version 1, so nobody has to enter them again:
+
+```
+root        = Argon2id(code, salt = SHA-256("zest-v1" || email), t=3, m=64 MiB, p=1, 32 bytes)
+prk         = HKDF-Extract("zest/1 root", root)
+lookup_id   = Expand(prk, "zest/1 lookup")
+record_key  = Expand(prk, "zest/1 record")
+pairing_key = Expand(prk, "zest/1 pairing")
+pair_key    = Expand(pairing_key, "zest/2 pair")       new
+```
+
+The first two find the server, exactly as now. Only `pair_key` is new, and the server can make it from what it already keeps.
+
+## Pairing a full device
+
+```
+device                                            server
+  |  start: x, ek, commit                           |
+  |------------------------------------------------>|
+  |  pair, x, ct, nonce                             |   nothing here depends on the code
+  |<------------------------------------------------|
+  |  proof: {nonce, name, kind}, encrypted          |
+  |------------------------------------------------>|   opens only if the code is right
+  |  {status: pending}                              |   both now show the same number
+  |<------------------------------------------------|
+  |  {do: wait}                                     |   someone approves
+  |------------------------------------------------>|
+  |  {status: approved, device, secret}             |
+  |<------------------------------------------------|
+```
+
+**Start.** `{v: 2, alg, x, ek, commit}`: a new X25519 key, a new ML-KEM-768 key, and `commit = H("zest/2 commit", nonce_c)` for a random 32-byte `nonce_c`.
+
+**Reply.** `{v: 2, pair, x, ct, nonce}`: a random 16-byte ID for this pairing, the server's new X25519 key, the ML-KEM ciphertext, and a random 32-byte `nonce_s`.
+
+```
+th     = H("zest/2 pair transcript", alg, x_c, ek, commit, pair, x_s, ct, nonce_s)
+prk    = HKDF-Extract(pair_key, mlkem_secret || x25519_secret)
+k_c    = Expand(prk, "zest/2 pair client" || th)
+k_s    = Expand(prk, "zest/2 pair server" || th)
+number = first 8 bytes of H("zest/2 number", th, nonce_c), as a number, mod 1,000,000
+```
+
+**Later requests.** `{v: 2, pair, seq, payload}`, with `seq` counting from 0. Key `k_c`, `nonce(seq)`, AAD `A("zest/2 pair", pair, u64 seq)`.
+**Later replies.** `{v: 2, seq, n, payload}`, where `n` counts the server's replies from 0. Key `k_s`, `nonce(n)`, AAD `A("zest/2 pair reply", pair, u64 seq, u64 n)`.
+
+1. The first request holds `{nonce, name, kind}`. The server checks `nonce` against `commit`. If it does not open or match, the pairing ends and counts as a wrong guess.
+2. `{do: "wait"}` is answered when something changes, or after 25 seconds. `status` is `pending`, `approved` or `denied`.
+3. `approved` holds `device`, `secret`, `alone`, and the server's `places`, `lookup` and `record` as in version 1. `alone: true` means approval was automatic.
+4. The app asks the person whether the server showed the same number, and saves nothing until they say yes. If they say no, it sends `{do: "forget"}` and the server removes the device.
+5. The device is waiting until its first session starts. One that never starts is removed after 10 minutes.
+
+**Why the number works.** Someone in the middle who knows the code must run two pairings with the same number. The device fixes its `nonce_c` before seeing the server's, and reveals it only after, so neither side can be searched for a match. That leaves one chance in a million for each try, and a person is watching.
+
+**What is not solved.** Someone who poses as the server during pairing receives the device's proof and can test guesses against it offline. A password-authenticated key exchange would close that, but the post-quantum ones are still drafts. When one is a standard, it can replace this section and nothing else.
+
+### Limits
+
+| | Home | Outside |
+|---|---|---|
+| Wrong codes from one address | 5 in 10 minutes | 5 in 10 minutes |
+| Wrong codes altogether | 60 an hour | 30 an hour, then pairing from outside waits |
+| Unfinished pairings | 20, for 30 seconds each | 20, for 30 seconds each |
+| Waiting for approval | 5, for 10 minutes each | 5, for 10 minutes each |
+
+Home and outside are counted apart, so nobody outside can stop pairing at home. Devices already paired are never affected.
+
+At 30 an hour, a random 4-digit code lasts two weeks at most, and a random code of 4 letters and digits about 6 years. People rarely choose at random, so a real one may go much sooner.
+
+## Pairing a basic device
+
+A Roku has AES and SHA-256 but no key exchange, so the secret starts from something typed.
+
+1. In the web admin, someone presses "Add a TV with a one-time code". It shows 20 characters from `ABCDEFGHJKLMNPQRSTUVWXYZ23456789`, in groups of 4. They work once, for 10 minutes.
+2. The person types the code and, if the TV does not find the server, its address.
+3. Both sides ignore spaces, hyphens and capitals, and make:
+
+```
+prk    = HKDF-Extract("zest/2 one-time code", code)
+device = Expand(prk, "zest/2 device", 16 bytes)
+secret = Expand(prk, "zest/2 secret")
+```
+
+4. The device starts a session with them. The reply gives it a new random `device` and `secret`, which it saves instead. The code is then worthless.
+
+There is no approval step and no number to compare: making the code was the approval. The email and private code are not used at all.
+
+A basic device can be paired from outside too, if remote access is on and the person types the server's outside address.
+
+## Sessions
+
+A session starts with one request and lasts until 30 minutes without use, or 24 hours. A device may have 8. The profile in use belongs to the session, so a new session chooses it again.
+
+### Full
+
+Request: `{v: 2, alg, device, x, ek, payload}`, with a new X25519 and ML-KEM-768 key each time.
+Reply: `{v: 2, sid, x, ct, payload}`, with a random 16-byte `sid`.
+
+```
+start   = H("zest/2 start", alg, device, x_c, ek)
+k_start = Expand(HKDF-Extract("zest/2 start", secret), "zest/2 start" || start)
+th      = H("zest/2 session transcript", start, sid, x_s, ct)
+prk     = HKDF-Extract(secret, mlkem_secret || x25519_secret)
+k_c     = Expand(prk, "zest/2 session client" || th)
+k_s     = Expand(prk, "zest/2 session server" || th)
+k_r     = Expand(prk, "zest/2 session reply" || th)
+```
+
+- The request's payload is `{}`, with key `k_start`, zero nonce and AAD `A("zest/2 start", start)`. The server checks it before doing anything slow.
+- The reply's payload has the server's current `places`, `lookup` and `record`. Key `k_r`, zero nonce, AAD `A("zest/2 start reply", th)`. If it opens, this is the right server.
+- The session counts as started when the first message opens. A copied start request therefore gets an attacker nothing, and cannot push out a session in use.
+
+Both sides throw the exchange keys away at once. That is why a secret stolen later does not open earlier sessions.
+
+### Basic
+
+As above, with these changes:
+
+- `nonce`, 32 random bytes, replaces `x`, `ek` and `ct` in both directions. In `start` and `th` it takes the place of `x`, and `ek` and `ct` are empty.
+- `prk = HKDF-Extract(secret, nonce_c || nonce_s)`.
+- `k_start`, `k_c`, `k_s` and `k_r` are 16 bytes.
+- After each session starts, both sides replace the secret: `secret = Expand(secret, "zest/2 next")`. A new one in the reply is used instead, if there is one. The device saves it before its first message. The server keeps the old one until that message opens, then deletes it, so a lost reply does not lock the device out.
+
+Replacing the secret protects sessions recorded before a theft. It does not protect later ones: whoever has the secret can follow it forward until the device is removed.
+
+## Messages
+
+Request to `/v2/message` or `/v2/media`: `{v: 2, sid, seq, payload}`. The payload opens to `{method, params}`.
+
+| | Key | Nonce | AAD |
+|---|---|---|---|
+| Message | `k_c` | `nonce(seq)` | `A("zest/2 message", alg, sid, u64 seq)` |
+| Its reply | `k_s` | `nonce(n)` | `A("zest/2 message reply", alg, sid, u64 seq, u64 n)` |
+| Media request | `k_c` | `nonce(seq)` | `A("zest/2 media", alg, sid, u64 seq)` |
+| Its reply | `k_s` | `nonce(n)` | `A("zest/2 media reply", alg, sid, u64 seq, u64 n)` |
+
+- A JSON reply is `{v: 2, seq, n, payload}`, opening to `{result}` or `{error: {code, message}}`.
+- A media reply is `u64 n || ciphertext`, with nothing in base64. If there is an error instead, the reply is JSON, encrypted as a message reply. `Content-Type` says which.
+- **`seq`** starts at 0 and goes up by one for each request, shared by both addresses. The server takes each number once, and accepts them out of order within the last 1,024, because requests travel on several connections.
+- **`n`** counts the server's replies in this session, so no two are ever encrypted alike.
+- The reply is tied to its request by `seq`. A reply moved to another request does not open.
+- If a reply is lost, the app asks again with a new `seq`. Every method gives the same result when repeated.
+
+Methods, their parameters and their results are the ones in [version 1](PROTOCOL.md), without `id`. `media.read`, `artwork.read` and `subtitle.read` go to `/v2/media`, and everything else to `/v2/message`.
+
+## Playing video
+
+The server never writes a decrypted or encrypted copy to disk. It reads the piece asked for, encrypts it in memory and sends it.
+
+### iPhone, iPad and Apple TV
+
+As now. The app runs a small web server that only the same device can reach, at an address with a random part. Apple's player asks it for part of the file. The app fetches that part with `media.read`, up to 1 MiB at a time, decrypts it and hands it over. This is the "serve the local file portion" idea, but without a file: nothing is left behind on the device.
+
+The app keeps its own HTTP code on Apple's Network framework. That avoids asking Apple for an exception to its rule that apps use HTTPS.
+
+### webOS
+
+The app is a web page. It fetches pieces, decrypts them with the browser's own AES, and feeds them to the player through Media Source Extensions. That player takes short self-contained pieces rather than an ordinary MP4 or MKV file, so the server needs two new methods:
+
+| Method | Parameters | Result |
+|---|---|---|
+| `stream.open` | `item` | `tracks: [{id, kind, codec, language}]`, `pieces`: the length of each in seconds |
+| `stream.read` | `item, track, piece` | A media reply: one piece as fragmented MP4. Piece `-1` is the header |
+
+The pictures and sound are copied, not converted, so quality stays the same and the server does little work. This is the largest new part of the server.
+
+### Roku
+
+Roku's player fetches video itself, so the app cannot decrypt it on the way. The nearest standard format is HLS, with each piece encrypted by AES-128. The server would send the same pieces as for webOS:
+
+1. The app calls `stream.link` through `/v2/message`. The result has a random 256-bit address part, and an AES key for this one playback.
+2. The app gives the player a list of pieces and the key, **both from inside the TV**.
+3. The player fetches encrypted pieces from `GET /v2/hls/<random part>/<track>/<piece>`. They stop working 10 minutes after the last one was fetched.
+
+Step 2 is the uncertain part. If the player insists on fetching the key from the server, anyone on the home network could copy it and watch. HLS encryption also hides video without detecting changes to it. So Roku video would be weaker than the rest even if this works.
+
+Away from home this matters more, because the pieces cross the internet. **If the key cannot stay inside the TV, a Roku must not play video from outside**, whatever is decided about playing it at home. Someone on the way could also damage pieces without the TV noticing, though not choose what they show.
+
+## Finding the server
+
+- **iPhone, iPad and Apple TV:** as now, by Bonjour, saved addresses, then the registration service.
+- **webOS:** the page itself cannot use Bonjour. A small helper that webOS lets apps include may be able to. Otherwise the person types the address once, or the registration service gives it if remote access is on. The service must then also allow requests from web pages.
+- **Roku:** the person types the address if the TV does not find it. After that, `places` in each session keeps it current, and away from home it asks the registration service as below.
+
+### Roku away from home
+
+The other devices find the server with keys made from the email and code. A Roku cannot make those: the calculation is slow on purpose, and the address record uses a kind of encryption it does not list. So each basic device gets **an address record of its own**:
+
+1. When a basic device starts a session, the reply's `lookup` and `record` are a random 32-byte ID and a random 16-byte key, made for that device alone.
+2. While remote access is on, the server registers a record under that ID, beside its usual one, and keeps both up to date. It is signed with a key made for that record only, so the service is not told that the two belong together. It could still guess from their coming from the same address.
+3. The record is `salt (32) || AES-128-GCM(Expand(key, "zest/2 address" || salt, 16 bytes), zero nonce, AAD "zest/2 address", JSON padded to 1,024 bytes)`: the same size and contents as the others.
+4. The Roku asks `POST https://registration.zestdeck.com/v2/locate` with `{v: 2, lookup_id}` and gets `{v: 2, record}`. This is ordinary HTTPS, without the extra encryption other devices use, because a Roku has no key exchange. It gives little away: the ID is random, and only that Roku and the server can open the record. An unknown ID gets a fake record that looks the same, as now.
+5. Removing the Roku stops its record being renewed, and the server registers an empty one in its place.
+
+This has one advantage over the usual way: nothing about it comes from the email or code, so an easy code does not weaken it.
+
+If remote access is off, a Roku outside is refused like any other device.
+
+## The registration service
+
+This is the one public service, so it is secured in the standard way:
+
+- It speaks HTTP/1.1 and listens only inside its own machine. nginx stands in front and handles HTTPS for `registration.zestdeck.com`.
+- The certificate is a public one from Let's Encrypt, made and renewed by certbot. Zest never makes a certificate for it, and no app or home server is told to trust anything special. An invalid certificate is refused.
+- nginx also offers HTTP/2 to anything that asks for it. Nothing depends on that.
+- The messages of version 1 keep their own encryption inside HTTPS, because it is post-quantum and nginx then cannot read them. `/v2/locate`, for Roku, is ordinary HTTPS alone.
+
+Home servers are different: they have no public name to get such a certificate for. That is why their messages carry all the encryption themselves.
+
+## For security testers
+
+Before release:
+
+1. **A test server** on a machine of its own, holding only made-up videos, with a paired device whose keys are published, and a second one whose keys are not.
+2. **Sample records** from the registration service to attack, with codes from 4 characters to 5 words, so people can measure what an easy code costs.
+3. **An OpenAPI description**, and a small example client.
+4. **A `SECURITY.md`** with what is in scope and how to report through https://zestdeck.com/contact.html.
+
+The live registration service and other people's servers are out of scope. Testers can run their own: both programs are in this repository.
+
+### Worked examples
+
+[`protocol-2-examples.json`](protocol-2-examples.json) has every input, key and message for a private code and its address record, a full pairing, a full session, a basic session and a Roku's address record. `scripts/protocol-examples.py` makes it. All of it is made up, and the keys must never be used.
+
+| Check | Value |
+|---|---|
+| Email and code | `tester@example.com`, `lantern harbour velvet` |
+| `lookup_id` | `1x3+6NfhPQ/pa5DqL7ienuTaMkixlf/gZ17lZ48W/5c=` |
+| `pair_key` | `j+IP7JrAxSJ8Mogo5zs0japRQt+8XfLW0SmiDm4IYqg=` |
+| Number shown when pairing | `406724` |
+| One-time code | `K7MQ-2XRD-9TPA-HW4E-C6NV` |
+| `device` made from it | `WPqHOYV3Rzz7P64wi29ziQ==` |
+
+The examples were opened again with Apple's CryptoKit, and their email and code keys match the ones Zest's server makes. That shows the description is complete and consistent. It does not show that the design is secure, which needs an independent review.
+
+## Not yet proven
+
+Each needs a small prototype before the design is final:
+
+| Question | If not |
+|---|---|
+| Does webOS let an app's page use the browser's built-in AES, and is it fast enough for 4K? | Decrypt in the helper, or limit quality |
+| Does ML-KEM in JavaScript run well enough on an older webOS TV? It is needed once a session | Support newer TVs only |
+| Can webOS play the pieces the server makes, with several sound tracks? | Change how they are made |
+| Does Roku's AES-GCM check the tag and accept extra authenticated data? | AES-256-CBC with HMAC-SHA-256, which Roku also lists |
+| Can a Roku play a list and key held on the TV? | No playing from outside, and see decision 5 for the rest |
+
+## Order of work
+
+1. Comments on this document.
+2. webOS and Roku prototypes, kept out of Zest itself.
+3. An independent review of the pairing and session sections.
+4. The server and the Apple apps move to version 2, and version 1 is removed.
+5. The test server and material for testers.
+6. The App Store build.
+7. `stream.open` and `stream.read`, then the webOS app, then Roku.

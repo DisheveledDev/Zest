@@ -19,7 +19,7 @@ struct SettingsView: View {
                 }
                 Button("Add a server", systemImage: "plus") { model.addServer() }.accessibilityIdentifier("add")
             } header: { Text("Servers") }
-            if model.profile?.layout != nil { Section { ProfileChoices(part: .layout) } header: { Text("Layout") } footer: { Text("Library shows rows of posters. Simple Categories shows a few large tiles for your libraries, genres, actors and ratings.") } }
+            if model.profile?.layout != nil { Section { ProfileChoices(part: .layout) } header: { Text("Library and categories") } footer: { Text("Library shows rows of posters. Categories groups the same videos by genre, actor and rating. Both are always at the top of the screen.") } }
             Section {
                 ProfileChoices(part: .languages)
                 Picker("Subtitle size", selection: $size) { ForEach(SubtitleSize.allCases, id: \.self) { Text($0.name).tag($0) } }.pickerStyle(.navigationLink)
@@ -31,7 +31,7 @@ struct SettingsView: View {
             }
             Section {
                 LabeledContent("Version", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
-            } header: { Text("About Zest") } footer: { Text("Zest is free and open source. Your languages and layout are kept with your profile on your server. The other settings stay on this device.") }
+            } header: { Text("About Zest") } footer: { Text("Zest is free and open source. Your languages and first tab are kept with your profile on your server. The other settings stay on this device.") }
         }
         .frame(maxWidth: 1100)
     }

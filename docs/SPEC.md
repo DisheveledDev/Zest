@@ -118,6 +118,8 @@ The server advertises a generic Zest service over Bonjour with a random ID. It n
 
 ## 6. Protocol on port 42420
 
+This section describes version 1, which Zest 0.1.3 uses. [Version 2](PROTOCOL-2.md) will replace it before any app is released **[decided]**: encrypted JSON over ordinary HTTP, with a secret of its own for each device, so that webOS and perhaps Roku can use it too.
+
 ### Transport [proposed]
 
 Length-prefixed frames over TCP, using Network.framework on the client. Frame types are handshake, API message and media chunk.
@@ -150,7 +152,7 @@ Media is sent as encrypted binary chunks under the same session, avoiding the ro
 
 ## 7. Registration service
 
-One central service, `zest-registration`, holds server addresses and the film and TV cache **[decided]**. It runs at `https://registration.zestdeck.com` behind nginx, which picks it out by host name **[decided]**, on a machine shared with other ZestDeck projects **[decided]**. Zest stays free **[decided]**.
+One central service, `zest-registration`, holds server addresses and the film and TV cache **[decided]**. It runs at `https://registration.zestdeck.com` behind nginx, which picks it out by host name **[decided]**, on a machine shared with other ZestDeck projects **[decided]**. The service speaks HTTP/1.1, and its certificate is a public one from Let's Encrypt, made and renewed by certbot, never one of our own **[decided]**. Zest stays free **[decided]**.
 
 The two jobs share a program and database but no data: they use separate tables with nothing linking them, a metadata request that carries an ID is refused, and home servers use a separate connection for each request.
 
@@ -431,8 +433,8 @@ Pages: setup, libraries, metadata matching, profiles, devices and approvals, set
 ## 13. Client
 
 - Swift and SwiftUI, with shared code across iOS, iPadOS and tvOS **[proposed]**.
-- Two layouts **[decided]**. "Library" has a row of posters for each library. "Simple Categories" has large tiles for the libraries, genres, actors, age ratings and the 100 highest rated films. Actors are listed if they are in at least 2 titles, up to 200 of them. The server works the groups out from what the profile may see.
-- The server sets the default layout and each profile can override it **[decided]**. Overrides follow the profile across devices, and so do the languages for sound and subtitles. They can be changed in the app or the web admin.
+- Two tabs, side by side at the top of the app on every device **[decided]**. "Library" has what to continue watching and a row of posters for each library. "Categories" has large tiles for the libraries, genres, actors, age ratings and the 100 highest rated films. Actors are listed if they are in at least 2 titles, up to 200 of them. The server works the groups out from what the profile may see.
+- The server sets which of the two opens first and each profile can override it **[decided]**. The protocol and database call this the layout. Overrides follow the profile across devices, and so do the languages for sound and subtitles. They can be changed in the app or the web admin.
 - Standard features: continue watching, next episode, search, subtitle and audio selection.
 - Playback uses Apple's native player.
 - A device can be paired with several servers, and is connected to one at a time **[decided]**. Settings adds, renames, switches and forgets them. Each has its own Keychain entry, kept on this device only, and the app opens the one used last.
@@ -472,8 +474,8 @@ ZestDeck Limited is the parent organisation, and Zest takes its branding from ht
 | Shapes | 18px card corners, pill-shaped buttons |
 
 - The app and web admin share these values and are dark by default, matching the site.
-- Zest has its own logo in ZestDeck's colours: a play button cut like a slice of orange, inside its peel. "by ZestDeck" appears on the setup and about screens **[decided]**.
-- Logo: `assets/brand/zest-logo.svg`. `scripts/icons.sh` draws every app icon and the tvOS artwork from it. ZestDeck's own logo is `assets/brand/zestdeck-logo.png`.
+- Zest's icon is the ZestDeck Z, shown with the name "Zest". "by ZestDeck" appears on the setup and about screens **[decided]**.
+- Logo: `assets/brand/zestdeck-logo.png` (512 x 512) and `zestdeck-logo-large.png` (860 x 860), both transparent. `scripts/icons.sh` draws every app icon and the tvOS artwork from the large one.
 - Orange is the brand colour, so warnings and errors must also use an icon and wording, not colour alone.
 - All brand files are bundled. Neither the app nor the admin page loads anything from zestdeck.com or a font service at run time.
 - Space Grotesk must be bundled with its own licence text.

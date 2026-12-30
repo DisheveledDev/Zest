@@ -20,34 +20,84 @@ import XCTest
         XCTAssert(app.buttons["same"].waitForExistence(timeout: 30))  // approved, and now asks whether the numbers matched
         shot("2a-same")
         app.buttons["same"].tap()
+        if env["ZEST_PART"] == "store" { return store(app) }
         XCTAssert(app.buttons["profile"].firstMatch.waitForExistence(timeout: 30))
         shot("2b-profiles")
         choose(app, "Everyone", pin: "1111")
         XCTAssert(app.staticTexts["That PIN isn’t right."].waitForExistence(timeout: 10))
         choose(app, "Everyone", pin: "2468")
         if env["ZEST_PART"] == "next" { return nextEpisode(app) }
-        if env["ZEST_PART"] == "layout" { return layout(app) }
+        if env["ZEST_PART"] == "layout" { return try layout(app) }
         if env["ZEST_PART"] != "servers" { library(app); nextEpisode(app) }
         servers(app, env, email)
     }
-    /// Languages and layout, which the server keeps with the profile
-    private func layout(_ app: XCUIApplication) {
+    /// Pictures for the App Store, taken by scripts/store-shots.sh
+    private func store(_ app: XCUIApplication) {
+        let named = { (id: String, text: String) in app.buttons.matching(NSPredicate(format: "identifier == %@ AND label CONTAINS %@", id, text)).firstMatch }
+        XCTAssert(app.buttons["continue"].firstMatch.waitForExistence(timeout: 30))
+        sleep(4)
+        shot("s1-library")
+        let series = app.buttons.matching(NSPredicate(format: "identifier == 'item' AND label CONTAINS 'Paper Lanterns'")).firstMatch
+        for _ in 0..<4 where !series.isHittable { app.swipeUp() }
+        series.tap()
+        if app.buttons["season"].firstMatch.waitForExistence(timeout: 5) { app.buttons["season"].firstMatch.tap() }
+        XCTAssert(app.buttons["episode"].firstMatch.waitForExistence(timeout: 10))
+        sleep(3)
+        shot("s3-season")
+        for _ in 0..<3 where !app.buttons["Options"].firstMatch.exists { app.navigationBars.buttons.element(boundBy: 0).tap(); sleep(1) }
+        app.buttons["Categories"].firstMatch.tap()
+        XCTAssert(named("category", "Genres").waitForExistence(timeout: 10))
+        sleep(3)
+        shot("s4-categories")
+        app.buttons["Library"].firstMatch.tap()
+        named("continue", "The Keeper").tap()
+        XCTAssert(app.buttons["subtitles"].waitForExistence(timeout: 10))
+        app.buttons["subtitles"].tap()
+        app.buttons["English"].firstMatch.tap()
+        sleep(3)
+        shot("s2-film")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        sleep(1)
+        app.buttons["play"].tap()
+        XCTAssert(app.staticTexts["subtitle"].waitForExistence(timeout: 30))
+        sleep(5)  // until the controls fade
+        shot("s5-playing")
+        XCUIDevice.shared.orientation = .portrait
+    }
+    /// The two tabs, languages and which tab opens first, which the server keeps with the profile
+    private func layout(_ app: XCUIApplication) throws {
         XCTAssert(app.buttons["item"].firstMatch.waitForExistence(timeout: 30))
+        // Between the two at the top
+        let genres = app.buttons.matching(NSPredicate(format: "identifier == 'category' AND label CONTAINS 'Genres'")).firstMatch
+        sleep(1)
+        shot("39-library")
+        app.buttons["Categories"].firstMatch.tap()
+        XCTAssert(genres.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["item"].firstMatch.exists)
+        app.buttons["Library"].firstMatch.tap()
+        XCTAssert(app.buttons["item"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(genres.exists)
         settings(app)
         XCTAssert(app.buttons["layout"].waitForExistence(timeout: 10))
         shot("40-settings")
-        for (row, choice) in [("sound", "French"), ("layout", "Simple Categories")] {
+        for (row, choice) in [("sound", "French"), ("layout", "Categories")] {
             app.buttons[row].tap()
-            let c = app.buttons[choice].firstMatch.exists ? app.buttons[choice].firstMatch : app.staticTexts[choice].firstMatch
-            XCTAssert(c.waitForExistence(timeout: 5))
-            for _ in 0..<6 where !c.isHittable { app.swipeUp() }
-            c.tap()
+            sleep(1)
+            // The tab behind the sheet has the same name, and cannot be tapped
+            let named = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@ AND (elementType == %d OR elementType == %d)", choice, XCUIElement.ElementType.button.rawValue, XCUIElement.ElementType.staticText.rawValue))
+            let c = { named.allElementsBoundByIndex.last { $0.isHittable } }
+            for _ in 0..<6 where c() == nil { app.swipeUp() }
+            try XCTUnwrap(c()).tap()
             XCTAssert(app.buttons["layout"].waitForExistence(timeout: 5))
         }
         sleep(1)
         shot("41-chosen")
         app.buttons["Done"].firstMatch.tap()
-        let genres = app.buttons.matching(NSPredicate(format: "identifier == 'category' AND label CONTAINS 'Genres'")).firstMatch
+        // It opens on the one chosen
+        sleep(1)
+        app.terminate()
+        app.launch()
+        choose(app, "Everyone", pin: "2468")
         XCTAssert(genres.waitForExistence(timeout: 10))
         sleep(2)
         shot("42-categories")

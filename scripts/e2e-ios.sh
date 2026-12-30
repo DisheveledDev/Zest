@@ -3,7 +3,7 @@
 # Uses Bonjour, so the server is briefly reachable on the home network.
 # Usage: scripts/e2e-ios.sh [simulator name] [results folder]
 # PLATFORM=tvOS does the same for the Apple TV app: PLATFORM=tvOS scripts/e2e-ios.sh "Apple TV 4K (3rd generation)" build/e2e-tv
-# PART=servers tries only pairing, settings and a second server, which takes about a minute. PART=next tries only going on to the next episode, and PART=layout only languages and Simple Categories.
+# PART=servers tries only pairing, settings and a second server, which takes about a minute. PART=next tries only going on to the next episode, and PART=layout only languages and the Categories tab.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 SIM="${1:-iPhone 17}"; OUT="${2:-build/e2e-ios}"; W=$(mktemp -d)

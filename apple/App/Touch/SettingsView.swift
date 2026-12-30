@@ -30,7 +30,7 @@ struct SettingsView: View {
                     Button("Add a server", systemImage: "plus") { model.addServer() }.foregroundStyle(Color.zestBright).frame(minHeight: 44).accessibilityIdentifier("add")
                 } header: { Text("Servers") } footer: { Text("Tap a server to use it. Zest is connected to one at a time.").foregroundStyle(Color.zestDim) }
                 if model.profile?.layout != nil {
-                    Section { ProfileChoices(part: .layout) } header: { Text("Layout") } footer: { Text("Library shows rows of posters. Simple Categories shows a few large tiles for your libraries, genres, actors and ratings.").foregroundStyle(Color.zestDim) }
+                    Section { ProfileChoices(part: .layout) } header: { Text("Library and categories") } footer: { Text("Library shows rows of posters. Categories groups the same videos by genre, actor and rating. Both are always at the top of the screen.").foregroundStyle(Color.zestDim) }
                 }
                 Section {
                     ProfileChoices(part: .languages)
@@ -52,7 +52,7 @@ struct SettingsView: View {
                 Section {
                     LabeledContent("Version", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
                     Link("Source code on GitHub", destination: URL(string: "https://github.com/DisheveledDev/Zest")!).foregroundStyle(Color.zestBright)
-                } header: { Text("About Zest") } footer: { Text("Zest is free and open source. Your languages and layout are kept with your profile on your server. The other settings stay on this device.").foregroundStyle(Color.zestDim) }
+                } header: { Text("About Zest") } footer: { Text("Zest is free and open source. Your languages and first tab are kept with your profile on your server. The other settings stay on this device.").foregroundStyle(Color.zestDim) }
             }.listRowBackground(Color.zestRaised) }
             .scrollContentBackground(.hidden).background(Color.zestNavy)
             .navigationTitle("Settings").navigationBarTitleDisplayMode(.inline)

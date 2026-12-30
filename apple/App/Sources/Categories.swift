@@ -7,7 +7,7 @@ extension Categories.Kind {
     var name: LocalizedStringResource { switch self { case .genre: "Genres"; case .actor: "Actors"; case .age: "Age ratings"; case .best: "Highest rated" } }
 }
 
-/// The Simple Categories layout: a few large tiles instead of rows of posters.
+/// The Categories tab: a few large tiles instead of rows of posters.
 struct CategoryHome: View {
     @Environment(AppModel.self) private var model
     var body: some View {
@@ -20,7 +20,7 @@ struct CategoryHome: View {
                     if let first = c.list(k).first { CategoryTile(name: Text(k.name), count: nil, title: model.title(first.item), value: k) }
                 }
                 if c.best > 0 { CategoryTile(name: Text(Categories.Kind.best.name), count: c.best, title: nil, value: CategoryPage(kind: .best, name: "")) }
-            }
+            } else if model.loading, !model.shelves.isEmpty { ProgressView().accessibilityLabel(Text("Loading")).frame(maxWidth: .infinity, minHeight: 104) }
         }
     }
 }
@@ -136,7 +136,7 @@ extension View {
     }
 }
 
-/// The languages and layout that go with the profile. Servers up to 0.1.2 do not keep them, so there only subtitles can be chosen, for this device.
+/// The languages and first tab that go with the profile. Servers up to 0.1.2 do not keep them, so there only subtitles can be chosen, for this device.
 struct ProfileChoices: View {
     enum Part { case languages, layout }
     @Environment(AppModel.self) private var model
@@ -158,10 +158,10 @@ struct ProfileChoices: View {
             .pickerStyle(.navigationLink)
         case .layout:
             if let layout = model.profile?.layout {
-                Picker("Layout", selection: Binding { layout } set: { model.choose(layout: $0) }) {
-                    Text(model.usualLayout == "categories" ? "Server’s choice (Simple Categories)" : "Server’s choice (Library)").tag("")
+                Picker("Open first", selection: Binding { layout } set: { model.choose(layout: $0) }) {
+                    Text(model.usualLayout == "categories" ? "Server’s choice (Categories)" : "Server’s choice (Library)").tag("")
                     Text("Library").tag("library")
-                    Text("Simple Categories").tag("categories")
+                    Text("Categories").tag("categories")
                 }
                 .pickerStyle(.navigationLink).accessibilityIdentifier("layout")
             }

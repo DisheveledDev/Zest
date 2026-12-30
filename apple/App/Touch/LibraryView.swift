@@ -62,15 +62,18 @@ struct LibraryView: View {
                 if searching { SearchResults(query: query) } else {
                 LazyVStack(alignment: .leading, spacing: 24) {
                     if let p = model.problem { ProblemLabel(text: p).padding(.horizontal, 16) }
-                    if model.unidentified > 0 { NeedsIdentifyingRow().padding(.horizontal, 16) }
-                    if !model.going.isEmpty { going }
-                    if model.byCategory { CategoryHome().padding(.horizontal, 16) }
-                    else if model.shelves.count == 1 { ShelfGrid(shelf: model.shelves[0]).padding(.horizontal, 16) }
-                    else { ForEach(model.shelves) { section($0) } }
+                    if model.tab == .categories { CategoryHome().padding(.horizontal, 16) }
+                    else {
+                        if model.unidentified > 0 { NeedsIdentifyingRow().padding(.horizontal, 16) }
+                        if !model.going.isEmpty { going }
+                        if model.shelves.count == 1 { ShelfGrid(shelf: model.shelves[0]).padding(.horizontal, 16) }
+                        else { ForEach(model.shelves) { section($0) } }
+                    }
                 }
                 .padding(.vertical, 12)
                 }
             }
+            .id(model.tab)  // each starts at its top
             .background(Color.zestNavy)
             .searchable(text: $query, prompt: Text("Films, series and episodes")).autocorrectionDisabled()
             .overlay {
@@ -79,7 +82,7 @@ struct LibraryView: View {
                 }
             }
             .categoryPages()
-            .navigationTitle(model.shelves.count == 1 && !model.byCategory ? Text(verbatim: model.shelves[0].library.name) : Text("Library"))
+            .navigationTitle(model.tab == .categories ? Text("Categories") : Text("Library")).navigationBarTitleDisplayMode(model.hasCategories ? .inline : .large)
             .navigationDestination(for: Title.self) { t in if t.series { SeriesView(title: t) } else { DetailsView(item: t.first) } }
             .navigationDestination(for: Season.self) { SeasonView(season: $0) }
             .navigationDestination(for: MediaItem.self) { DetailsView(item: $0) }
@@ -92,6 +95,12 @@ struct LibraryView: View {
             }
             .refreshable { await model.refresh() }.task { if model.shelves.isEmpty { await model.refresh() } }
             .toolbar {
+                if model.hasCategories {
+                    ToolbarItem(placement: .principal) {
+                        Picker("Show", selection: Bindable(model).tab) { Text("Library").tag(AppModel.HomeTab.library); Text("Categories").tag(AppModel.HomeTab.categories) }
+                            .pickerStyle(.segmented).frame(minWidth: 210, maxWidth: 320).accessibilityIdentifier("tabs")
+                    }
+                }
                 if model.loading, !model.shelves.isEmpty { ToolbarItem(placement: .topBarTrailing) { ProgressView().accessibilityLabel(Text("Loading your library")) }.sharedBackgroundVisibility(.hidden) }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu("Options", systemImage: "ellipsis") {

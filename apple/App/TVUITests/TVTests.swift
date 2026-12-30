@@ -18,6 +18,18 @@ import XCTest
         XCTAssert(app.buttons["same"].waitForExistence(timeout: 40), "a wrong email or code")
         shot("2-same")
         press(app, app.buttons["same"])
+        if env["ZEST_PART"] == "store" { return store(app) }
+        enterProfile(app)
+        let series = app.buttons.matching(NSPredicate(format: "identifier == 'item' AND label CONTAINS 'Paper Lanterns'")).firstMatch
+        XCTAssert(series.waitForExistence(timeout: 30))
+        sleep(2)
+        shot("4-library")
+        if env["ZEST_PART"] == "layout" { return layout(app) }
+        if env["ZEST_PART"] != "film" { episodes(app, series) }  // PART=film leaves this out
+        film(app)
+        tabs(app)
+    }
+    private func enterProfile(_ app: XCUIApplication) {
         let profile = app.buttons.matching(NSPredicate(format: "identifier == 'profile' AND label CONTAINS 'Everyone'")).firstMatch
         XCTAssert(profile.waitForExistence(timeout: 30))
         sleep(1)
@@ -27,14 +39,6 @@ import XCTest
         XCTAssert(pin.waitForExistence(timeout: 10))
         enter(app, pin, "2468")
         press(app, app.buttons["Continue"].firstMatch)
-        let series = app.buttons.matching(NSPredicate(format: "identifier == 'item' AND label CONTAINS 'Paper Lanterns'")).firstMatch
-        XCTAssert(series.waitForExistence(timeout: 30))
-        sleep(2)
-        shot("4-library")
-        if env["ZEST_PART"] == "layout" { return layout(app) }
-        if env["ZEST_PART"] != "film" { episodes(app, series) }  // PART=film leaves this out
-        film(app)
-        tabs(app)
     }
     private func episodes(_ app: XCUIApplication, _ series: XCUIElement) {
         press(app, series)
@@ -78,10 +82,52 @@ import XCTest
         back(app, until: app.buttons["all-episodes"])
         back(app, until: app.buttons["continue"].firstMatch)
     }
+    /// Pictures for the App Store, taken by scripts/store-shots.sh
+    private func store(_ app: XCUIApplication) {
+        let named = { (id: String, text: String) in app.buttons.matching(NSPredicate(format: "identifier == %@ AND label CONTAINS %@", id, text)).firstMatch }
+        XCTAssert(app.buttons["continue"].firstMatch.waitForExistence(timeout: 30))
+        sleep(5)
+        remote.press(.down)
+        sleep(2)
+        shot("s1-library")
+        press(app, named("continue", "The Keeper"))
+        XCTAssert(app.buttons["subtitles"].waitForExistence(timeout: 10))
+        sleep(3)
+        shot("s2-film")
+        press(app, app.buttons["subtitles"])
+        sleep(1)
+        remote.press(.down)
+        sleep(1)
+        remote.press(.select)
+        sleep(2)
+        press(app, app.buttons["play"])
+        XCTAssert(app.staticTexts["subtitle"].waitForExistence(timeout: 30))
+        sleep(13)  // until the controls fade
+        shot("s5-playing")
+        back(app, until: app.buttons["play"])
+        back(app, until: app.buttons["continue"].firstMatch)
+        press(app, named("continue", "Paper Lanterns"))
+        press(app, app.buttons["all-episodes"])
+        XCTAssert(app.buttons["episode"].firstMatch.waitForExistence(timeout: 10))
+        sleep(3)
+        shot("s3-season")
+        back(app, until: app.buttons["all-episodes"])
+        back(app, until: app.buttons["continue"].firstMatch)
+        for _ in 0..<6 { remote.press(.up); usleep(300_000) }
+        remote.press(.right)
+        go(app, named("category", "Genres"))
+        sleep(3)
+        shot("s4-categories")
+    }
     private func layout(_ app: XCUIApplication) {
+        let genres = app.buttons.matching(NSPredicate(format: "identifier == 'category' AND label CONTAINS 'Genres'")).firstMatch
         for _ in 0..<4 { remote.press(.up); usleep(300_000) }
+        remote.press(.right)
+        XCTAssert(genres.waitForExistence(timeout: 10))
+        sleep(1)
+        shot("19-tab")
         for _ in 0..<2 { remote.press(.right); sleep(1) }
-        for (row, choice) in [("sound", "French"), ("layout", "Simple Categories")] {
+        for (row, choice) in [("sound", "French"), ("layout", "Categories")] {
             press(app, app.buttons[row].firstMatch.exists ? app.buttons[row].firstMatch : app.descendants(matching: .any)[row].firstMatch)
             sleep(2)
             shot("20-" + row)
@@ -91,9 +137,10 @@ import XCTest
             sleep(2)
         }
         shot("21-settings")
-        for _ in 0..<14 { remote.press(.up); usleep(200_000) }
-        for _ in 0..<2 { remote.press(.left); sleep(1) }
-        let genres = app.buttons.matching(NSPredicate(format: "identifier == 'category' AND label CONTAINS 'Genres'")).firstMatch
+        // It opens on the one chosen
+        app.terminate()
+        app.launch()
+        enterProfile(app)
         XCTAssert(genres.waitForExistence(timeout: 10))
         sleep(2)
         shot("22-categories")
@@ -134,8 +181,8 @@ import XCTest
     }
     private func tabs(_ app: XCUIApplication) {
         for _ in 0..<4 { remote.press(.up); usleep(300_000) }
-        remote.press(.right)
-        sleep(2)
+        for _ in 0..<2 { remote.press(.right); sleep(1) }  // past Categories
+        sleep(1)
         remote.press(.down)
         sleep(1)
         shot("13a-search")

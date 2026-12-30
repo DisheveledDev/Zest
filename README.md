@@ -1,4 +1,4 @@
-<img src="assets/brand/zest-logo.svg" alt="" width="96">
+<img src="assets/brand/zestdeck-logo.png" alt="" width="96">
 
 # Zest
 
@@ -58,7 +58,7 @@ In the app, enter the same email and private code. The app shows a six-digit num
 - **Looks up posters, summaries, casts and episode names**, for the libraries where you allow it. Home videos are never looked up.
 - **Plays MP4, MOV and most MKV files as they are**, with no loss of quality. The app repackages MKV on your device as it plays.
 - **Converts the rest** to something Apple devices can play, for the libraries where you turn that on. The original is deleted, but only after the new copy has been read from start to finish and compared with it.
-- **Two layouts.** Library shows rows of posters. Simple Categories shows a few large tiles for your libraries, genres, actors and ratings. You set the usual one, and each profile can choose its own.
+- **Library and Categories.** Two tabs at the top of the app. Library shows rows of posters. Categories shows large tiles for your libraries, genres, actors and ratings. You choose which opens first, and each profile can choose its own.
 - **Shows a season as large cards**, with a picture, the length, a summary and how far you've got. The server takes the picture from the middle of an episode that has none. When an episode ends, the next one can start by itself.
 - **Profiles for everyone at home**, each with its own place in every video and its own languages for sound and subtitles. A profile can have a PIN, an age limit and a list of libraries it can see, and the server enforces them.
 - **Lets you fix anything it got wrong** in the app: the title, season, episode and poster, including a poster from your own photos.
@@ -179,7 +179,7 @@ Details come from [OMDb](https://www.omdbapi.com) and [TVmaze](https://www.tvmaz
 
 ## Using the server
 
-The web admin is at port 42421 of the server, for example `https://localhost:42421`. Each library has an Edit button for its name, type, folders and choices, and each profile has one for its PIN, limits, languages and layout. Settings has the usual layout, automatic approval, remote access, the private code and the admin password.
+The web admin is at port 42421 of the server, for example `https://localhost:42421`. Each library has an Edit button for its name, type, folders and choices, and each profile has one for its PIN, limits, languages and which tab opens first. Settings has the usual layout, automatic approval, remote access, the private code and the admin password.
 
 If converting says it can't find FFmpeg, install it with `brew install ffmpeg` on a Mac or `sudo apt install ffmpeg` on Ubuntu.
 
@@ -239,7 +239,7 @@ python3 tests/remote_test.py build/zest-registration build/zestd build/zest_regi
 
 Add `-DPQ_ROOT=/path/to/postgresql` to test the registration service on PostgreSQL, or `-DZEST_SANITIZE=address,undefined` to look for memory errors.
 
-`PART=layout`, `PART=next` or `PART=servers` before `scripts/e2e-ios.sh` runs one part of the app's test. `scripts/icons.sh` draws the app icons again after a change to `assets/brand/zest-logo.svg`.
+`PART=layout`, `PART=next` or `PART=servers` before `scripts/e2e-ios.sh` runs one part of the app's test. `scripts/icons.sh` draws the app icons again after a change to `assets/brand/zestdeck-logo-large.png`.
 
 ### Releases
 

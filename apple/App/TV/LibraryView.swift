@@ -57,11 +57,13 @@ struct LibraryView: View {
     @Environment(\.scenePhase) private var phase
     @State private var query = ""
     var body: some View {
+        @Bindable var model = model
         NavigationStack {
-            TabView {
-                Tab("Library", systemImage: "film") { shelves }
-                Tab("Search", systemImage: "magnifyingglass", role: .search) { search }
-                Tab("Settings", systemImage: "gearshape") { SettingsView() }
+            TabView(selection: $model.tab) {
+                Tab("Library", systemImage: "film", value: AppModel.HomeTab.library) { home { rows } }
+                if model.hasCategories { Tab("Categories", systemImage: "square.grid.2x2", value: AppModel.HomeTab.categories) { home { CategoryHome() } } }
+                Tab("Search", systemImage: "magnifyingglass", value: AppModel.HomeTab.search, role: .search) { search }
+                Tab("Settings", systemImage: "gearshape", value: AppModel.HomeTab.settings) { SettingsView() }
             }
             .background(Color.zestNavy)
             .categoryPages()
@@ -82,25 +84,28 @@ struct LibraryView: View {
         }
         .task(id: phase) { if phase == .active { await model.refresh() } }  // there is no pulling down on a TV
     }
-    private var shelves: some View {
+    @ViewBuilder private var rows: some View {
+        if !model.going.isEmpty { CardRow(name: Text("Continue watching")) { ForEach(model.going) { VideoCardLink(item: $0) } } }
+        ForEach(model.shelves) { s in
+            CardRow(name: Text(verbatim: s.library.name)) {
+                ForEach(s.titles.prefix(20)) { TitleCardLink(title: $0) }
+                if s.titles.count > 20 {
+                    NavigationLink(value: s) {
+                        Text("See all").font(.zest(34).weight(.medium)).foregroundStyle(Color.zestInk).frame(width: 250, height: 375).background(Color.zestSlate, in: .rect(cornerRadius: 12)).hoverEffect(.highlight)
+                    }
+                    .buttonStyle(.borderless).accessibilityLabel(Text("See all in \(s.library.name)"))
+                }
+            }
+        }
+    }
+    private func home(@ViewBuilder _ content: () -> some View) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 40) {
                 if let p = model.problem {
                     ProblemLabel(text: p)
                     Button("Try again") { Task { await model.refresh() } }.buttonStyle(ZestButton(wide: false))
                 }
-                if !model.going.isEmpty { CardRow(name: Text("Continue watching")) { ForEach(model.going) { VideoCardLink(item: $0) } } }
-                if model.byCategory { CategoryHome() } else { ForEach(model.shelves) { s in
-                    CardRow(name: Text(verbatim: s.library.name)) {
-                        ForEach(s.titles.prefix(20)) { TitleCardLink(title: $0) }
-                        if s.titles.count > 20 {
-                            NavigationLink(value: s) {
-                                Text("See all").font(.zest(34).weight(.medium)).foregroundStyle(Color.zestInk).frame(width: 250, height: 375).background(Color.zestSlate, in: .rect(cornerRadius: 12)).hoverEffect(.highlight)
-                            }
-                            .buttonStyle(.borderless).accessibilityLabel(Text("See all in \(s.library.name)"))
-                        }
-                    }
-                } }
+                content()
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }

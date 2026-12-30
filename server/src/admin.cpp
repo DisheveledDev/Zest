@@ -253,7 +253,7 @@ class Admin {
   static Response page(const std::string& path) {
     static const std::map<std::string, std::pair<const char*, const char*>> files{
         {"/", {"index.html", "text/html; charset=utf-8"}}, {"/app.js", {"app.js", "text/javascript; charset=utf-8"}}, {"/strings.js", {"strings.js", "text/javascript; charset=utf-8"}},
-        {"/style.css", {"style.css", "text/css; charset=utf-8"}}, {"/logo.png", {"zest-logo.png", "image/png"}}, {"/font.ttf", {"SpaceGrotesk.ttf", "font/ttf"}}};
+        {"/style.css", {"style.css", "text/css; charset=utf-8"}}, {"/logo.png", {"zestdeck-logo.png", "image/png"}}, {"/font.ttf", {"SpaceGrotesk.ttf", "font/ttf"}}};
     auto f = files.find(path);
     if (f == files.end()) throw Refuse{404, "not_found"};
     return {200, f->second.second, assetText(f->second.first), ""};
