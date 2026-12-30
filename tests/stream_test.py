@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Cuts small films into the pieces TVs are given, and checks with FFmpeg that nothing is lost or moved. Usage: stream_test.py ZEST_STREAM_TOOL"""
-import concurrent.futures, json, os, pathlib, random, shutil, subprocess, sys, tempfile
+import concurrent.futures, json, os, pathlib, random, re, shutil, struct, subprocess, sys, tempfile
 tool = os.path.abspath(sys.argv[1]); checks = 0
 if not shutil.which("ffmpeg") or not shutil.which("ffprobe"): print("skipped: needs ffmpeg"); sys.exit(77)
 encoders = subprocess.run(["ffmpeg", "-hide_banner", "-encoders"], capture_output=True, text=True).stdout
@@ -14,9 +14,22 @@ def ff(*a):
 def packets(f, which):
     r = run("ffprobe", "-v", "error", "-select_streams", which, "-show_packets", "-show_data_hash", "md5", "-show_entries", "packet=pts_time,dts_time,duration_time,flags,data_hash", "-of", "json", f)
     ok(r.returncode == 0 and not r.stderr, f"{f} can be read: {r.stderr[-300:]}"); return json.loads(r.stdout)["packets"]
-def frames(f, which="0:v:0"):  # what each picture looks like and when it is shown
+def moans(err): return {re.sub(r"0x[0-9a-f]+", "", l) for l in (err if isinstance(err, str) else err.decode()).splitlines() if l.strip()}
+def boxes(b, path):  # every box with this path, such as moof/traf/trun
+    at = 0
+    while at + 8 <= len(b):
+        n, name = struct.unpack(">I4s", b[at:at + 8]); ok(8 <= n <= len(b) - at, f"box {name} fits")
+        if name.decode("latin1") == path[0]: yield from boxes(b[at + 8:at + n], path[1:]) if len(path) > 1 else [b[at + 8:at + n]]
+        at += n
+def lengths(b):  # in seconds, as the file gives them. FFmpeg 6 leaves them out of its answers for files in fragments.
+    h = next(boxes(b, ["moov", "trak", "mdia", "mdhd"])); scale = struct.unpack(">I", h[20:24] if h[0] else h[12:16])[0]; out = []
+    for x in boxes(b, ["moof", "traf", "trun"]):
+        flags, n = struct.unpack(">II", x[:8]); ok(flags & 0x100, "every sample has its length"); width = 4 * bin(flags & 0xf00).count("1"); at = 8 + 4 * bool(flags & 1) + 4 * bool(flags & 4)
+        out += [struct.unpack(">I", x[at + i * width:at + i * width + 4])[0] / scale for i in range(n)]
+    return out
+def frames(f, which="0:v:0", known=()):  # what each picture looks like and when it is shown. known: what FFmpeg may complain about
     r = run("ffmpeg", "-v", "error", "-xerror", "-i", f, "-map", which, "-fps_mode", "passthrough", "-f", "framemd5", "-", text=True)
-    ok(r.returncode == 0 and not r.stderr, f"{f} decodes: {r.stderr[-300:]}")
+    ok(r.returncode == 0 and moans(r.stderr) <= set(known), f"{f} decodes: {r.stderr[-300:]}")
     base = next(l for l in r.stdout.splitlines() if l.startswith("#tb"))[7:].split("/")
     rows = [l.split(",") for l in r.stdout.splitlines() if l and l[0] != "#"]
     return [(int(x[2]) * int(base[0]) / int(base[1]), x[5].strip()) for x in rows]
@@ -29,7 +42,7 @@ def check(f, codecs, languages, late=0.0):
     out = f.with_suffix(f.suffix + ".d"); tracks = cut(f, out); name = f.name
     ok([t["codec"].split(".")[0] for t in tracks] == codecs, f"{name} codecs {[t['codec'] for t in tracks]}")
     ok([t["language"] for t in tracks[1:]] == languages, f"{name} languages {[t['language'] for t in tracks]}")
-    v = tracks[0]; whole = join(out, v, range(len(v["pieces"])), "v.mp4"); mine, theirs = frames(whole), frames(f)
+    v = tracks[0]; whole = join(out, v, range(len(v["pieces"])), "v.mp4"); known = moans(run("ffmpeg", "-v", "error", "-i", f, "-f", "null", "-").stderr); mine, theirs = frames(whole), frames(f, known=known)  # FFmpeg 8 complains about Opus it made itself
     ok([m for _, m in mine] == [m for _, m in theirs], f"{name} has every picture, unchanged ({len(mine)} of {len(theirs)})")
     ok(abs(mine[0][0]) < .002 and all(abs(a - b) < .0016 for (a, _), (b, _) in list(zip(mine, theirs))[1:]), f"{name} shows them at the right times {mine[:3]} {theirs[:3]}")
     p = packets(whole, "v:0"); d = [float(x["dts_time"]) for x in p]
@@ -45,12 +58,13 @@ def check(f, codecs, languages, late=0.0):
         whole = join(out, t, range(len(t["pieces"])), f"a{k}.mp4"); mine, theirs = packets(whole, "a:0"), packets(f, f"a:{k}")
         times = {}
         for x in theirs: times.setdefault(x["data_hash"], []).append(float(x["pts_time"]))
-        real = [x for x in mine if x["data_hash"] in times]; ends = [float(x["pts_time"]) + float(x["duration_time"]) for x in mine]
+        long = lengths(whole.read_bytes()); ok(len(long) == len(mine) and min(long) > 0, f"{name} sound {k} lengths")
+        real = [x for x in mine if x["data_hash"] in times]; ends = [float(x["pts_time"]) + n for x, n in zip(mine, long)]
         ok(len(real) >= len([x for x in theirs if float(x["pts_time"]) >= 0]) and len(mine) - len(real) <= (late * 50 + 2 if late else 0), f"{name} sound {k} is whole: {len(real)} {len(mine)} of {len(theirs)}")
         ok(all(min(abs(float(x["pts_time"]) - a) for a in times[x["data_hash"]]) < .003 for x in real[1:]), f"{name} sound {k} stays with the picture")
         ok(float(mine[0]["pts_time"]) < .001 and all(abs(e - float(x["pts_time"])) < .0015 for e, x in zip(ends[1:], mine[2:])) and 0 < float(mine[1]["pts_time"]) <= ends[0] + .0015, f"{name} sound {k} has no gaps")
         ok(abs(sum(s for s, _ in t["pieces"]) - ends[-1]) < .03, f"{name} sound {k} is as long as it says"); ok(all(s < 6.5 for s, _ in t["pieces"]), f"{name} sound {k} pieces")
-        r = run("ffmpeg", "-v", "error", "-xerror", "-i", whole, "-f", "null", "-"); ok(r.returncode == 0 and not r.stderr, f"{name} sound {k} decodes: {r.stderr[-300:]}")
+        r = run("ffmpeg", "-v", "error", "-xerror", "-i", whole, "-f", "null", "-"); ok(r.returncode == 0 and moans(r.stderr) <= known, f"{name} sound {k} decodes: {r.stderr[-300:]}")
     return tracks
 
 def damage(files, root):  # cut short or altered: any answer will do, but quickly and without falling over
