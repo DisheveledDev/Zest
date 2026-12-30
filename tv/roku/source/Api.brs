@@ -374,12 +374,12 @@ end sub
 sub GotPicture(o as object, c as object)
     z = m.z
     if o.problem = invalid
-        part = Unpadded(o.result)
-        if part = invalid then o = { problem: "unreachable" }
+        piece = Unpadded(o.result)
+        if piece = invalid then o = { problem: "unreachable" }
     end if
     if o.problem = invalid
-        c.data.append(part)
-        if part.count() = 1048572 and c.data.count() < 12000000
+        c.data.append(piece)
+        if piece.count() = 1048572 and c.data.count() < 12000000
             c.params.offset = c.data.count()
             Send("artwork.read", c.params, GotPicture, c, true)
             return
@@ -465,13 +465,13 @@ sub GotSubtitles(o as object, c as object)
         m.z.say({ id: c.id, problem: o.problem })
         return
     end if
-    part = Unpadded(o.result)
-    if part = invalid then
+    piece = Unpadded(o.result)
+    if piece = invalid then
         m.z.say({ id: c.id, problem: "unreachable" })
         return
     end if
-    c.data.append(part)
-    if part.count() = 1048572 and c.data.count() < 4000000 then
+    c.data.append(piece)
+    if piece.count() = 1048572 and c.data.count() < 4000000 then
         Send("subtitle.read", { item: c.item, index: c.index, offset: c.data.count() }, GotSubtitles, c, true)
         return
     end if
