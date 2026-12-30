@@ -19,6 +19,22 @@ Json openRecord(const Bytes& key, const Bytes& r) {
   if (j.is_discarded()) throw Error("bad record");
   return j;
 }
+static Bytes basicKeyFor(const Bytes& key, const Bytes& salt) { return hkdfExpand(key, concat({bytes("zest/2 address"), salt}), 64); }
+Bytes sealRecordBasic(const Bytes& key, const Json& addresses) {
+  auto s = addresses.dump();
+  if (s.size() > 1000) throw Error("too many addresses");
+  s.resize(1000, ' ');
+  auto salt = randomBytes(32);
+  return concat({salt, sealBasic(basicKeyFor(key, salt), lpJoin({bytes("zest/2 address")}), bytes(s))});
+}
+Json openRecordBasic(const Bytes& key, const Bytes& r) {
+  if (r.size() != kRecordSize) throw Error("bad record");
+  auto p = openBasic(basicKeyFor(key, Bytes(r.begin(), r.begin() + 32)), lpJoin({bytes("zest/2 address")}), Bytes(r.begin() + 32, r.end()));
+  auto j = parseJson({reinterpret_cast<const char*>(p.data()), p.size()});
+  if (j.is_discarded()) throw Error("bad record");
+  return j;
+}
+Identity recordIdentity(const Bytes& seed, const Bytes& lookup) { return registrationIdentity(hkdfExpand(hkdfExtract(bytes("zest/2 device record"), seed), lookup)); }
 Identity registrationIdentity(const Bytes& seed) {
   auto prk = hkdfExtract(L("registration"), seed);
   return Identity::fromSeeds(hkdfExpand(prk, L("ed25519")), hkdfExpand(prk, L("mldsa65")));

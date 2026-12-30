@@ -72,7 +72,7 @@ static Request receive(const Io& io) {
 }
 static void reply(const Io& io, const Response& r) {
   std::ostringstream o;
-  o << "HTTP/1.1 " << r.status << (r.status == 200 ? " OK" : " Error") << "\r\nContent-Type: " << r.type << "\r\nContent-Length: " << r.body.size()
+  o << "HTTP/1.1 " << r.status << (r.status == 200 ? " OK" : " Error") << (r.anyPage ? "\r\nAccess-Control-Allow-Origin: *" : "") << "\r\nContent-Type: " << r.type << "\r\nContent-Length: " << r.body.size()
     << "\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCross-Origin-Resource-Policy: same-origin"
        "\r\nContent-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\n";
   if (!r.cookie.empty()) o << "Set-Cookie: " << r.cookie << "\r\n";

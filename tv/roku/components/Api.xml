@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<component name="Api" extends="Task">
+  <script type="text/brightscript" uri="pkg:/source/Words.brs" />
+  <script type="text/brightscript" uri="pkg:/source/Items.brs" />
+  <script type="text/brightscript" uri="pkg:/source/Crypto.brs" />
+  <script type="text/brightscript" uri="pkg:/source/Session.brs" />
+  <script type="text/brightscript" uri="pkg:/source/KeyServer.brs" />
+  <script type="text/brightscript" uri="pkg:/source/Playlist.brs" />
+  <script type="text/brightscript" uri="pkg:/source/Subtitles.brs" />
+  <script type="text/brightscript" uri="pkg:/source/Api.brs" />
+  <script type="text/brightscript" uri="Api.brs" />
+  <interface>
+    <field id="listening" type="boolean" value="false" />
+    <field id="ask" type="assocarray" alwaysNotify="true" />
+    <field id="said" type="assocarray" alwaysNotify="true" />
+    <field id="picture" type="assocarray" alwaysNotify="true" />
+  </interface>
+</component>

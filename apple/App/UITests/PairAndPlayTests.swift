@@ -300,7 +300,7 @@ import XCTest
     private func nextEpisode(_ app: XCUIApplication) {
         if app.buttons["Options"].firstMatch.waitForExistence(timeout: 20), !app.buttons["identify"].exists, app.buttons.matching(NSPredicate(format: "label CONTAINS 'Paper Lanterns'")).count == 0 {  // still the child
             settings(app)
-            XCTAssertFalse(app.switches["next"].firstMatch.isEnabled)  // the profile decides
+            XCTAssertFalse(nextSwitch(app).isEnabled)  // the profile decides
             sleep(1)
             shot("30-profile-off")
             app.buttons["Done"].tap()
@@ -313,7 +313,7 @@ import XCTest
         app.buttons["English"].firstMatch.tap()
         sleep(1)
         if app.navigationBars["Subtitles"].exists { app.navigationBars["Subtitles"].buttons.element(boundBy: 0).tap() }  // choosing the same one again leaves the list open
-        XCTAssert(app.switches["next"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssert(app.buttons["Done"].waitForExistence(timeout: 5) && nextSwitch(app).exists)
         turn(app, on: true)  // an earlier run may have left it off
         sleep(1)
         shot("31-next-setting")
@@ -377,8 +377,14 @@ import XCTest
         XCTAssertFalse(app.buttons["all-episodes"].exists)  // going back is enough
         for _ in 0..<3 { app.navigationBars.buttons.element(boundBy: 0).tap(); sleep(1) }
     }
+    private func nextSwitch(_ app: XCUIApplication) -> XCUIElement {  // the iPad's settings window is shorter than a phone
+        let s = app.switches["next"].firstMatch
+        _ = s.waitForExistence(timeout: 2)
+        for _ in 0..<4 where !(s.exists && s.isHittable) { app.swipeUp(velocity: .slow) }
+        return s
+    }
     private func turn(_ app: XCUIApplication, on: Bool) {
-        let s = app.switches["next"].firstMatch, want = on ? "1" : "0"
+        let s = nextSwitch(app), want = on ? "1" : "0"
         if s.value as? String != want { app.switches["next"].switches.firstMatch.tap() }
         XCTAssertEqual(s.value as? String, want)
     }

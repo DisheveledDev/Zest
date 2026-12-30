@@ -1,0 +1,19 @@
+{
+  "name": "zest-tv",
+  "private": true,
+  "type": "module",
+  "description": "Zest for LG webOS and Roku TVs",
+  "dependencies": {
+    "@noble/ciphers": "^2.5.0",
+    "@noble/curves": "^2.5.2",
+    "@noble/hashes": "^2.5.1",
+    "@noble/post-quantum": "^0.8.2",
+    "brighterscript": "^0.73.10",
+    "esbuild": "^0.28.2",
+    "hash-wasm": "^4.13.0",
+    "puppeteer-core": "^26.3.0"
+  },
+  "devDependencies": {
+    "@webos-tools/cli": "^3.2.6"
+  }
+}

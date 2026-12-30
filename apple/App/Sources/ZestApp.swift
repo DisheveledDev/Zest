@@ -96,7 +96,7 @@ import ZestKit
                     Task { @MainActor in if self.attempt == mine, case .waiting = self.stage { self.stage = .waiting(n) } }
                 }, confirm: { n, alone in await self.ask(n, alone, attempt: mine) })
                 guard attempt == mine else { return }
-                s.name = servers.first { $0.id == s.id }?.name ?? newName()
+                s.name = servers.first { $0.same(as: s) }?.name ?? newName()
                 try SecretStore.save(s)
                 open(s)
             } catch { if attempt == mine { stage = .setup; if !Task.isCancelled { problem = Self.describe(error) } } }
@@ -229,12 +229,13 @@ import ZestKit
         let mobile = Preferences.mobileData
         return switch e as? ZestError {
         case .wrongDetails: "That email or private code doesn’t match this server."
-        case .wrongServer: "This isn’t the server you paired with. If you set the server up again, forget it here and pair again."
-        case .denied: "This device isn’t approved. Ask whoever runs the server to approve it, or pair again."
+        case .wrongServer: "What answered isn’t the server you paired with. Check which network you’re on, then try again."
+        case .denied: "The server didn’t accept this device. Try again in a moment. If it keeps happening, ask whoever runs the server whether this device is still approved, or pair again."
+        case .tooManyTries: "Too many attempts. Wait ten minutes, then try again."
         case .notAllowed: "This profile can’t change the library."
         case .wrongPin: "That PIN isn’t right."
         case .tooManyPins: "Too many wrong PINs. Wait five minutes, then try again."
-        case .notConfirmed: "The numbers didn’t match, so nothing was saved. Remove this device in your server’s web admin, then try again. If it happens twice, change your private code."
+        case .notConfirmed: "The numbers didn’t match, so nothing was saved and this device wasn’t added. Try again. If it happens twice, change your private code."
         case .missing: "That video isn’t on the server any more, or this profile can’t see it. Pull down on the library to refresh it."
         case .unplayable: "This video needs converting before Zest can play it."
         case .unsafeVideo: "This file tries to fetch video from another address, or can’t be read, so Zest won’t play it."

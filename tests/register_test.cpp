@@ -4,6 +4,7 @@
 #include "http.hpp"
 #include "server.hpp"
 #include "zest/registration.hpp"
+#include "client.hpp"
 using namespace zest;
 static int failures = 0, checks = 0;
 #define CHECK(x) do { ++checks; if (!(x)) { ++failures; std::cerr << "FAIL line " << __LINE__ << ": " #x "\n"; } } while (0)
@@ -14,6 +15,20 @@ int main(int argc, char** argv) try {
   if (argc == 6 && argv[3] == std::string("where")) {  // URL CA where EMAIL CODE: finds a server as the app does
     auto k = deriveAccount(argv[4], argv[5]);
     try { std::cout << openRecord(k.record, unb64(central.call("locate", {{"lookup_id", b64(k.lookup)}}).second.at("record").get<std::string>())).dump() << "\n"; } catch (const Error&) { std::cout << "none\n"; }
+    return 0;
+  }
+  if (argc == 6 && argv[3] == std::string("tv")) {  // URL CA tv PORT CODE: joins with a one-time code, and says what finds the server from now on
+    auto c = fromOneTimeCode(argv[5]);
+    Client tv(uint16_t(std::stoi(argv[4])), c.device, c.secret, kBasic);
+    tv.api("profile.list");
+    std::cout << tv.hello.at("lookup").get<std::string>() << " " << tv.hello.at("record").get<std::string>() << "\n";
+    return 0;
+  }
+  if (argc == 6 && argv[3] == std::string("tv-where")) {  // URL CA tv-where LOOKUP KEY
+    auto r = fetch("POST", std::string(argv[1]) + "/v2/locate", Json{{"v", 2}, {"lookup_id", argv[4]}}.dump(), f);
+    if (r.status != 200) { std::cout << r.status << "\n"; return 0; }
+    auto record = unb64(parseJson(r.body).at("record").get<std::string>());
+    try { std::cout << openRecordBasic(unb64(argv[5]), record).dump() << "\n"; } catch (const Error&) { std::cout << (record.size() == kRecordSize ? "none" : "odd") << "\n"; }
     return 0;
   }
   if (argc == 6) {  // URL CA DATABASE KIND TITLE: a search as the home server does it

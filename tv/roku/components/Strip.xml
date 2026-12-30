@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- Buttons side by side, such as the tabs at the top -->
+<component name="Strip" extends="Group">
+  <script type="text/brightscript" uri="Strip.brs" />
+  <interface>
+    <field id="labels" type="stringarray" onChange="onLabels" />
+    <field id="chosen" type="integer" value="0" onChange="draw" />
+    <field id="lit" type="integer" value="0" onChange="draw" />
+    <field id="pressed" type="integer" alwaysNotify="true" />
+    <field id="room" type="float" value="1500" />
+  </interface>
+  <children><Group id="all" /></children>
+</component>

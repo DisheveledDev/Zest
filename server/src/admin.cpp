@@ -179,8 +179,16 @@ class Admin {
     }
     if (p == "GET /api/devices") {
       Json out = Json::array();
-      if (state_.exists()) for (auto& d : state_.devices()) out.push_back({{"id", d.id}, {"name", d.name}, {"status", d.status}, {"number", d.number}, {"since", d.requested}, {"alone", d.alone}});
+      if (state_.exists()) for (auto& d : state_.devices()) out.push_back({{"id", d.id}, {"name", d.name}, {"status", d.status}, {"number", d.number}, {"since", d.requested}, {"alone", d.alone}, {"tv", d.alg == kBasic}});
       return json({{"devices", out}, {"let_in", state_.letIn()}});
+    }
+    if (p == "POST /api/devices/code") {  // for a TV that cannot use the email and private code
+      auto name = in.at("name").get<std::string>();
+      if (name.find_first_not_of(' ') == name.npos || name.size() > 200) throw Refuse{400, "code_name"};
+      auto code = state_.addCode(name);
+      if (code.empty()) throw Refuse{409, "code_many"};
+      activity().record("code_made", {{"name", name}});
+      return json({{"code", code}, {"id", hex(fromOneTimeCode(code).device)}});
     }
     if (p == "GET /api/profiles") {
       Json out = Json::array(), libs = Json::array();
@@ -212,7 +220,7 @@ class Admin {
       auto now = activity().devices();
       if (state_.exists()) for (auto& d : state_.devices()) {
         auto a = now.find(d.id);
-        if (d.status != "approved" || a == now.end()) continue;
+        if (d.status != "approved" || a == now.end() || a->second.last < time(nullptr) - 300) continue;  // a session outlasts the app that opened it
         Json videos = Json::array();
         for (auto& v : a->second.items) for (auto& i : catalog_.items(std::nullopt, true, v)) videos.push_back({{"title", i["title"]}, {"show", i["show"]}, {"season", i["season"]}, {"episode", i["episode"]}});
         out.push_back({{"name", d.name}, {"last", a->second.last}, {"videos", videos}});
@@ -225,7 +233,7 @@ class Admin {
       // The number is checked too, so a device that re-requested cannot be approved by mistake.
       if (p.ends_with("approve")) { auto x = state_.device(d); if (!x || x->number != in.at("number").get<std::string>()) throw Refuse{409, "device_changed"}; }
       auto was = state_.device(d);
-      if (d.size() != 64 || !(p.ends_with("approve") ? state_.approve(d, m) : state_.remove(d, m))) throw Refuse{404, "not_found"};
+      if (d.size() != 32 || !(p.ends_with("approve") ? state_.approve(d, m) : state_.remove(d, m))) throw Refuse{404, "not_found"};
       if (p.ends_with("revoke") && was) activity().record(was->status == "pending" ? "device_rejected" : "device_removed", {{"name", was->name}});  // approvals are recorded when pairing finishes
       return json(Json::object());
     }
@@ -328,9 +336,8 @@ class Admin {
     if (password.size() > 1024 || estimate(password).bits < kMinPasswordBits) throw Refuse{400, "weak_password"};
     if (!state_.exists()) {
       auto [k, strong] = account(in);
-      auto me = Identity::generate();
       state_.setPassword(password);  // first: the server starts as soon as the rest exists
-      state_.create({me.ed.seedBytes(), me.mldsa.seedBytes(), randomBytes(32), k.lookup, k.record, k.pairing, "", strong});
+      state_.create({randomBytes(32), randomBytes(32), k.lookup, k.record, k.pairing, "", strong});
     } else state_.setPassword(password);
     setupCode_.clear(); offered_.clear();
     activity().record("setup_done");

@@ -106,6 +106,9 @@ try:
     pw_ = "purple kettle orbit"; st = lambda: call("GET", "/api/settings", cookie=C)[1]; one = st(); ok(call("GET", "/api/settings")[0] == call("POST", "/api/settings", {"let_in": True, "current": pw_})[0] == 401, "settings need a password")
     ok(one["let_in"] is False and one["easy_code"] is False and one["started"]["admin_port"] == admin and one["started"]["service"] == "" and one["started"]["converter"] is False, f"settings {one}")
     ok(call("POST", "/api/settings", {"let_in": True}, C)[0] == 400 and not st()["let_in"], "being signed in is not enough")
+    ok(call("POST", "/api/devices/code", {"name": "TV"})[0] == 401 and call("POST", "/api/devices/code", {"name": " "}, C)[1]["error"] == "code_name", "one-time codes need a sign-in and a name")
+    r = call("POST", "/api/devices/code", {"name": "Bedroom TV"}, C); d = call("GET", "/api/devices", cookie=C)[1]["devices"]; ok(r[0] == 200 and re.fullmatch(r"([A-Z2-9]{4}-){4}[A-Z2-9]{4}", r[1]["code"]) and len(d) == 1 and d[0]["status"] == "code" and d[0]["tv"] and r[1]["code"] not in (data / "devices.json").read_text(), "a one-time code")
+    ok(call("POST", "/api/devices/revoke", {"id": d[0]["id"]}, C)[0] == 200 and not call("GET", "/api/devices", cookie=C)[1]["devices"], "a code can be taken back")
     ok(call("POST", "/api/settings", {"let_in": True, "current": pw_}, C)[0] == 200 and st()["let_in"] and call("GET", "/api/devices", cookie=C)[1]["let_in"] is True, "on"); ok(call("POST", "/api/settings", {"let_in": False}, C)[0] == 200 and not st()["let_in"], "off needs no password"); ok({"let_in_on", "let_in_off"} <= {x["kind"] for x in events()}, "logged")
     ok(call("GET", "/api/remote", cookie=C)[1]["available"] is False and call("POST", "/api/remote", {"on": True, "current": "purple kettle orbit"}, C)[1]["error"] == "no_remote", "no remote access without the service")
     # profiles
@@ -137,7 +140,7 @@ try:
     before = (data / "server.json").read_bytes(); ok(call("POST", "/api/code", {**change, "code": "1212", "weak": True}, C)[0] == 200 and (data / "server.json").read_bytes() != before, "an easy code, on purpose"); old = json.loads((data / "server.json").read_text()); new = change["code"] = call("POST", "/api/generate", {"style": "words"}, C)[1]["code"]
     ok(call("POST", "/api/password", {"current": pw, "password": "password1"}, C)[1]["error"] == "weak_password" and json.loads((data / "server.json").read_text()) == old, "nothing changed yet")
     ok(call("POST", "/api/strength", {"kind": "code", "text": new}, C)[1]["ok"] and call("POST", "/api/code", change, C)[0] == 200, "new private code"); now = json.loads((data / "server.json").read_text())
-    ok(all(old[x] != now[x] for x in ("pairing_key", "lookup_id", "record_key")) and all(old[x] == now[x] for x in ("ed_seed", "mldsa_seed", "access_key")), "paired devices keep working")
+    ok(all(old[x] != now[x] for x in ("pairing_key", "lookup_id", "record_key")) and all(old[x] == now[x] for x in ("ed_seed", "device_key")), "paired devices keep working")
     other = call("POST", "/api/login", {"password": pw})[2].getheader("Set-Cookie").split(";")[0]; s, _, r = call("POST", "/api/password", {"current": pw, "password": "copper lantern voyage 58"}, C); ok(s == 200, "new password"); C = r.getheader("Set-Cookie").split(";")[0]
     ok(call("GET", "/api/libraries", cookie=C)[0] == 200 and call("GET", "/api/libraries", cookie=other)[0] == 401, "other browsers are signed out"); ok({"code_changed", "password_changed"} <= {x["kind"] for x in events()}, "logged")
     everything = b"".join(f.read_bytes() for f in data.iterdir()) + log().encode() + json.dumps(events()).encode(); ok(not any(x.encode() in everything for x in ("ew@example.com", new, "copper lantern")), "still no secrets on disk or in the log")
@@ -150,7 +153,7 @@ try:
     got = [call("POST", "/api/login", {"password": "wrong"})[0] for _ in range(5)]; ok(got[0] == 403 and got[-1] == 429, f"limited {got}")
     ok(call("POST", "/api/login", {"password": "velvet harpoon cinnamon"})[0] == 429, "limit holds even for the right password")
     before = json.loads((data / "server.json").read_text()); r = subprocess.run([zestd, "--data-dir", str(data), "new-code"], input="me@example.com\n", text=True, capture_output=True); after = json.loads((data / "server.json").read_text())
-    ok(r.returncode == 0 and before["pairing_key"] != after["pairing_key"] and before["access_key"] == after["access_key"] and before["ed_seed"] == after["ed_seed"], "new code keeps devices")
+    ok(r.returncode == 0 and before["pairing_key"] != after["pairing_key"] and before["device_key"] == after["device_key"] and before["ed_seed"] == after["ed_seed"], "new code keeps devices")
     ok(p.poll() is None, "still running")
     print(f"{checks} checks passed")
 finally:

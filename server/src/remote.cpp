@@ -179,10 +179,21 @@ void Remote::run() {
   }
 }
 bool Remote::publish(const Config& c, const Json& places) {
-  const auto id = registrationIdentity(c.edSeed);
+  const auto id = registrationIdentity(c.seed);
   auto status = central_->call("register", makeRegistration(id, c.lookup, state_.registering(), sealRecord(c.record, places))).first;
   if (status != 200 && status != 409) throw Error("not registered");
   return status == 200;  // 409: it belongs to another server
+}
+void Remote::publishEach(const Config& c, const Json& places, bool again) {
+  auto fits = places;
+  while (fits.dump().size() > 1000) fits.erase(fits.size() - 1);
+  for (auto& d : state_.listings()) {
+    const auto want = d.gone ? Json::array() : fits;
+    if (auto i = each_.find(d.id); !again && !d.gone && i != each_.end() && i->second == want) continue;
+    auto status = central_->call("register", makeRegistration(recordIdentity(c.seed, d.lookup), d.lookup, state_.registering(), sealRecordBasic(d.record, want))).first;
+    if (status != 200 && status != 409) throw Error("not registered");
+    if (d.gone) { state_.unlisted(d.id); each_.erase(d.id); } else each_[d.id] = want;
+  }
 }
 int Remote::step(bool asked) {
   if (!state_.exists()) return 5;
@@ -192,6 +203,7 @@ int Remote::step(bool asked) {
   if (!on_) {
     if (state_.remote().listed) {  // close the port and take the address back
       if (!router.empty()) askEither(router, homeAddresses(router), o_->port, 0);
+      publishEach(cfg, Json::array(), true);
       publish(cfg, Json::array());
       state_.setListed(false);
       std::lock_guard l(m_); places_ = Json::array(); checked_ = 0;
@@ -216,7 +228,7 @@ int Remote::step(bool asked) {
   const int64_t age = time(nullptr) - checked_;
   const bool moved = lookup_ != cfg.lookup || (!r.address.empty() && !shared && last != list(r.address));
   // The service is asked only when something may have changed. Without the router's help, that is the only way to notice a new address.
-  if (!asked && !moved && settled && age < (r.address.empty() || shared ? kRetry : kCheckEvery)) return kRouterEvery;
+  if (!asked && !moved && settled && age < (r.address.empty() || shared ? kRetry : kCheckEvery)) { publishEach(cfg, last, false); return kRouterEvery; }
 
   Json about{{"router", r.port ? "open" : r.refused ? "refused" : "silent"}, {"port", o_->port}, {"outside", outside}, {"home", home.empty() ? "" : home[0]}};
   std::string seen;
@@ -233,6 +245,7 @@ int Remote::step(bool asked) {
   auto places = list(host);
   state_.setListed(true);
   if (!publish(cfg, places)) { say("taken", about); return kRetry; }
+  publishEach(cfg, places, true);
   lookup_ = cfg.lookup; checked_ = time(nullptr);
   { std::lock_guard l(m_); places_ = places; }
   about["address"] = host.find(':') == host.npos ? host : "[" + host + "]";

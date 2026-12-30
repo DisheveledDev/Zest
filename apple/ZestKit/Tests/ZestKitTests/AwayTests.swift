@@ -18,11 +18,11 @@ import Testing
         return String(decoding: d, as: UTF8.self)
     }
     // The service gives the address only to someone who knows the email and code, and gives others nothing they could tell apart.
-    let keys = try AccountKeys(email: about.email, code: about.code)
+    let keys = try AccountKeys(email: about.email, code: about.code).find
     let places = try #require(try await directory.places(keys))
     #expect(places.first == Place(host: "127.0.0.1", port: about.outside))
-    #expect(try await directory.places(AccountKeys(email: about.email, code: "wrong")) == nil)
-    #expect(try await directory.places(AccountKeys(lookup: keys.lookup, record: Data(count: 32), pairing: keys.pairing)) == nil)
+    #expect(try await directory.places(AccountKeys(email: about.email, code: "wrong").find) == nil)
+    #expect(try await directory.places(FindKeys(lookup: keys.lookup, record: Data(count: 32))) == nil)
     await #expect(throws: (any Error).self) { _ = try await Directory(service: URL(string: "http://127.0.0.1:9")!).places(keys) }
 
     // Pairing without an address
@@ -46,11 +46,11 @@ import Testing
 
     // A new private code: this device stays paired, and learns how to find the server with it.
     try await admin(about.admin, about.cookie, "code", ["current": "correct zebra staple 91", "email": about.email, "code": "7302 5518 6494 2087 1365"])
-    let new = try AccountKeys(email: about.email, code: "7302 5518 6494 2087 1365")
+    let new = try AccountKeys(email: about.email, code: "7302 5518 6494 2087 1365").find
     for _ in 0..<100 where (try? await directory.places(new)) == .some(nil) { try await Task.sleep(for: .milliseconds(100)) }
     await client.leaveProfile()  // drops the connection
     #expect(try await client.list().items.count == 1)
-    #expect(kept.all.last?.keys.lookup == new.lookup && kept.all.last?.keys.record == new.record && kept.all.last?.accessKey == paired.accessKey)
+    #expect(kept.all.last?.keys == new && kept.all.last?.secret == paired.secret)
 
     // Switched off: the connection that is open ends, and new ones are refused.
     try await admin(about.admin, about.cookie, "remote", ["on": false])

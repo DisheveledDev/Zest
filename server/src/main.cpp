@@ -84,6 +84,7 @@ int main(int argc, char** argv) try {
 #endif
   State state(dir, keychain, own ? own : "");
   auto& cmd = pos[0];
+  if (state.upgrade()) activity().record("pair_again");
   ConvertOptions convert{state.dir() / "library.db", get("--ffmpeg", "ffmpeg"), get("--ffprobe", "ffprobe"), std::stoi(get("--convert-pause", "15000")), 900, std::stoi(get("--threads", "0"))};
   if (convert.pauseMs < 1 || convert.threads < 0 || convert.threads > 256) throw Error("--threads must be a number from 0 to 256");
   if (cmd == "setup") {
@@ -91,9 +92,8 @@ int main(int argc, char** argv) try {
     if (!fs::is_directory(opt["--media"])) throw Error("--media must be an existing folder");
     Catalog catalog(state.dir() / "library.db");
     auto k = makeAccount(get("--style", "words"));
-    auto id = Identity::generate();
     if (catalog.libraries().empty()) catalog.addLibrary("My videos", get("--type", "home"), {fs::absolute(opt["--media"]).string()});
-    state.create({id.ed.seedBytes(), id.mldsa.seedBytes(), randomBytes(32), k.lookup, k.record, k.pairing, "", 1});
+    state.create({randomBytes(32), randomBytes(32), k.lookup, k.record, k.pairing, "", 1});
   } else if (cmd == "run") {
     std::signal(SIGPIPE, SIG_IGN);
     state.protect();

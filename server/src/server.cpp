@@ -1,4 +1,6 @@
 #include "server.hpp"
+#include "http.hpp"
+#include "methods.hpp"
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <ifaddrs.h>
@@ -11,12 +13,17 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bitset>
 #include <chrono>
 #include <deque>
+#include <functional>
 #include <map>
 #include <iostream>
 #include <mutex>
+#include <set>
+#include <sstream>
 #include <thread>
+#include <utility>
 #ifndef ZEST_NO_DISCOVERY
 #include <dns_sd.h>
 #endif
@@ -24,81 +31,129 @@
 namespace zest {
 namespace {
 using Clock = std::chrono::steady_clock;
-constexpr size_t kPreAuthLimit = 64 << 10, kLimit = 2 << 20, kMaxRead = 1 << 20;
-constexpr int kMaxConnections = 64, kHandshakeSeconds = 10, kIdleSeconds = 1800;
+using std::chrono::seconds, std::chrono::minutes, std::chrono::milliseconds;
+constexpr size_t kMaxHead = 8 << 10, kStrangerBody = 64 << 10, kMaxBody = 2 << 20, kMaxSessions = 8, kMaxStarted = 4, kWindow = 1024;
+constexpr int kMaxConnections = 128, kMaxEach = 24, kMaxWaiting = 64, kMaxWaitingEach = 8, kMaxUnproven = 6;
+constexpr size_t kMaxStarts = 4096, kPart = 1 << 20;
 
+struct Ask { std::string method, path; Bytes body; bool close = false; };
+struct Reply { int status = 200; Bytes body{}; const char* type = "application/json"; uint64_t size = 0; std::function<Bytes()> next{}; };  // next: gives a long body of this size part by part, so that a slow reader cannot make the server hold it all
+Reply json(const Json& j, int status = 200) { return {status, bytes(j.dump())}; }
+struct Refused {};  // the same answer whatever was wrong, so that it tells a stranger nothing
+struct Slow {};     // too many attempts
+
+// One HTTP/1.1 connection. There is no proxy in front of a home server, so the limits are here.
 class Conn {
  public:
-  explicit Conn(int fd) : fd_(fd) {
-    int f = ::fcntl(fd, F_GETFL); ::fcntl(fd, F_SETFL, f | O_NONBLOCK);
-  }
+  explicit Conn(int fd) : fd_(fd) { ::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL) | O_NONBLOCK); }
   ~Conn() { ::close(fd_); }
   Conn(const Conn&) = delete;
-  std::pair<uint8_t, Bytes> recv(size_t limit, Clock::time_point by) {
-    auto n = readBe32(exact(4, by).data());
-    if (n < 1 || n > limit) throw Error("bad frame");
-    auto b = exact(n, by);
-    uint8_t t = b[0];
-    b.erase(b.begin());
-    return {t, std::move(b)};
+  // proven: a message opened on this connection, so it may send more and take longer.
+  Ask read(bool proven) {
+    if (in_.empty()) more(Clock::now() + seconds(proven ? 120 : 15));
+    const auto by = Clock::now() + seconds(proven ? 60 : 10);
+    size_t end;
+    while ((end = in_.find("\r\n\r\n")) == in_.npos) { if (in_.size() > kMaxHead) throw Refused{}; more(by); }
+    if (end > kMaxHead) throw Refused{};
+    std::istringstream head(in_.substr(0, end));
+    Ask a;
+    std::string line, version;
+    std::getline(head, line);
+    if (!(std::istringstream(line) >> a.method >> a.path >> version) || !version.starts_with("HTTP/1.")) throw Refused{};
+    a.close = version == "HTTP/1.0";
+    std::optional<size_t> size;
+    while (std::getline(head, line)) {
+      if (!line.empty() && line.back() == '\r') line.pop_back();
+      auto c = line.find(':');
+      if (c == line.npos) throw Refused{};
+      auto k = lower(line.substr(0, c)), v = line.substr(c + 1);
+      v.erase(0, v.find_first_not_of(" \t")); v.erase(v.find_last_not_of(" \t") + 1);
+      if (k == "transfer-encoding") throw Refused{};
+      if (k == "connection" && lower(v) == "close") a.close = true;
+      if (k != "content-length") continue;
+      if (size || v.empty() || v.size() > 7 || v.find_first_not_of("0123456789") != v.npos) throw Refused{};
+      size = std::stoul(v);
+    }
+    if (a.method == "POST" && !size) throw Refused{};
+    const size_t n = size.value_or(0);
+    if (n > (proven ? kMaxBody : kStrangerBody)) throw Refused{};
+    while (in_.size() < end + 4 + n) more(by);
+    a.body.assign(in_.begin() + long(end + 4), in_.begin() + long(end + 4 + n));
+    in_.erase(0, end + 4 + n);
+    return a;
   }
-  void send(uint8_t type, const Bytes& body) {
-    auto f = concat({be32(uint32_t(body.size() + 1)), {type}, body});
-    auto by = Clock::now() + std::chrono::seconds(30);
-    for (size_t i = 0; i < f.size();) {
+  void write(const Reply& r, bool close) {
+    std::string h = "HTTP/1.1 " + std::to_string(r.status) + (r.status == 200 ? " OK" : r.status == 204 ? " No Content" : r.status == 429 ? " Too Many Requests" : " Forbidden") + "\r\nContent-Type: " + r.type +
+      "\r\nContent-Length: " + std::to_string(r.next ? r.size : r.body.size()) + "\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\n";
+    if (r.status == 204) h += "Access-Control-Allow-Methods: POST\r\nAccess-Control-Allow-Headers: Content-Type\r\nAccess-Control-Allow-Private-Network: true\r\nAccess-Control-Max-Age: 86400\r\n";
+    h += close ? "Connection: close\r\n\r\n" : "\r\n";
+    send(concat({bytes(h), r.body}));
+    for (uint64_t sent = 0; r.next && sent < r.size;) { auto part = r.next(); if (part.empty()) throw Error("closed"); send(part); sent += part.size(); }
+  }
+  void send(const Bytes& all) {
+    const auto by = Clock::now() + seconds(60);
+    for (size_t i = 0; i < all.size();) {
+      auto n = ::send(fd_, all.data() + i, all.size() - i, 0);
+      if (n > 0) { i += size_t(n); continue; }
+      if (n < 0 && errno != EAGAIN && errno != EINTR) throw Error("closed");
       wait(POLLOUT, by);
-      auto n = ::send(fd_, f.data() + i, f.size() - i, 0);
-      if (n < 0 && (errno == EAGAIN || errno == EINTR)) continue;
-      if (n <= 0) throw Error("closed");
-      i += size_t(n);
     }
   }
-  bool closed() {  // the peer hung up, or spoke out of turn
-    pollfd p{fd_, POLLIN, 0};
-    return ::poll(&p, 1, 0) != 0;
+  void finish() {  // closing with something unread would lose the last reply
+    ::shutdown(fd_, SHUT_WR);
+    char b[4096];
+    for (auto by = Clock::now() + seconds(1); Clock::now() < by;) {
+      pollfd p{fd_, POLLIN, 0};
+      if (::poll(&p, 1, 200) > 0 && ::recv(fd_, b, sizeof b, 0) <= 0) return;
+    }
   }
+  bool gone() const { char b; return ::recv(fd_, &b, 1, MSG_PEEK) == 0; }
  private:
   int fd_;
+  std::string in_;
   void wait(short ev, Clock::time_point by) {
-    auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(by - Clock::now()).count();
+    auto ms = std::chrono::duration_cast<milliseconds>(by - Clock::now()).count();
     pollfd p{fd_, ev, 0};
     int r = ms > 0 ? ::poll(&p, 1, int(ms)) : 0;
     if (r == 0) throw Error("timed out");
     if (r < 0 && errno != EINTR) throw Error("closed");
   }
-  Bytes exact(size_t n, Clock::time_point by) {
-    Bytes b(n);
-    for (size_t i = 0; i < n;) {
+  void more(Clock::time_point by) {
+    char b[65536];
+    for (;;) {
       wait(POLLIN, by);
-      auto r = ::recv(fd_, b.data() + i, n - i, 0);
-      if (r < 0 && (errno == EAGAIN || errno == EINTR)) continue;
-      if (r <= 0) throw Error("closed");
-      i += size_t(r);
+      auto n = ::recv(fd_, b, sizeof b, 0);
+      if (n < 0 && (errno == EAGAIN || errno == EINTR)) continue;
+      if (n <= 0) throw Error("closed");
+      in_.append(b, size_t(n));
+      return;
     }
-    return b;
   }
 };
 
 using Address = std::array<uint8_t, 16>;
-class PairLimiter {  // pairing attempts a minute: 10 from one address, so one device cannot keep the others out, and 60 from all
+class Guesses {  // wrong private codes: 5 in 10 minutes from one address, and so many an hour from all
  public:
-  bool allow(const Address& from) {
-    std::lock_guard l(m_);
-    auto now = Clock::now();
-    while (!t_.empty() && now - t_.front().first > std::chrono::minutes(1)) t_.pop_front();
-    if (t_.size() >= 60 || std::count_if(t_.begin(), t_.end(), [&](auto& t) { return t.second == from; }) >= 10) return false;
-    t_.push_back({now, from});
-    return true;
-  }
+  explicit Guesses(size_t hourly) : hourly_(hourly) {}
+  bool blocked(const Address& from) { std::lock_guard l(m_); return full(from); }
+  // Counted before looking, so that guesses sent all at once are counted too. A right one is taken back.
+  bool begin(const Address& from) { std::lock_guard l(m_); if (full(from)) return false; t_.push_back({Clock::now(), from}); return true; }
+  void right(const Address& from) { std::lock_guard l(m_); for (auto i = t_.rbegin(); i != t_.rend(); ++i) if (i->second == from) { t_.erase(std::next(i).base()); return; } }
  private:
   std::mutex m_;
+  size_t hourly_;
   std::deque<std::pair<Clock::time_point, Address>> t_;
+  bool full(const Address& from) {
+    auto now = Clock::now();
+    while (!t_.empty() && now - t_.front().first > minutes(60)) t_.pop_front();
+    return t_.size() >= hourly_ || std::count_if(t_.begin(), t_.end(), [&](auto& t) { return t.second == from && now - t.first < minutes(10); }) >= 5;
+  }
 };
-class Doors {  // connections: 64 at once, and 16 from one address
+class Doors {  // connections at once, in all and from one address
  public:
   bool enter(const Address& from) {
     std::lock_guard l(m_);
-    if (all_ >= kMaxConnections || (open_.count(from) && open_[from] >= 16)) return false;
+    if (all_ >= kMaxConnections || (open_.count(from) && open_[from] >= kMaxEach)) return false;
     ++open_[from]; ++all_;
     return true;
   }
@@ -108,245 +163,334 @@ class Doors {  // connections: 64 at once, and 16 from one address
   std::map<Address, int> open_;
   int all_ = 0;
 };
-
-class PinLimiter {  // 5 wrong PINs for a profile, then wait 5 minutes. One check at a time, as each is slow on purpose.
- public:
-  enum Result { kRight, kWrong, kWait };
-  Result check(const Profile& p, const std::string& pin) {
-    if (p.pin.empty()) return kRight;
-    std::lock_guard l(m_);
-    auto& t = wrong_[p.id];
-    while (!t.empty() && Clock::now() - t.front() > std::chrono::minutes(5)) t.pop_front();
-    if (t.size() >= 5) return kWait;
-    if (pin.size() <= 8 && p.checkPin(pin)) { t.clear(); return kRight; }
-    t.push_back(Clock::now());
-    return kWrong;
-  }
- private:
-  std::mutex m_;
-  std::map<int64_t, std::deque<Clock::time_point>> wrong_;
-};
-
-// Strangers on the internet can knock as often as they like, so those who have not shown a key yet share a few places of their own.
+// Strangers on the internet can knock as often as they like, so those who have not shown a key yet share some places of their own, and one address gets only a few of them.
 class Porch {
  public:
   class Place {
    public:
-    Place(Porch& p, bool needed) : p_(p), held_(needed) { if (needed && ++p_.waiting_ > 24) { --p_.waiting_; held_ = false; throw Error("busy"); } }
+    Place(Porch& p, const Address& from, bool needed) : p_(p), from_(from), held_(needed) {
+      if (!needed) return;
+      std::lock_guard l(p_.m_);
+      if (p_.all_ >= kMaxWaiting || (p_.waiting_.count(from) && p_.waiting_[from] >= kMaxWaitingEach)) throw Error("busy");
+      ++p_.all_; ++p_.waiting_[from];
+    }
     ~Place() { leave(); }
     Place(const Place&) = delete;
-    void leave() { if (held_) --p_.waiting_; held_ = false; }
+    void leave() {
+      if (!std::exchange(held_, false)) return;
+      std::lock_guard l(p_.m_);
+      if (!--p_.waiting_[from_]) p_.waiting_.erase(from_);
+      --p_.all_;
+    }
    private:
     Porch& p_;
+    Address from_;
     bool held_;
   };
  private:
-  std::atomic<int> waiting_{0};
+  std::mutex m_;
+  std::map<Address, int> waiting_;
+  int all_ = 0;
 };
-struct Side { PairLimiter limiter; Doors doors; };  // home and outside are counted apart, so that nobody outside can lock the home out
-struct Shared { State& state; Config cfg; Identity id; Catalog& lib; Remote& remote; PinLimiter pins; std::optional<LookupOptions> lookups; std::function<void()> rescan; Side home{}, outside{}; Porch porch{}; };
 
-void session(Shared& s, Conn& c, const Address& from, bool outside) {
-  Porch::Place place(s.porch, outside);
-  auto by = Clock::now() + std::chrono::seconds(kHandshakeSeconds);
-  auto [t1, hello] = c.recv(kPreAuthLimit, by);
-  if (t1 != kHandshake) throw Error("bad frame");
-  bool pairing = ServerHandshake::peekMode(hello) == "pair";
-  if (pairing && !(outside ? s.outside : s.home).limiter.allow(from)) { activity().record("pair_limited", Json::object(), true); throw Error("too many pairing attempts"); }
-  ServerHandshake hs(s.id, s.state.load().pairing, s.cfg.access);  // reread: the private code can change
-  auto ch = [&] {
-    try {
-      c.send(kHandshake, hs.reply(hello));
-      auto [t3, msg] = c.recv(kPreAuthLimit, by);
-      if (t3 != kHandshake) throw Error("bad frame");
-      return hs.finish(msg);
-    } catch (const std::exception&) { if (pairing) activity().record("pair_failed", Json::object(), true); throw; }
-  }();
-  place.leave();
-  auto id = hex(hs.clientFp);
-  auto status = [&](const char* v, Json extra = Json::object()) {
-    extra["event"] = "session"; extra["status"] = v;
-    c.send(kApi, ch.sealApi(extra));
-  };
-  auto approved = [&] { auto d = s.state.device(id); return d && d->status == "approved"; };
-  if (hs.mode == "pair") {
-    if (!approved()) {
-      if (!s.state.request({id, hs.name, "pending", hs.number, int64_t(time(nullptr))})) return status("denied");
-      if (!s.state.letIn()) {
-        std::cout << "Device waiting for approval. Check it shows " << hs.number << ", then run: zestd approve " << id.substr(0, 8) << std::endl;
-        activity().record("device_waiting", {{"name", hs.name}});
-      }
-      status("pending");
-      while (!approved()) {
-        if (std::string m; s.state.letIn() && s.state.approve(id, m, true)) break;  // it has shown that it knows the private code
-        std::this_thread::sleep_for(std::chrono::milliseconds(500));
-        if (c.closed()) return;
-        auto d = s.state.device(id);
-        if (!d || (d->status == "pending" && d->number != hs.number)) return status("denied");
-      }
-    }
-    auto d = s.state.device(id);
-    const bool alone = d && d->alone;
-    activity().record(alone ? "device_let_in" : "device_paired", {{"name", hs.name}});
-    status("approved", {{"access_key", b64(s.cfg.access)}, {"places", s.remote.places()}, {"alone", alone}});
-  } else {
-    if (!approved()) { activity().record("device_refused", {{"name", hs.name}}, true); return status("denied"); }
-    auto now = s.state.load();  // how to find this server later, even if its address or the private code has changed
-    status("approved", {{"lookup", b64(now.lookup)}, {"record", b64(now.record)}, {"places", s.remote.places()}});
-  }
-  Activity::Connection open(activity(), id);
-  int64_t chosen = 0; std::string chosenPin;
-  // The profile in use, read again each time so that new limits apply at once. A changed PIN has to be entered again.
-  auto current = [&]() -> std::optional<Profile> {
-    auto all = s.lib.profiles();
-    for (auto& p : all) if (p.id == chosen && p.pin == chosenPin) return p;
-    chosen = 0;
-    if (all.size() == 1 && all[0].pin.empty()) return all[0];
-    return std::nullopt;
-  };
-  // Checking a video's limits means reading its details, so the answer is kept for a moment while it plays.
-  std::string okItem; uint64_t okChange = 0; int64_t okProfile = 0; Clock::time_point okUntil;
-  auto allowed = [&](const Profile& p, const std::string& item) {
-    auto change = s.lib.profileChanges();
-    if (item == okItem && p.id == okProfile && change == okChange && Clock::now() < okUntil) return true;
-    if (item.empty() || !s.lib.allowed(item, p)) return false;
-    okItem = item; okProfile = p.id; okChange = change; okUntil = Clock::now() + std::chrono::seconds(10);
+struct Pairing {
+  Bytes id, commit; PairKeys keys; Address from; bool outside; Clock::time_point since = Clock::now();
+  std::mutex m{};  // for what follows
+  bool proven = false, told = false; int64_t last = -1; std::string device{}, number{}, name{}; Bytes secret{};
+  std::atomic<uint64_t> n{0};
+  bool over() const { return Clock::now() - since > (proven ? minutes(20) : seconds(30)); }  // with m held
+};
+struct Session {
+  Bytes sid; std::string alg; SessionKeys keys; Bytes used; bool outside; Caller who; Clock::time_point since = Clock::now();
+  std::mutex m{};
+  bool started = false, any = false; uint64_t top = 0; std::bitset<kWindow> seen{}; Clock::time_point last = Clock::now();
+  std::optional<Activity::Connection> open{};
+  std::atomic<uint64_t> n{0};
+  bool take(uint64_t seq) {  // each number once, in any order within the window. Only for a request that opened.
+    std::lock_guard l(m);
+    if (!any) { any = true; top = seq; seen.set(0); return true; }
+    if (seq > top) { auto by = seq - top; seen = by >= kWindow ? std::bitset<kWindow>() : seen << size_t(by); seen.set(0); top = seq; return true; }
+    auto back = top - seq;
+    if (back >= kWindow || seen[size_t(back)]) return false;
+    seen.set(size_t(back));
     return true;
-  };
-  for (;;) {
-    auto [t, body] = c.recv(kLimit, Clock::now() + std::chrono::seconds(kIdleSeconds));
-    if (t != kApi) throw Error("bad frame");
-    auto r = ch.openApi(body);
-    if (!approved()) return status("denied");  // revoked while connected
-    if (outside && !s.remote.on()) return;     // or remote access switched off
-    open.active();
-    uint32_t rid = 0;
-    auto fail = [&](const char* code, const std::string& m) { c.send(kApi, ch.sealApi({{"id", rid}, {"error", {{"code", code}, {"message", m}}}})); };
+  }
+  bool over(Clock::time_point now) { std::lock_guard l(m); return now - last > (started ? minutes(30) : minutes(1)) || now - since > std::chrono::hours(24); }
+};
+
+struct Side { explicit Side(size_t hourly) : guesses(hourly) {} Guesses guesses; Doors doors{}; };  // home and outside are counted apart, so that nobody outside can lock the home out
+class Desk {  // everything that lasts longer than one request
+ public:
+  Desk(State& st, Catalog& lib, Remote& remote, std::optional<LookupOptions> lookups, std::function<void()> rescan) : s_{st, lib, remote, std::move(lookups), std::move(rescan)} {}
+  Side home{60}, outside{30};
+  Porch porch;
+  Services& services() { return s_; }
+
+  Reply handle(const Ask& a, const Address& from, bool out, bool& proven, const Conn& c) {
+    if (a.method == "OPTIONS") return {204};
+    if (a.method == "GET" && a.path.starts_with("/v2/hls/")) { auto r = piece(a.path.substr(8), out); proven = true; return r; }  // the link was given to a device that had proved itself
+    if (a.method != "POST") throw Refused{};
+    auto j = parseObject(a.body);
+    if (j.value("v", Json()) != Json(2)) throw Refused{};
+    if (a.path == "/v2/session") return start(j, out);
+    if (a.path == "/v2/message" || a.path == "/v2/media") return message(j, a.path == "/v2/media", out, proven);
+    if (a.path == "/v2/pair") return j.contains("pair") ? pairStep(j, from, out, proven, c) : pairStart(j, from, out);
+    throw Refused{};
+  }
+ private:
+  Services s_;
+  std::mutex m_;
+  std::map<Bytes, std::shared_ptr<Pairing>> pairings_;
+  std::map<Bytes, std::shared_ptr<Session>> sessions_;
+  struct Starts { std::set<Bytes> seen; std::deque<Bytes> order; };
+  std::map<std::string, Starts> starts_;  // the start messages each device has used
+
+  // ---- Pairing
+  Reply pairStart(const Json& j, const Address& from, bool out) {
+    if (textField(j, "alg") != kAlg) throw Refused{};
+    PairHello h;
+    h.x = binField(j, "x", 32); h.ek = binField(j, "ek", 1184); h.commit = binField(j, "commit", 32);
+    if ((out ? outside : home).guesses.blocked(from)) { activity().record("pair_limited", Json::object(), true); throw Slow{}; }
+    auto p = std::make_shared<Pairing>();
+    p->id = h.pair = randomBytes(16); p->commit = h.commit; p->from = from; p->outside = out;
+    {
+      std::lock_guard l(m_);
+      std::erase_if(pairings_, [](auto& x) { std::lock_guard o(x.second->m); return x.second->over(); });
+      int all = 0, mine = 0;
+      for (auto& [_, x] : pairings_) { std::lock_guard o(x->m); if (!x->proven && x->outside == out) { ++all; mine += x->from == from; } }
+      if (all >= 20 || mine >= 5) throw Slow{};
+      pairings_[p->id] = p;
+    }
     try {
-      rid = r.at("id").get<uint32_t>();
-      auto method = r.at("method").get<std::string>();
-      auto who = current();
-      if (method == "profile.list") {
-        Json list = Json::array();
-        for (auto& p : s.lib.profiles()) list.push_back({{"id", p.id}, {"name", p.name}, {"pin", !p.pin.empty()}, {"history", p.history}, {"unlimited", p.unlimited()}, {"next_episode", p.nextEpisode}, {"audio", p.audio}, {"subtitles", p.subtitles}, {"layout", p.layout}});
-        c.send(kApi, ch.sealApi({{"id", rid}, {"result", {{"profiles", list}, {"current", who ? Json(who->id) : Json()}, {"layout", s.state.layout()}}}}));
-        continue;
+      auto eph = Key::generate("X25519");
+      auto shared = eph.agree(Key::fromPublic("X25519", h.x));
+      auto [ct, secret] = Key::fromPublic("ML-KEM-768", h.ek).encapsulate();
+      h.sx = eph.publicBytes(); h.ct = ct; h.nonce = randomBytes(32);
+      auto keys = pairKeys(s_.state.load().pairing, h, secret, shared);  // read again: the private code can change
+      std::lock_guard o(p->m);
+      p->keys = keys;
+    } catch (...) { drop(p); throw; }
+    return json({{"v", 2}, {"pair", b64(h.pair)}, {"x", b64(h.sx)}, {"ct", b64(h.ct)}, {"nonce", b64(h.nonce)}});
+  }
+  void drop(const std::shared_ptr<Pairing>& p) { std::lock_guard l(m_); pairings_.erase(p->id); }
+  Reply pairStep(const Json& j, const Address& from, bool out, bool& proven, const Conn& c) {
+    auto id = binField(j, "pair", 16);
+    auto seq = numberField(j, "seq");
+    auto payload = unb64(textField(j, "payload"));
+    std::shared_ptr<Pairing> p;
+    { std::lock_guard l(m_); if (auto i = pairings_.find(id); i != pairings_.end()) p = i->second; }
+    if (!p || p->outside != out) throw Refused{};
+    auto reply = [&](const Json& what) { auto n = p->n++; return json({{"v", 2}, {"seq", seq}, {"n", n}, {"payload", b64(seal(p->keys.server, n, pairReplyAad(id, seq, n), padded(what)))}}); };
+    std::unique_lock o(p->m);
+    if (p->keys.client.empty() || p->over()) throw Refused{};
+    if (!p->proven) {
+      auto& g = (out ? outside : home).guesses;
+      if (!g.begin(from)) { activity().record("pair_limited", Json::object(), true); throw Slow{}; }
+      Json in;
+      try {
+        in = parseObject(open(p->keys.client, seq, pairAad(id, seq), payload));
+        auto nonce = binField(in, "nonce", 32);
+        if (!equal(pairCommit(nonce), p->commit)) throw Error("bad commitment");
+        p->number = pairNumber(p->keys.th, nonce);
+        p->name = shorten(textField(in, "name"));
+      } catch (const std::exception&) { o.unlock(); drop(p); activity().record("pair_failed", Json::object(), true); throw Refused{}; }
+      g.right(from); proven = true;
+      p->proven = true; p->last = int64_t(seq); p->since = Clock::now();
+      p->device = hex(randomBytes(16)); p->secret = randomBytes(32);
+      Device d{p->device, p->name, "pending", p->number}; d.requested = int64_t(time(nullptr)); d.outside = out;
+      if (!s_.state.request(d, p->secret)) return reply({{"status", "denied"}});
+      if (std::string m; s_.state.letIn()) s_.state.approve(p->device, m, true);  // it has shown that it knows the private code
+      else {
+        std::cout << "Device waiting for approval. Check it shows " << p->number << ", then run: zestd approve " << p->device.substr(0, 8) << std::endl;
+        activity().record("device_waiting", {{"name", p->name}});
       }
-      if (method == "profile.use") {
-        auto p = s.lib.profile(r.at("params").at("profile").get<int64_t>());
-        if (!p) { fail("not_found", "not found"); continue; }
-        auto result = s.pins.check(*p, r.at("params").value("pin", std::string()));
-        if (result == PinLimiter::kRight) { chosen = p->id; chosenPin = p->pin; c.send(kApi, ch.sealApi({{"id", rid}, {"result", Json::object()}})); continue; }
-        auto d = s.state.device(id);
-        activity().record("pin_wrong", {{"name", d ? d->name : ""}, {"profile", p->name}}, true);
-        if (result == PinLimiter::kWait) fail("too_many", "too many wrong PINs"); else fail("wrong_pin", "wrong PIN");
-        continue;
+      return reply({{"status", "pending"}});
+    }
+    auto in = parseObject(open(p->keys.client, seq, pairAad(id, seq), payload));
+    if (int64_t(seq) <= p->last) throw Refused{};
+    p->last = int64_t(seq); proven = true;
+    const auto device = p->device;
+    o.unlock();  // someone may take a while to approve it
+    const auto what = textField(in, "do");
+    if (what == "forget") {
+      if (std::string m; s_.state.remove(device, m)) activity().record("device_unconfirmed", {{"name", p->name}}, true);
+      drop(p);
+      return reply(Json::object());
+    }
+    if (what != "wait") throw Refused{};
+    for (auto by = Clock::now() + seconds(25);;) {
+      auto d = s_.state.device(device);
+      if (!d) return reply({{"status", "denied"}});
+      if (d->status == "approved") {
+        { std::lock_guard again(p->m); if (!p->told) activity().record(d->alone ? "device_let_in" : "device_paired", {{"name", d->name}}); p->told = true; }
+        auto now = s_.state.load();
+        return reply({{"status", "approved"}, {"device", b64(unhex(device))}, {"secret", b64(p->secret)}, {"alone", d->alone}, {"places", s_.remote.places()}, {"lookup", b64(now.lookup)}, {"record", b64(now.record)}});
       }
-      if (!who) { fail("choose_profile", "choose a profile first"); continue; }
-      if (method == "library.list") c.send(kApi, ch.sealApi({{"id", rid}, {"result", s.lib.page(r.value("params", Json::object()).value("offset", size_t(0)), &*who)}}));
-      else if (method == "category.list") c.send(kApi, ch.sealApi({{"id", rid}, {"result", s.lib.categories(*who)}}));
-      else if (method == "category.get") {
-        auto& p = r.at("params");
-        c.send(kApi, ch.sealApi({{"id", rid}, {"result", {{"items", s.lib.category(*who, p.at("kind").get<std::string>(), p.at("name").get<std::string>())}}}}));
-      }
-      else if (method == "profile.set") {  // only how things look and sound: nothing about what the profile may see
-        auto& p = r.at("params");
-        try { for (auto k : {"audio", "subtitles", "layout"}) if (p.contains(k)) s.lib.setLook(who->id, k, p.at(k).get<std::string>()); } catch (const Error&) { fail("bad_request", "bad request"); continue; }
-        c.send(kApi, ch.sealApi({{"id", rid}, {"result", Json::object()}}));
-      }
-      else if (method == "progress.set") {
-        auto& p = r.at("params");
-        auto item = p.at("item").get<std::string>();
-        if (!allowed(*who, item)) { fail("not_found", "not found"); continue; }
-        try { if (p.contains("watched")) s.lib.setWatched(*who, item, p.at("watched")); else s.lib.setProgress(*who, item, p.at("position"), p.at("duration")); }
-        catch (const Error&) { fail("bad_request", "bad request"); continue; }
-        c.send(kApi, ch.sealApi({{"id", rid}, {"result", Json::object()}}));
-      }
-      else if (method.starts_with("identify.")) {
-        // It changes the library for everyone, so only for profiles without limits.
-        if (!who->unlimited()) { fail("not_allowed", "this profile cannot change the library"); continue; }
-        auto p = r.value("params", Json::object());
-        Json result = Json::object();
-        if (method == "identify.list") result = s.lib.unidentified(*who);
-        else if (method == "identify.suggest") {
-          auto query = p.value("query", std::string());
-          if (query.size() > 200) { fail("bad_request", "bad request"); continue; }
-          try { result = s.lib.guess(p.at("item"), p.value("kind", std::string()), query); } catch (const Error&) { fail("not_found", "not found"); continue; }
-          if (!s.lookups) result["online"] = false;
-          result["upload"] = true;  // identify.set takes a picture
-          if (auto hash = result["online"] == true && query.empty() ? s.lib.hashFor(p.at("item")) : ""; !hash.empty()) {
-            auto said = sharedAnswers(*s.lookups, hash);
-            // Others may know that it is not the kind of video its library suggests.
-            if (!said.empty() && p.value("kind", "").empty() && said[0]["kind"] != result["guess"]["kind"]) result = s.lib.guess(p.at("item"), said[0]["kind"], query);
-            Json first = Json::array();
-            for (auto& x : said) if (x["kind"] == result["guess"]["kind"]) { x.erase("kind"); first.push_back(x); }
-            for (auto& x : result["suggestions"]) first.push_back(x);
-            result["suggestions"] = first;
-          }
-          if (result["online"] == true) {  // only for libraries that have opted in, and never for personal videos
-            bool ai = false; s.lib.online(p.at("item"), &ai);
-            auto found = searchTitles(s.lib, *s.lookups, result["guess"]["kind"], result["title"], result["year"], ai);
-            result["trouble"] = !found;
-            if (found) for (auto x : *found) { x["source"] = x.value("read", false) ? "ai" : "omdb"; result["suggestions"].push_back(std::move(x)); }
-          }
-        } else if (method == "identify.pictures") {  // posters to choose from, once a title is chosen
-          auto title = p.at("title").get<std::string>(), kind = p.at("kind").get<std::string>(), imdb = p.value("imdb", "");
-          if (title.empty() || title.size() > 200 || (kind != "films" && kind != "tv")) { fail("bad_request", "bad request"); continue; }
-          auto found = s.lookups && s.lib.online(p.at("item")) ? findPictures(*s.lookups, kind, title, p.value("year", 0), imdb) : std::optional(Json(Json::array()));
-          result = {{"pictures", found.value_or(Json::array())}, {"trouble", !found}};
-        } else if (method == "identify.lookup") {  // fills in the edit screen
-          auto title = p.value("title", ""), kind = p.at("kind").get<std::string>(), imdb = p.value("imdb", "");
-          if (title.size() > 200 || (title.empty() && imdb.empty()) || imdb.size() > 12 || (kind != "films" && kind != "tv")) { fail("bad_request", "bad request"); continue; }
-          bool ai = false;
-          auto found = s.lookups && s.lib.online(p.at("item"), &ai) ? lookUp(*s.lookups, kind, title, p.value("year", 0), imdb, ai) : std::optional(Json{{"details", nullptr}, {"episodes", Json::array()}});
-          result = found.value_or(Json{{"details", nullptr}, {"episodes", Json::array()}});
-          result["trouble"] = !found; result["certificates"] = ageRatings(); result["genres"] = genreNames();
-        } else if (method == "identify.set") {
-          Catalog::Identification d;
-          d.kind = p.at("kind"); d.title = p.value("title", ""); d.imdb = p.value("imdb", ""); d.image = p.value("image", ""); if (p.contains("edits")) d.edits = p["edits"]; d.year = p.value("year", 0); d.season = p.value("season", 0); d.episode = p.value("episode", 0); d.last = p.value("last", 0); d.whole = p.value("whole", false); d.folder = p.value("folder", false);
-          try { if (p.contains("picture") && !p["picture"].is_null()) d.picture = unb64(p["picture"].get<std::string>()); s.lib.identify(p.at("item"), d); } catch (const Json::exception&) { fail("bad_request", "bad request"); continue; } catch (const Error& e) { if (std::string(e.what()) == "missing") fail("not_found", "not found"); else fail("bad_request", "bad request"); continue; }
-        } else if (method == "identify.keep_all") s.lib.keepNames();
-        else if (method == "identify.forget") { if (!s.lib.forgetIdentity(p.at("item"))) { fail("not_found", "not found"); continue; } if (s.rescan) s.rescan(); }
-        else { fail("unknown_method", "unknown method"); continue; }
-        if (method != "identify.list" && method != "identify.suggest" && method != "identify.pictures" && method != "identify.lookup") { auto d = s.state.device(id); activity().record("identified", {{"name", d ? d->name : ""}}); }
-        c.send(kApi, ch.sealApi({{"id", rid}, {"result", result}}));
-      }
-      else if (method == "item.get") {
-        if (auto d = s.lib.details(r.at("params").at("item"), &*who)) c.send(kApi, ch.sealApi({{"id", rid}, {"result", *d}})); else fail("not_found", "not found");
-      } else if (method == "season.get") {
-        if (auto d = s.lib.season(r.at("params").at("item"), &*who)) c.send(kApi, ch.sealApi({{"id", rid}, {"result", *d}})); else fail("not_found", "not found");
-      } else if (method == "picture.read") {  // one of the posters offered above
-        auto& p = r.at("params");
-        auto off = p.at("offset").get<uint64_t>();
-        if (!who->unlimited() || !s.lookups) { fail("not_allowed", "not allowed"); continue; }
-        auto b = getPicture(s.lib, *s.lookups, p.at("image"));
-        if (!b || off > b->size()) { fail("not_found", "not found"); continue; }
-        auto end = std::min<uint64_t>(b->size(), off + kMaxRead);
-        c.send(kMedia, ch.sealMedia(rid, off, Bytes(b->begin() + long(off), b->begin() + long(end))));
-      } else if (method == "artwork.read" || method == "subtitle.read") {
-        auto& p = r.at("params");
-        auto item = p.at("item").get<std::string>();
-        auto off = p.at("offset").get<uint64_t>();
-        std::optional<Bytes> b;
-        if (!allowed(*who, item)) { fail("not_found", "not found"); continue; }
-        if (method == "subtitle.read") b = s.lib.subtitle(item, p.at("index").get<size_t>());
-        else if (auto a = s.lib.artwork(item, p.value("show", false))) b = std::move(a->second);
-        if (!b || off > b->size()) { fail("not_found", "not found"); continue; }
-        auto end = std::min<uint64_t>(b->size(), off + kMaxRead);  // a short or empty reply means the end
-        c.send(kMedia, ch.sealMedia(rid, off, Bytes(b->begin() + long(off), b->begin() + long(end))));
-      }
-      else if (method == "media.read") {
-        auto& p = r.at("params");
-        auto off = p.at("offset").get<uint64_t>();
-        auto len = p.at("length").get<uint64_t>();
-        if (!len || len > kMaxRead) { fail("bad_request", "length must be 1 to 1048576"); continue; }
-        Bytes data;
-        if (!allowed(*who, p.at("item"))) { fail("not_found", "not found"); continue; }
-        try { data = s.lib.read(p.at("item"), off, size_t(len)); } catch (const Error& e) { fail("not_found", e.what()); continue; }
-        open.active(p.at("item"));
-        c.send(kMedia, ch.sealMedia(rid, off, data));
-      } else fail("unknown_method", "unknown method");
-    } catch (const Json::exception&) { fail("bad_request", "bad request"); }
+      if (Clock::now() > by) return reply({{"status", "pending"}});
+      std::this_thread::sleep_for(milliseconds(400));
+      if (c.gone()) throw Error("closed");
+    }
+  }
+  static std::string shorten(std::string s) {
+    if (s.size() <= 64) return s;
+    size_t n = 64;  // never through the middle of a character
+    while (n && (uint8_t(s[n]) & 0xc0) == 0x80) --n;
+    s.resize(n);
+    return s;
+  }
+  static Bytes unhex(const std::string& s) { Bytes b; for (size_t i = 0; i + 1 < s.size(); i += 2) b.push_back(uint8_t(std::stoi(s.substr(i, 2), nullptr, 16))); return b; }
+
+  // ---- Sessions
+  Reply start(const Json& j, bool out) {
+    const auto alg = textField(j, "alg");
+    const bool basic = alg == kBasic;
+    if (!basic && alg != kAlg) throw Refused{};
+    const auto device = binField(j, "device", 16), x = binField(j, basic ? "nonce" : "x", 32), ek = basic ? Bytes{} : binField(j, "ek", 1184), payload = unb64(textField(j, "payload"));
+    const auto hash = startHash(alg, device, x, ek);
+    auto found = s_.state.secrets(hex(device));
+    const bool good = found && found->first.alg == alg && (found->first.status == "approved" || found->first.status == "code");
+    auto opens = [&](const Bytes& secret) { try { parseObject(openAs(alg, startKey(alg, secret, hash), 0, lpJoin({bytes("zest/2 start"), hash}), payload)); return true; } catch (const std::exception&) { return false; } };
+    // An unknown device is tried with a made-up key, so that it takes as long as one that is known. A basic one may already have moved on to its next secret.
+    Bytes used = good ? found->second.secret : randomBytes(32), next = good && !found->second.next.empty() ? found->second.next : randomBytes(32);
+    const bool first = opens(used), second = basic && opens(next);
+    if (!good || (!first && !second)) { activity().record("device_refused", Json::object(), true); throw Refused{}; }
+    if (!first) used = next;
+    State::Turn turn{found->first.id, {}, {}};
+    if (basic) turn = s_.state.turn(hex(device), used);  // the same answer however often it is asked
+    if (!useStart(turn.id, hash)) { activity().record("device_refused", Json::object(), true); throw Refused{}; }
+    auto s = std::shared_ptr<Session>(new Session{randomBytes(16), alg, {}, used, out, Caller(turn.id, out)});
+    Json hello{{"places", s_.remote.places()}};
+    Json r{{"v", 2}, {"sid", b64(s->sid)}};
+    if (basic) {
+      auto mine = randomBytes(32);
+      hello["lookup"] = b64(found->second.lookup); hello["record"] = b64(found->second.record);
+      if (!turn.name.empty()) { hello["device"] = b64(unhex(turn.name)); hello["secret"] = b64(turn.secret); }
+      s->keys = sessionKeys(alg, used, concat({x, mine}), hash, s->sid, mine, {});
+      r["nonce"] = b64(mine);
+    } else {
+      auto eph = Key::generate("X25519");
+      auto shared = eph.agree(Key::fromPublic("X25519", x));
+      auto [ct, secret] = Key::fromPublic("ML-KEM-768", ek).encapsulate();
+      auto now = s_.state.load();  // how to find this server later, even if its address or the private code has changed
+      hello["lookup"] = b64(now.lookup); hello["record"] = b64(now.record);
+      s->keys = sessionKeys(alg, used, concat({secret, shared}), hash, s->sid, eph.publicBytes(), ct);
+      r["x"] = b64(eph.publicBytes()); r["ct"] = b64(ct);
+    }
+    r["payload"] = b64(sealAs(alg, s->keys.reply, 0, lpJoin({bytes("zest/2 start reply"), s->keys.th}), padded(hello)));
+    add(s);
+    return json(r);
+  }
+  // Each start message works once, or someone who had copied one could send it again and again and push out the device's own. Only the device can make a new one, so nobody else can fill this.
+  bool useStart(const std::string& device, const Bytes& hash) {
+    std::lock_guard l(m_);
+    if (!starts_.count(device)) std::erase_if(starts_, [&](auto& x) { return !s_.state.device(x.first); });  // removed since, or it has a new number
+    auto& s = starts_[device];
+    if (!s.seen.insert(hash).second) return false;
+    s.order.push_back(hash);
+    if (s.order.size() > kMaxStarts) { s.seen.erase(s.order.front()); s.order.pop_front(); }
+    return true;
+  }
+  void add(const std::shared_ptr<Session>& s) {
+    std::lock_guard l(m_);
+    const auto now = Clock::now();
+    std::erase_if(sessions_, [&](auto& x) { return x.second->over(now); });
+    trim(s->who.device(), false, kMaxStarted - 1);
+    sessions_[s->sid] = s;
+  }
+  void trim(const std::string& device, bool started, size_t most) {  // the ones used longest ago go first. A copied start message cannot push out a session in use.
+    std::vector<std::pair<Clock::time_point, Bytes>> all;
+    for (auto& [k, x] : sessions_) { std::lock_guard o(x->m); if (x->started == started && x->who.device() == device) all.push_back({x->last, k}); }
+    std::sort(all.begin(), all.end());
+    for (size_t i = 0; i + most < all.size(); ++i) sessions_.erase(all[i].second);
+  }
+  // One encrypted piece of a video, for a player that fetches them itself: <link>/<track>/<piece>.mp4, or header.mp4. The address is the only proof, and is no use without the key.
+  Reply piece(const std::string& path, bool out) {
+    auto a = path.find('/'), b = path.find('/', a + 1);
+    if (a != 64 || b == path.npos || !path.ends_with(".mp4")) throw Refused{};
+    auto l = s_.links.find(path.substr(0, a));
+    if (!l || l->outside != out) throw Refused{};
+    std::shared_ptr<Session> s;
+    { std::lock_guard g(m_); for (auto& [k, x] : sessions_) if (x->who.tag == l->session) s = x; }
+    auto d = s_.state.device(l->device);
+    if (!s || !d || d->status != "approved") throw Refused{};
+    auto profile = s->who.profile(s_);
+    if (!profile || !s->who.allowed(s_, *profile, l->item)) throw Refused{};  // its limits may have changed since
+    { std::lock_guard o(s->m); if (s->open) s->open->active(l->item); }
+    auto number = [](const std::string& s) { if (s.empty() || s.size() > 6 || s.find_first_not_of("0123456789") != s.npos) throw Refused{}; return std::stol(s); };
+    const auto name = path.substr(b + 1, path.size() - b - 5);
+    const int track = int(number(path.substr(a + 1, b - a - 1))); const int64_t n = name == "header" ? -1 : number(name);
+    const auto size = l->stream->size(track, n);
+    return {200, {}, "video/mp4", (size / 16 + 1) * 16, [file = l->stream, seal = PieceSealer(l->key, uint64_t(n + 1)), track, n, size, at = uint64_t(0)]() mutable {
+      auto part = file->read(track, n, at, kPart);
+      at += part.size();
+      if (part.empty() && at < size) throw Error("closed");
+      return seal.next(part, at == size);
+    }};
+  }
+  Reply message(const Json& j, bool media, bool out, bool& proven) {
+    auto sid = binField(j, "sid", 16);
+    auto seq = numberField(j, "seq");
+    auto payload = unb64(textField(j, "payload"));
+    std::shared_ptr<Session> s;
+    { std::lock_guard l(m_); if (auto i = sessions_.find(sid); i != sessions_.end()) s = i->second; }
+    if (!s || s->over(Clock::now()) || s->outside != out) {
+      try { open(randomBytes(32), seq, requestAad(media, kAlg, sid, seq), payload); } catch (const Error&) {}
+      throw Refused{};
+    }
+    auto in = parseObject(openAs(s->alg, s->keys.client, seq, requestAad(media, s->alg, sid, seq), payload));
+    if (!s->take(seq)) throw Refused{};
+    auto forget = [&] { std::lock_guard l(m_); const auto id = s->who.device(); std::erase_if(sessions_, [&](auto& x) { return x.second->who.device() == id; }); s_.links.drop(id); };  // all of the device's
+    bool first;
+    { std::lock_guard o(s->m); first = !s->started; s->started = true; s->last = Clock::now(); }
+    if (first) {
+      try { s->who.rename(s_.state.started(s->who.device(), s->used)); } catch (const Error&) { forget(); throw Refused{}; }
+      { std::lock_guard o(s->m); s->open.emplace(activity(), s->who.device()); }
+      std::lock_guard l(m_);
+      trim(s->who.device(), true, kMaxSessions);
+    }
+    auto d = s_.state.device(s->who.device());
+    if (!d || d->status != "approved") { forget(); throw Refused{}; }  // removed while connected
+    proven = true;
+    auto seen = [&](const std::string& item) { std::lock_guard o(s->m); if (s->open) s->open->active(item); };
+    seen("");
+    auto reply = [&](const Json& what) { auto n = s->n++; return json({{"v", 2}, {"seq", seq}, {"n", n}, {"payload", b64(sealAs(s->alg, s->keys.server, n, replyAad(false, s->alg, sid, seq, n), padded(what)))}}); };
+    auto fault = [&](const std::string& code, const std::string& m) { return reply({{"error", {{"code", code}, {"message", m}}}}); };
+    try {
+      auto params = in.value("params", Json::object());
+      if (!params.is_object()) return fault("bad_request", "bad request");
+      auto a = answer(s_, s->who, media, in.at("method").get<std::string>(), params);
+      if (!a.bytes) return reply({{"result", a.result}});
+      seen(a.item);
+      auto n = s->n++;
+      return {200, concat({be64(n), sealAs(s->alg, s->keys.server, n, replyAad(true, s->alg, sid, seq, n), *a.bytes)}), "application/octet-stream"};
+    } catch (const Fault& e) { return fault(e.code, e.message); }
+    catch (const Json::exception&) { return fault("bad_request", "bad request"); }
+    catch (const std::exception&) { return fault("server", "something went wrong"); }
+  }
+};
+
+void talk(Desk& desk, Conn& c, const Address& from, bool outside) {
+  Porch::Place place(desk.porch, from, outside);
+  int unproven = 0;
+  for (bool proven = false;;) {
+    bool close = false;
+    Reply r;
+    try {
+      auto a = c.read(proven);
+      if (outside && !desk.services().remote.on()) return;  // switched off meanwhile
+      close = a.close;
+      r = desk.handle(a, from, outside, proven, c);
+      if (!proven && (a.method == "OPTIONS" || ++unproven >= kMaxUnproven)) close = true;  // nobody stays without proof
+    } catch (const Slow&) { r = json({{"v", 2}, {"error", "wait"}}, 429); close = true; }
+    catch (const Refused&) { r = json({{"v", 2}, {"error", "refused"}}, 403); close = true; }
+    catch (const Json::exception&) { r = json({{"v", 2}, {"error", "refused"}}, 403); close = true; }
+    catch (const Error& e) {
+      if (std::string_view(e.what()) == "closed" || std::string_view(e.what()) == "timed out") return;
+      r = json({{"v", 2}, {"error", "refused"}}, 403); close = true;
+    }
+    if (proven) place.leave();
+    c.write(r, close);
+    if (close) return c.finish();
   }
 }
 
@@ -399,8 +543,9 @@ int listenOn(uint16_t port, bool loopbackOnly) {
 }
 
 int serve(State& state, Catalog& catalog, Remote& remote, uint16_t port, bool loopbackOnly, bool discovery, std::optional<LookupOptions> lookups, std::function<void()> rescan) {
-  auto cfg = state.load();
-  Shared s{state, cfg, Identity::fromSeeds(cfg.edSeed, cfg.mldsaSeed), catalog, remote, {}, std::move(lookups), std::move(rescan), {}, {}, {}};
+  state.upgrade();
+  state.load();
+  Desk desk(state, catalog, remote, std::move(lookups), std::move(rescan));
   int fd = listenOn(port, loopbackOnly), on = 1;
 #ifndef ZEST_NO_DISCOVERY
   DNSServiceRef ref = nullptr;
@@ -422,13 +567,14 @@ int serve(State& state, Catalog& catalog, Remote& remote, uint16_t port, bool lo
     const bool outside = !isLocal(peer) || (remote.test() && peer.sin6_addr.s6_addr[12] == 127);
     if (outside && !remote.on()) { ::close(c); activity().record("outside_refused", Json::object(), true); continue; }
     if (outside) remote.arrived();
-    auto& doors = (outside ? s.outside : s.home).doors;
+    auto& doors = (outside ? desk.outside : desk.home).doors;
     Address from; std::copy_n(peer.sin6_addr.s6_addr, 16, from.begin());
+    if (outside && !IN6_IS_ADDR_V4MAPPED(&peer.sin6_addr)) std::fill(from.begin() + 8, from.end(), 0);  // one customer has a whole range of these
     if (!doors.enter(from)) { ::close(c); continue; }
     ::setsockopt(c, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
     try {
-      std::thread([&s, &doors, c, from, outside] {
-        { Conn conn(c); try { session(s, conn, from, outside); } catch (...) {} }  // drop quietly; tell a prober nothing
+      std::thread([&desk, &doors, c, from, outside] {
+        { Conn conn(c); try { talk(desk, conn, from, outside); } catch (...) {} }  // drop quietly; tell a prober nothing
         doors.leave(from);
       }).detach();
     } catch (const std::system_error&) { ::close(c); doors.leave(from); }  // no room for another thread

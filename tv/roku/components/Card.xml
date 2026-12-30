@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- A poster with its title below. The title stands in for the poster until there is one. -->
+<component name="Card" extends="Group">
+  <script type="text/brightscript" uri="Picture.brs" />
+  <script type="text/brightscript" uri="Card.brs" />
+  <interface>
+    <field id="itemContent" type="node" onChange="onContent" />
+    <field id="width" type="float" onChange="onSize" />
+    <field id="height" type="float" />
+  </interface>
+  <children>
+    <Rectangle id="back" translation="[10,10]" />
+    <Label id="cover" translation="[26,30]" wrap="true" maxLines="6" color="0xeef2f8ff"><Font role="font" uri="pkg:/fonts/SpaceGrotesk.ttf" size="32" /></Label>
+    <Poster id="poster" translation="[10,10]" loadDisplayMode="scaleToZoom" />
+    <Rectangle id="track" height="6" color="0x0b1020cc" visible="false" />
+    <Rectangle id="done" height="6" color="0xff9a2eff" visible="false" />
+    <Label id="name" wrap="true" maxLines="2" lineSpacing="0" color="0xeef2f8ff" font="font:SmallBoldSystemFont" />
+    <Label id="detail" maxLines="1" color="0xa6b3c8ff" font="font:SmallSystemFont" />
+  </children>
+</component>

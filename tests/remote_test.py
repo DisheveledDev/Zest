@@ -147,6 +147,29 @@ try:
     db = (root / "central.db").read_bytes() + b"".join(f.read_bytes() for f in root.glob("central.db-*")); ok(email.encode() not in db and str(outside).encode() not in db, "the service cannot read it")
     change = lambda new, **k: call(admin, "POST", "/api/code", {"current": PW, "email": email, "code": new, **k}, c); ok(change("1234")[1]["error"] == "weak_code" and change("1234", weak=True)[0] == 200, "an easy code while it is on, on purpose"); ok(state(admin, c, "ready")["easy_code"] and where(email, "1234")[0]["port"] == outside, "stays on")
 
+    # A TV with a one-time code cannot use the email and code, so it has an address record of its own
+    tool = lambda *a: subprocess.run([regtest, f"https://127.0.0.1:{cport}", root / "c.pem", *map(str, a)], capture_output=True, text=True, timeout=20).stdout.split("\n")[0]
+    made = call(admin, "POST", "/api/devices/code", {"name": "Holiday TV"}, c)[1]; tv = tool("tv", outside, made["code"]).split(); ok(len(tv) == 2, tv); ok(tool("tv-where", *tv) == "none", "not before it is registered")
+    def tv_where(want):
+        for _ in range(60):
+            if (got := tool("tv-where", *tv)) == want or (want is None and got != "none"): return got
+            time.sleep(.1)
+    call(admin, "POST", "/api/remote/check", {}, c); ok(json.loads(tv_where(None) or "[]")[:1] == [{"host": "127.0.0.1", "port": outside}], "the TV finds the server from outside"); ok(tool("tv-where", tv[1], tv[1]) == "none", "an unknown ID looks the same")
+    d = [x for x in call(admin, "GET", "/api/devices", None, c)[1]["devices"] if x["name"] == "Holiday TV"]; ok(call(admin, "POST", "/api/devices/revoke", {"id": d[0]["id"]}, c)[0] == 200 and not [x for x in call(admin, "GET", "/api/devices", None, c)[1]["devices"] if x["name"] in ("Holiday TV", "")], "removed")
+    call(admin, "POST", "/api/remote/check", {}, c); ok(tv_where("[]") == "[]", "its record is emptied once it is removed"); state(admin, c, "ready")
+
+    # One stranger gets a few places and keeps none of them, so a paired device still gets in
+    def alive(s):
+        try: s.setblocking(False); return s.recv(1, socket.MSG_PEEK) != b""
+        except BlockingIOError: return True
+        except OSError: return False
+        finally: s.setblocking(True); s.settimeout(3)
+    few = [socket.create_connection(("127.0.0.1", outside), 3) for _ in range(24)]; time.sleep(.5); left = [s for s in few if alive(s)]; ok(len(left) == 8, f"{len(left)} places for one address")
+    for s in left: s.sendall(b"OPTIONS / HTTP/1.1\r\n\r\n")
+    time.sleep(.3); ok(all(s.recv(999).startswith(b"HTTP/1.1 204") and s.recv(9) == b"" for s in left), "answered once, then closed")
+    for s in few: s.close()
+    time.sleep(.3); made = call(admin, "POST", "/api/devices/code", {"name": "Second TV"}, c)[1]; ok(len(tool("tv", outside, made["code"]).split()) == 2, "the household still gets in"); call(admin, "POST", "/api/devices/revoke", {"id": [x for x in call(admin, "GET", "/api/devices", None, c)[1]["devices"] if x["name"] == "Second TV"][0]["id"]}, c)
+
     # Strangers cannot use up the places meant for the household, and are cut off soon
     crowd = [socket.create_connection(("127.0.0.1", outside), 3) for _ in range(40)]; time.sleep(.5); began = time.time()
     with socket.create_connection(("127.0.0.1", outside), 3) as s: s.settimeout(3); ok(s.recv(1) == b"", "too many at once"); ok(time.time() - began < 2, "refused at once")

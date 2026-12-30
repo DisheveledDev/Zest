@@ -3,7 +3,7 @@ import CryptoKit
 import Foundation
 
 public enum ZestError: Error, Equatable {
-    case badMessage, wrongDetails, wrongServer, denied, closed, timedOut, notFound, missing, chooseProfile, wrongPin, tooManyPins, notAllowed, notConfirmed, unsafeVideo, unplayable
+    case badMessage, wrongDetails, wrongServer, denied, closed, timedOut, notFound, missing, chooseProfile, wrongPin, tooManyPins, tooManyTries, notAllowed, notConfirmed, unsafeVideo, unplayable
     case remote(String)
 }
 
@@ -36,8 +36,11 @@ func open(_ key: Data, _ seq: UInt64, aad: Data, _ c: Data) throws -> Data {
     return try AES.GCM.open(box, using: SymmetricKey(data: key), authenticating: aad)
 }
 
+/// The part of them that finds the server, which is all a paired device keeps.
+public struct FindKeys: Codable, Sendable, Equatable { let lookup, record: Data }
+
 /// Keys made from the email and private code. The email and code themselves are never stored.
-public struct AccountKeys: Codable, Sendable, Equatable {
+public struct AccountKeys: Sendable, Equatable {
     public let lookup, record, pairing: Data
 
     /// Slow by design: call it off the main thread.
@@ -49,7 +52,7 @@ public struct AccountKeys: Codable, Sendable, Equatable {
         let prk = hkdfExtract(salt: label("root"), Data(root))
         lookup = hkdfExpand(prk, label("lookup")); record = hkdfExpand(prk, label("record")); pairing = hkdfExpand(prk, label("pairing"))
     }
-    init(lookup: Data, record: Data, pairing: Data) { self.lookup = lookup; self.record = record; self.pairing = pairing }
+    var find: FindKeys { .init(lookup: lookup, record: record) }
     private static let space: Set<Character> = [" ", "\t", "\n", "\r", "\r\n"]
     static func normalise(email: String) -> String {
         let t = String(email.drop { space.contains($0) }.reversed().drop { space.contains($0) }.reversed())
@@ -59,15 +62,4 @@ public struct AccountKeys: Codable, Sendable, Equatable {
         if code.allSatisfy({ space.contains($0) || $0 == "-" || ("0"..."9").contains($0) }) { return code.filter { ("0"..."9").contains($0) } }
         return code.split { space.contains($0) }.joined(separator: " ")
     }
-}
-
-public struct Identity: Sendable {
-    let ed: Curve25519.Signing.PrivateKey
-    let mldsa: MLDSA65.PrivateKey
-    public init() throws { ed = .init(); mldsa = try .init() }
-    init(edSeed: Data, mldsaSeed: Data) throws {
-        ed = try .init(rawRepresentation: edSeed); mldsa = try .init(seedRepresentation: mldsaSeed, publicKey: nil)
-    }
-    var fingerprint: Data { Self.fingerprint(ed.publicKey.rawRepresentation, mldsa.publicKey.rawRepresentation) }
-    static func fingerprint(_ e: Data, _ m: Data) -> Data { H(label("identity"), e, m) }
 }

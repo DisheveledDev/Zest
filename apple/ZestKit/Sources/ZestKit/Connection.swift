@@ -175,121 +175,101 @@ public struct MediaDetails: Codable, Sendable, Hashable {
     public let `private`: Bool?
 }
 
-/// One encrypted connection to a server.
-actor Connection {
-    enum Status: Equatable { case pending, approved(Approval), denied }
+/// One encrypted session with a server, over as many as six connections.
+actor Session {
     /// `places` are where the server can be found later. `lookup` and `record` find it if those change, and are new if its private code is.
-    /// `alone`: the server let this device in by itself, without asking anyone.
-    struct Approval: Equatable { let accessKey: Data?, lookup: Data?, record: Data?, places: [Place]?, alone: Bool }
-    private enum Reply: Sendable { case api(Data), media(Data) }
-    nonisolated let number: String
-    nonisolated let serverFp: Data
-    private nonisolated let nw: NWConnection
-    private var channel: Channel
-    private var nextID: UInt32 = 0
-    private var waiting: [UInt32: CheckedContinuation<Reply, Error>] = [:]
+    struct About: Decodable { let places: [Place]?; let lookup, record: Data? }
+    private struct Line { let wire: Wire; var proven = false, since = ContinuousClock.now }  // proven: a message has opened on it, so the server takes long ones
+    private enum Reply: Sendable { case json(Data), bytes(Data) }
+    nonisolated let about: About
+    private let endpoint: NWEndpoint, mobile: Bool, keys: SessionKeys
+    private var seq: UInt64 = 0
+    private var idle: [Line], open = 1
+    private var queue: [CheckedContinuation<Void, Never>] = []
     private(set) var failed = false
 
-    private init(nw: NWConnection, channel: Channel, number: String, serverFp: Data) {
-        self.nw = nw; self.channel = channel; self.number = number; self.serverFp = serverFp
-    }
-    deinit { nw.cancel() }
-    nonisolated func close() { nw.cancel() }
-
-    static func open(_ endpoint: NWEndpoint, handshake: ClientHandshake, expecting fp: Data?, mobile: Bool = true) async throws -> Connection {
-        let tcp = NWProtocolTCP.Options()
-        tcp.noDelay = true; tcp.connectionTimeout = 5
-        tcp.enableKeepalive = true; tcp.keepaliveIdle = 20; tcp.keepaliveInterval = 5; tcp.keepaliveCount = 3  // notices a connection that has quietly gone
-        let how = NWParameters(tls: nil, tcp: tcp)
-        if !mobile { how.prohibitedInterfaceTypes = [.cellular]; how.prohibitExpensivePaths = true }  // the second covers hotspots, and VPNs over mobile data
-        let nw = NWConnection(to: endpoint, using: how)
-        // The system would go on waiting for an address that refuses or never answers. Other reasons are left alone: someone may
-        // just be answering the question about the local network.
-        nw.stateUpdateHandler = { [weak nw] in if case .waiting(.posix(let e)) = $0, e == .ECONNREFUSED || e == .ETIMEDOUT { nw?.cancel() } }
-        let timer = Task { try await Task.sleep(for: .seconds(10)); nw.cancel() }
-        defer { timer.cancel(); nw.stateUpdateHandler = nil }
-        do {
-            return try await withTaskCancellationHandler {
-                nw.start(queue: .global(qos: .userInitiated))
-                try await send(nw, 1, handshake.hello())
-                let (t, reply) = try await receive(nw, limit: 64 << 10)
-                guard t == 1 else { throw ZestError.badMessage }
-                let r = try handshake.finish(reply)
-                guard fp == nil || fp == r.serverFp else { throw ZestError.wrongServer }
-                try await send(nw, 1, r.message)
-                return Connection(nw: nw, channel: r.channel, number: r.number, serverFp: r.serverFp)
-            } onCancel: { nw.cancel() }
-        } catch { nw.cancel(); throw error }
+    private init(_ endpoint: NWEndpoint, mobile: Bool, wire: Wire, keys: SessionKeys, about: About) {
+        self.endpoint = endpoint; self.mobile = mobile; self.keys = keys; self.about = about; idle = [Line(wire: wire)]
     }
 
-    /// Next session status. Only valid before `start()`.
-    func status() async throws -> Status {
-        let nw = self.nw
-        let (t, body) = try await withTaskCancellationHandler { try await Self.receive(nw) } onCancel: { nw.cancel() }
-        guard t == 2 else { throw ZestError.badMessage }
-        struct S: Decodable { let event, status: String; let access_key, lookup, record: Data?; let places: [Place]?; let alone: Bool? }
-        let s = try JSONDecoder().decode(S.self, from: channel.openApi(body))
-        switch s.status {
-        case "pending": return .pending
-        case "approved": return .approved(.init(accessKey: s.access_key, lookup: s.lookup, record: s.record, places: s.places, alone: s.alone ?? false))
-        default: return .denied
-        }
+    static func start(_ endpoint: NWEndpoint, device: Data, secret: Data, mobile: Bool) async throws -> Session {
+        let wire = Wire(endpoint, mobile: mobile), start = SessionStart(mine: try Exchange(), device: device, secret: secret)
+        let r = try await wire.post("/v2/session", start.message(), within: 10)
+        // Anyone on the network could write a refusal, so it is never a reason to forget the server.
+        guard r.status == 200 else { throw [403: .denied, 429: .tooManyTries][r.status] ?? ZestError.badMessage }
+        let (keys, about) = try start.finish(r.body)
+        let s = Session(endpoint, mobile: mobile, wire: r.last ? Wire(endpoint, mobile: mobile) : wire, keys: keys, about: try JSONDecoder().decode(About.self, from: about))
+        return s
     }
-
-    func start() {
-        let nw = self.nw
-        // Leaving the house, or coming home, takes this connection's network away. Better to give up soon and connect again than to wait.
-        nw.viabilityUpdateHandler = { [weak self] good in Task { await self?.viable(good) } }
-        Task { [weak self] in
-            do {
-                while true {
-                    let (t, body) = try await Self.receive(nw)
-                    guard let self else { return }
-                    try await self.handle(t, body)
-                }
-            } catch { await self?.fail(error) }
-        }
-    }
-    private var lost: Task<Void, Error>?
-    private func viable(_ good: Bool) {
-        lost?.cancel()
-        lost = good ? nil : Task { [weak self] in try await Task.sleep(for: .seconds(3)); await self?.fail(ZestError.closed) }
-    }
-    private func handle(_ type: UInt8, _ body: Data) throws {
-        if type == 3 {
-            let m = try channel.openMedia(body)
-            waiting.removeValue(forKey: m.id)?.resume(returning: .media(m.data))
-        } else if type == 2 {
-            let d = try channel.openApi(body)
-            struct Head: Decodable { let id: UInt32?; let event: String?; let status: String? }
-            let h = try JSONDecoder().decode(Head.self, from: d)
-            if h.event == "session", h.status == "denied" { throw ZestError.denied }
-            if let id = h.id { waiting.removeValue(forKey: id)?.resume(returning: .api(d)) }
-        } else { throw ZestError.badMessage }
-    }
-    private func fail(_ e: Error) {
+    func close() {
         failed = true
-        nw.cancel()
-        waiting.values.forEach { $0.resume(throwing: e) }
-        waiting = [:]
+        idle.forEach { $0.wire.close() }; idle = []
+        queue.forEach { $0.resume() }; queue = []
     }
 
-    private struct Request<P: Encodable>: Encodable { let id: UInt32; let method: String; let params: P }
-    private func call<P: Encodable>(_ method: String, _ params: P) async throws -> Reply {
-        guard !failed else { throw ZestError.closed }
-        nextID += 1
-        let id = nextID
-        let frame = try channel.sealApi(Request(id: id, method: method, params: params))
-        let timer = Task { try await Task.sleep(for: .seconds(60)); self.fail(ZestError.timedOut) }
-        defer { timer.cancel() }
-        return try await withCheckedThrowingContinuation { c in
-            waiting[id] = c
-            // Queued here, before any other call can seal, so frames leave in sequence.
-            Self.enqueue(nw, 2, frame) { e in if let e { Task { await self.fail(e) } } }
+    private func take() async throws -> (Line, fresh: Bool) {
+        while !failed {
+            if let l = idle.popLast() {
+                if .now - l.since < .seconds(l.proven ? 100 : 10) { return (l, false) }  // the server hangs up on quiet ones a little later
+                l.wire.close(); open -= 1
+            } else if open < 6 { open += 1; return (Line(wire: Wire(endpoint, mobile: mobile)), true) }
+            else { await withCheckedContinuation { queue.append($0) } }
         }
+        throw ZestError.closed
+    }
+    private func give(_ l: Line?) {
+        if var l, !failed { l.since = .now; idle.append(l) } else { l?.wire.close(); open -= 1 }
+        if !queue.isEmpty { queue.removeFirst().resume() }
+    }
+
+    private struct Request<P: Encodable>: Encodable { let method: String; let params: P }
+    private func call<P: Encodable & Sendable>(_ method: String, _ params: P, media: Bool = false) async throws -> Reply {
+        // Someone who stops waiting, such as by scrolling past a poster, should not cost the connection.
+        try await Task { try await self.send(method, params, media) }.value
+    }
+    private func send<P: Encodable>(_ method: String, _ params: P, _ media: Bool) async throws -> Reply {
+        while true {
+            var (line, fresh) = try await take()
+            do {
+                let n = seq, body = try keys.seal(n, media: media, Request(method: method, params: params))
+                seq += 1
+                if body.count > 64 << 10, !line.proven { _ = try await exchange(&line, "profile.list", None(), false) }
+                let r = try await exchange(&line, n, body, media)
+                give(r.last ? nil : line)
+                return r.reply
+            } catch {
+                line.wire.close(); give(nil)
+                switch error as? ZestError {
+                case .tooManyTries: throw error
+                case .timedOut: close(); throw error
+                case .badMessage where !fresh: throw error
+                default:
+                    // The server may have hung up on a connection nobody was using. A new one tells whether it is still there.
+                    if fresh || failed { close(); throw error }
+                    idle.forEach { $0.wire.close() }; open -= idle.count; idle = []
+                }
+            }
+        }
+    }
+    private func exchange<P: Encodable>(_ line: inout Line, _ method: String, _ params: P, _ media: Bool) async throws -> (reply: Reply, last: Bool) {
+        let n = seq, body = try keys.seal(n, media: media, Request(method: method, params: params))
+        seq += 1
+        return try await exchange(&line, n, body, media)
+    }
+    private func exchange(_ line: inout Line, _ n: UInt64, _ body: Data, _ media: Bool) async throws -> (reply: Reply, last: Bool) {
+        let r = try await line.wire.post(media ? "/v2/media" : "/v2/message", body)
+        switch r.status {
+        case 200: break
+        case 403: close(); throw ZestError.closed  // the session has ended, or someone wants it to seem so. A new one will tell
+        case 429: throw ZestError.tooManyTries
+        default: throw ZestError.badMessage
+        }
+        let reply: Reply = media && r.type.hasPrefix("application/octet-stream") ? .bytes(try keys.openMedia(n, r.body)) : .json(try keys.open(n, r.body))
+        if !line.proven { line.proven = true; line.wire.watch { [weak self] in Task { await self?.close() } } }
+        return (reply, r.last)
     }
     private struct Answer<R: Decodable>: Decodable { struct E: Decodable { let code, message: String }; let result: R?; let error: E? }
-    private struct None: Codable {}
+    private struct None: Codable, Sendable {}
     private func check<R: Decodable>(_ d: Data, _: R.Type) throws -> R {
         let a = try JSONDecoder().decode(Answer<R>.self, from: d)
         if let e = a.error { throw ["not_found": .missing, "choose_profile": .chooseProfile, "wrong_pin": .wrongPin, "too_many": .tooManyPins, "not_allowed": .notAllowed][e.code] ?? ZestError.remote(e.message) }
@@ -301,7 +281,7 @@ actor Connection {
         struct R: Decodable { let libraries: [Library]; let items: [MediaItem]; let next: Int?; let `continue`: [String]?; let unidentified: Int? }
         var items: [MediaItem] = [], going: [String] = [], unsure = 0, seen = Set<String>(), offset = 0, pages = 0
         while true {
-            guard case .api(let d) = try await call("library.list", P(offset: offset)) else { throw ZestError.badMessage }
+            guard case .json(let d) = try await call("library.list", P(offset: offset)) else { throw ZestError.badMessage }
             let r = try check(d, R.self)
             going += r.continue ?? []
             unsure += r.unidentified ?? 0
@@ -312,8 +292,8 @@ actor Connection {
             offset = next
         }
     }
-    private func ask<P: Encodable, R: Decodable>(_ method: String, _ params: P, _: R.Type) async throws -> R {
-        guard case .api(let d) = try await call(method, params) else { throw ZestError.badMessage }
+    private func ask<P: Encodable & Sendable, R: Decodable>(_ method: String, _ params: P, _: R.Type) async throws -> R {
+        guard case .json(let d) = try await call(method, params) else { throw ZestError.badMessage }
         return try check(d, R.self)
     }
     func profiles() async throws -> Profiles { try await ask("profile.list", None(), Profiles.self) }
@@ -370,7 +350,7 @@ actor Connection {
     }
     func details(_ item: String) async throws -> MediaDetails {
         struct P: Encodable { let item: String }
-        guard case .api(let d) = try await call("item.get", P(item: item)) else { throw ZestError.badMessage }
+        guard case .json(let d) = try await call("item.get", P(item: item)) else { throw ZestError.badMessage }
         return try check(d, MediaDetails.self)
     }
     func season(_ item: String) async throws -> [EpisodeFacts] {
@@ -386,12 +366,12 @@ actor Connection {
         struct P: Encodable { let item: String; let index, offset: Int }
         return try await whole("subtitle.read", limit: 4 << 20) { P(item: item, index: index, offset: $0) }
     }
-    private func whole<P: Encodable>(_ method: String, limit: Int, _ params: (Int) -> P) async throws -> Data {
+    private func whole<P: Encodable & Sendable>(_ method: String, limit: Int, _ params: (Int) -> P) async throws -> Data {
         var out = Data()
         while true {
-            switch try await call(method, params(out.count)) {
-            case .api(let d): _ = try check(d, None.self); throw ZestError.badMessage
-            case .media(let d):
+            switch try await call(method, params(out.count), media: true) {
+            case .json(let d): _ = try check(d, None.self); throw ZestError.badMessage
+            case .bytes(let d):
                 out += d
                 guard out.count <= limit else { throw ZestError.badMessage }
                 if d.count < 1 << 20 { return out }
@@ -400,32 +380,9 @@ actor Connection {
     }
     func read(_ item: String, offset: UInt64, length: Int) async throws -> Data {
         struct P: Encodable { let item: String; let offset: UInt64; let length: Int }
-        switch try await call("media.read", P(item: item, offset: offset, length: length)) {
-        case .media(let d): return d
-        case .api(let d): _ = try check(d, None.self); throw ZestError.badMessage
-        }
-    }
-
-    // MARK: Frames
-    private static func enqueue(_ nw: NWConnection, _ type: UInt8, _ body: Data, _ done: @escaping @Sendable (Error?) -> Void) {
-        nw.send(content: Data(be32: UInt32(body.count + 1)) + [type] + body, completion: .contentProcessed { done($0) })
-    }
-    private static func send(_ nw: NWConnection, _ type: UInt8, _ body: Data) async throws {
-        try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
-            enqueue(nw, type, body) { e in if let e { c.resume(throwing: e) } else { c.resume() } }
-        }
-    }
-    private static func receive(_ nw: NWConnection, limit: Int = 2 << 20) async throws -> (UInt8, Data) {
-        let n = Int(try await exactly(nw, 4).beValue)
-        guard n >= 1, n <= limit else { throw ZestError.badMessage }
-        let b = try await exactly(nw, n)
-        return (b[b.startIndex], Data(b.dropFirst()))
-    }
-    private static func exactly(_ nw: NWConnection, _ n: Int) async throws -> Data {
-        try await withCheckedThrowingContinuation { c in
-            nw.receive(minimumIncompleteLength: n, maximumLength: n) { d, _, _, e in
-                if let d, d.count == n { c.resume(returning: d) } else { c.resume(throwing: e ?? ZestError.closed) }
-            }
+        switch try await call("media.read", P(item: item, offset: offset, length: length), media: true) {
+        case .bytes(let d): return d
+        case .json(let d): _ = try check(d, None.self); throw ZestError.badMessage
         }
     }
 }

@@ -82,7 +82,7 @@ jobs:
           path: dist/${{ matrix.file }}
           if-no-files-found: error
 
-  tv:  # Trial apps for LG and Roku TVs. They talk only to the test server in prototypes, not to Zest.
+  tv:  # The apps for LG and Roku TVs
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -90,21 +90,20 @@ jobs:
         with:
           persist-credentials: false
       - name: Libraries  # exactly those in the lock file, and none may run a script of its own while installing
-        run: cd prototypes && npm ci --ignore-scripts --no-fund --no-audit
+        run: cd tv && npm ci --ignore-scripts --no-fund --no-audit
       - name: Build
         run: |
           if [ "$GITHUB_REF_TYPE" = tag ]; then export VERSION=${GITHUB_REF_NAME#v}; fi
-          cd prototypes && node build-webos.mjs && node build-roku.mjs
+          cd tv && node build-webos.mjs && node build-roku.mjs
       - name: Check
         run: |
-          cd prototypes && node check-examples.mjs
-          npx --no-install bsc --rootDir out/roku --files 'manifest' --files 'source/**/*' --files 'components/**/*' --create-package false --copy-to-staging false
-          ar t out/zest-trial-webos.ipk | grep -q data.tar.gz
-          unzip -l out/zest-trial-roku.zip | grep -q ' manifest$'
+          cd tv && npx --no-install bsc --rootDir out/roku --files 'manifest' --files 'source/**/*' --files 'components/**/*' --create-package false --copy-to-staging false
+          ar t out/zest-webos.ipk | grep -q data.tar.gz
+          unzip -l out/zest-roku.zip | grep -q ' manifest$'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: zest-trial-tv
-          path: prototypes/out/zest-trial-*
+          name: zest-tv
+          path: tv/out/zest-*
           if-no-files-found: error
 
   release:
@@ -127,4 +126,4 @@ jobs:
       - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Zest ${GITHUB_REF_NAME#v}" --generate-notes --notes "$NOTES" dist/*
         env:
           GH_TOKEN: ${{ github.token }}
-          NOTES: The two `zest-trial` files are test apps for LG webOS and Roku TVs. They try out a new protocol with a test server and cannot connect to Zest yet. See `prototypes/README.md`.
+          NOTES: `zest-webos.ipk` and `zest-roku.zip` are early apps for LG and Roku TVs. Nobody has tried them on a real TV yet. `tv/README.md` says how to install them.

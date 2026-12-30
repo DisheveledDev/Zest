@@ -84,7 +84,12 @@ Bytes hkdfExtract(const Bytes& salt, const Bytes& ikm) {
   nn(HMAC(EVP_sha256(), salt.data(), int(salt.size()), ikm.data(), ikm.size(), o.data(), &n), "hkdf");
   return o;
 }
-Bytes hkdfExpand(const Bytes& prk, const Bytes& info) { return hkdfExtract(prk, concat({info, {1}})); }  // single block
+Bytes hkdfExpand(const Bytes& prk, const Bytes& info, size_t size) {
+  Bytes out, last;
+  for (uint8_t i = 1; out.size() < size; ++i) { last = hkdfExtract(prk, concat({last, info, {i}})); out.insert(out.end(), last.begin(), last.end()); }
+  out.resize(size);
+  return out;
+}
 Bytes argon2id(const Bytes& pass, const Bytes& salt) {
   std::unique_ptr<EVP_KDF, decltype(&EVP_KDF_free)> kdf(nn(EVP_KDF_fetch(nullptr, "ARGON2ID", nullptr), "argon2"), EVP_KDF_free);
   std::unique_ptr<EVP_KDF_CTX, decltype(&EVP_KDF_CTX_free)> c(nn(EVP_KDF_CTX_new(kdf.get()), "argon2"), EVP_KDF_CTX_free);
@@ -127,6 +132,44 @@ Bytes open(const Bytes& key, uint64_t seq, const Bytes& aad, const Bytes& in) {
   o.resize(len);
   return o;
 }
+
+static Bytes cbc(const EVP_CIPHER* kind, bool encrypt, const Bytes& key, const Bytes& iv, const Bytes& in) {
+  Cipher c(EVP_CIPHER_CTX_new(), EVP_CIPHER_CTX_free);
+  Bytes o(in.size() + 16);
+  int n = 0, m = 0;
+  ok(EVP_CipherInit_ex2(c.get(), kind, key.data(), iv.data(), encrypt, nullptr), "cbc");
+  ok(EVP_CipherUpdate(c.get(), o.data(), &n, in.data(), int(in.size())), "cbc");
+  if (EVP_CipherFinal_ex(c.get(), o.data() + n, &m) <= 0) throw Error("cannot decrypt");
+  o.resize(size_t(n + m));
+  return o;
+}
+static Bytes basicIv(const Bytes& mac, const Bytes& aad) { auto h = hkdfExtract(mac, concat({lpJoin({bytes("zest/2 iv")}), aad})); h.resize(16); return h; }  // Extract is HMAC
+Bytes sealBasic(const Bytes& key, const Bytes& aad, const Bytes& plain) {
+  if (key.size() != 64) throw Error("bad key");
+  Bytes enc(key.begin(), key.begin() + 32), mac(key.begin() + 32, key.end());
+  auto body = cbc(EVP_aes_256_cbc(), true, enc, basicIv(mac, aad), plain);
+  return concat({body, hkdfExtract(mac, concat({aad, body}))});
+}
+Bytes openBasic(const Bytes& key, const Bytes& aad, const Bytes& in) {
+  if (key.size() != 64 || in.size() < 48 || in.size() % 16) throw Error("cannot decrypt");
+  Bytes enc(key.begin(), key.begin() + 32), mac(key.begin() + 32, key.end()), body(in.begin(), in.end() - 32);
+  if (!equal(hkdfExtract(mac, concat({aad, body})), Bytes(in.end() - 32, in.end()))) throw Error("cannot decrypt");  // checked before anything is decrypted
+  return cbc(EVP_aes_256_cbc(), false, enc, basicIv(mac, aad), body);
+}
+PieceSealer::PieceSealer(const Bytes& key, uint64_t iv) : c_(EVP_CIPHER_CTX_new(), EVP_CIPHER_CTX_free) {
+  if (key.size() != 16) throw Error("bad key");
+  const auto first = concat({be64(0), be64(iv)});
+  ok(EVP_CipherInit_ex2(c_.get(), EVP_aes_128_cbc(), key.data(), first.data(), 1, nullptr), "cbc");
+}
+Bytes PieceSealer::next(const Bytes& plain, bool last) {
+  Bytes o(plain.size() + 32);
+  int n = 0, m = 0;
+  ok(EVP_CipherUpdate(c_.get(), o.data(), &n, plain.data(), int(plain.size())), "cbc");
+  if (last) ok(EVP_CipherFinal_ex(c_.get(), o.data() + n, &m), "cbc");
+  o.resize(size_t(n + m));
+  return o;
+}
+Bytes sealPiece(const Bytes& key, uint64_t iv, const Bytes& plain) { return PieceSealer(key, iv).next(plain, true); }
 
 void KeyDeleter::operator()(EVP_PKEY* k) const { EVP_PKEY_free(k); }
 Key Key::generate(const char* alg) { return Key(nn(EVP_PKEY_Q_keygen(nullptr, nullptr, alg), "keygen")); }

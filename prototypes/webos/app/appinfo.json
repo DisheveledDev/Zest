@@ -1,1 +1,0 @@
-{ "id": "com.zestdeck.trial", "version": "0.0.1", "vendor": "ZestDeck", "type": "web", "main": "index.html", "title": "Zest trial", "icon": "icon.png", "largeIcon": "largeIcon.png", "resolution": "1920x1080" }

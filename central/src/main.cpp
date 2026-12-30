@@ -90,7 +90,12 @@ class Central {
   Response handle(const Request& r) {
     const auto who = network(r.peer);
     if (!minute_.allow(who, o_.perMinute, std::chrono::seconds(60))) throw Refuse{429, "too_many"};
-    if (r.method == "GET" && r.path == "/v1/key" && r.query.empty()) return jsonResponse(keys().first->publicPart());
+    if (r.method == "GET" && r.path == "/v1/key" && r.query.empty()) return forPages(jsonResponse(keys().first->publicPart()));
+    if (r.method == "POST" && r.path == "/v2/locate" && r.query.empty()) {  // for a TV with no key exchange. Only it and its server can open the record
+      auto j = parseJson(r.body);
+      if (!j.is_object() || j.size() != 2 || j.value("v", 0) != 2) throw Refuse{400, "bad_request"};
+      return jsonResponse({{"v", 2}, {"record", store_.locate(b64(blob(j, "lookup_id", 32)))}});
+    }
     if (r.method != "POST" || r.path != "/v1/message" || !r.query.empty()) throw Refuse{404, "not_found"};
     asked_ = Clock::now().time_since_epoch().count();
     auto e = parseJson(r.body);
@@ -106,9 +111,10 @@ class Central {
     catch (const Refuse& x) { out = {{"status", x.status}, {"body", {{"error", x.code}}}}; }
     catch (const Json::exception&) { out = {{"status", 400}, {"body", {{"error", "bad_request"}}}}; }
     catch (const std::exception&) { out = {{"status", 500}, {"body", {{"error", "server"}}}}; }
-    return jsonResponse(sealReply(q.second, out));
+    return forPages(jsonResponse(sealReply(q.second, out)));
   }
  private:
+  static Response forPages(Response r) { r.anyPage = true; return r; }  // the webOS app is a web page. There is nothing here that goes with a sign-in
   Json answer(const std::string& what, const Json& in, const std::string& address, const std::string& peer) {
     if (!in.is_object()) throw Refuse{400, "bad_request"};
     if (what == "register") return registerAddress(in);

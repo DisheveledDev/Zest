@@ -7,43 +7,60 @@ import Testing
 
 private let root = URL(filePath: #filePath).appending(path: "../../../../..").standardizedFileURL
 
-/// Checks the CryptoKit implementation against values produced by the C++ one.
+/// What the registration service keeps, against values produced by the C++ side.
 @Test func matchesCxxVectors() throws {
     struct V: Decodable {
         struct A: Decodable { let email, code: String; let lookup, record, pairing: Data }
-        struct H: Decodable {
-            let x_seed, kem_seed, server_x, ek, ct, client_ed_seed, client_mldsa_seed, client_fp, server_ed, server_mldsa, server_fp: Data
-            let msg, sig_ed, sig_mldsa, nonce_s, nonce_c, sid, commit, th, hs_server, hs_client, th2, app_server: Data
-            let number: String
-        }
         struct Address: Decodable { let record: Data, places: [Place] }
-        let account: A, handshake: H, api_frame: String, media_frame: Data, address: Address
+        let account: A, address: Address
     }
     let v = try JSONDecoder().decode(V.self, from: Data(contentsOf: root.appending(path: "tests/vectors/protocol.json")))
-    let a = try AccountKeys(email: v.account.email, code: v.account.code), h = v.handshake
+    let a = try AccountKeys(email: v.account.email, code: v.account.code)
     #expect(a.lookup == v.account.lookup && a.record == v.account.record && a.pairing == v.account.pairing)
     #expect(Directory.read(v.address.record, a.record) == v.address.places)
     #expect(Directory.read(v.address.record, a.lookup) == nil && Directory.read(Data(count: 1072), a.record) == nil && Directory.read(v.address.record.dropLast(), a.record) == nil)
-    let x = try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: h.x_seed)
-    let kem = try MLKEM768.PrivateKey(seedRepresentation: h.kem_seed, publicKey: nil)
-    #expect(kem.publicKey.rawRepresentation == h.ek)
-    let me = try Identity(edSeed: h.client_ed_seed, mldsaSeed: h.client_mldsa_seed)
-    #expect(me.fingerprint == h.client_fp && Identity.fingerprint(h.server_ed, h.server_mldsa) == h.server_fp)
-    #expect(try Curve25519.Signing.PublicKey(rawRepresentation: h.server_ed).isValidSignature(h.sig_ed, for: h.msg))
-    #expect(try MLDSA65.PublicKey(rawRepresentation: h.server_mldsa).isValidSignature(h.sig_mldsa, for: h.msg))
-    #expect(commitment(h.nonce_c, h.client_fp) == h.commit)
-    let th = Hello(mode: "pair", x: x.publicKey.rawRepresentation, ek: h.ek, commit: h.commit, sid: h.sid, sx: h.server_x, ct: h.ct).transcript
-    #expect(th == h.th)
-    let xs = try x.sharedSecretFromKeyAgreement(with: .init(rawRepresentation: h.server_x)).withUnsafeBytes { Data($0) }
-    let k = Schedule(psk: a.pairing, kem: try kem.decapsulate(h.ct).withUnsafeBytes { Data($0) }, x: xs, th: th)
-    #expect(k.hsServer == h.hs_server && k.hsClient == h.hs_client)
-    let th2 = sessionHash(th, h.server_fp, h.nonce_s, h.client_fp, h.nonce_c)
-    #expect(th2 == h.th2 && verificationNumber(th2) == h.number)
-    var ch = Channel(sendKey: Data(count: 32), recvKey: h.app_server, sid: h.sid)
-    let api = try ch.openApi(Data(v.api_frame.utf8))
-    #expect(String(decoding: api, as: UTF8.self).contains("library.list"))
-    let m = try ch.openMedia(v.media_frame)
-    #expect(m.id == 7 && m.offset == 1_234_567_890_123 && m.data == Data("media".utf8))
+}
+
+/// The worked examples of docs/PROTOCOL-2.md, made by a program that shares nothing with this one.
+@Test func protocol2Examples() throws {
+    let all = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: root.appending(path: "docs/protocol-2-examples.json"))) as? [String: Any])
+    func at(_ path: String) -> Any { path.split(separator: ".").reduce(all as Any) { ($0 as! [String: Any])[String($1)]! } }
+    func text(_ p: String) -> String { at(p) as! String }
+    func bin(_ p: String) -> Data { Data(base64Encoded: text(p))! }
+    func json(_ p: String) -> Data { try! JSONSerialization.data(withJSONObject: at(p)) }
+    func same(_ d: Data, _ p: String) -> Bool { (try? JSONSerialization.jsonObject(with: d) as? NSDictionary) == at(p) as? NSDictionary }
+
+    let a = try AccountKeys(email: text("private_code.email"), code: text("private_code.code"))
+    #expect(a.lookup == bin("private_code.lookup_id") && a.record == bin("private_code.record_key") && a.pairing == bin("private_code.pairing_key"))
+    #expect(PairingStart.key(a) == bin("private_code.pair_key") && Directory.read(bin("private_code.record"), a.record)?.count == 2)
+
+    let p = try PairingStart(mine: Exchange(x: bin("pairing.client_x25519_private"), kem: bin("pairing.client_mlkem_seed")), nonce: bin("pairing.proof_opens_to.nonce"))
+    #expect(try same(p.message(), "pairing.start"))
+    let k = try p.finish(json("pairing.start_reply"), key: PairingStart.key(a))
+    #expect(k.client == bin("pairing.client_key") && k.server == bin("pairing.server_key") && k.number == text("pairing.number_shown"))
+    #expect(try same(open(k.client, 0, aad: lpJoin(Data("zest/2 pair".utf8), k.pair, Data(be64: 0)), bin("pairing.proof.payload")), "pairing.proof_opens_to"))
+    #expect(try same(k.open(1, json("pairing.last_reply")), "pairing.last_reply_opens_to"))
+    #expect(throws: (any Error).self) { try k.open(0, json("pairing.last_reply")) }
+
+    let s = try SessionStart(mine: Exchange(x: bin("session.client_x25519_private"), kem: bin("session.client_mlkem_seed")), device: bin("session.device"), secret: bin("session.device_secret"))
+    #expect(s.hash == bin("session.start_hash"))
+    #expect(try open(bin("session.start_key"), 0, aad: lpJoin(Data("zest/2 start".utf8), s.hash), bin("session.start.payload")).starts(with: Data("{}".utf8)))
+    let (keys, about) = try s.finish(json("session.start_reply"))
+    #expect(keys.client == bin("session.client_key") && keys.server == bin("session.server_key") && same(about, "session.start_reply_opens_to"))
+    #expect(try same(keys.open(0, json("session.reply")), "session.reply_opens_to"))
+    #expect(try !keys.openMedia(1, bin("session.media_reply_body")).isEmpty)
+    // A reply moved to another request, and one to a different kind of request
+    #expect(throws: (any Error).self) { try keys.openMedia(0, bin("session.media_reply_body")) }
+    var moved = try #require(at("session.reply") as? [String: Any]); moved["seq"] = 1
+    #expect(throws: (any Error).self) { try keys.open(1, JSONSerialization.data(withJSONObject: moved)) }
+    // Someone else answering in the server’s place
+    #expect(throws: ZestError.wrongServer) { _ = try SessionStart(mine: s.mine, device: s.device, secret: Data(count: 32)).finish(json("session.start_reply")) }
+}
+
+@Test func replyHeads() throws {
+    let (status, fields) = try Wire.head(Data("HTTP/1.1 403 Forbidden\r\nContent-Length: 29\r\nConnection:close".utf8))
+    #expect(status == 403 && fields == ["content-length": "29", "connection": "close"])
+    for bad in ["", "HTTP/1.0 200 OK", "HTTP/1.1 abc", "HTTP/1.1 200 OK\r\nno colon", "HTTP/1.1 200 OK\r\nA: 1\r\na: 2"] { #expect(throws: ZestError.badMessage) { try Wire.head(Data(bad.utf8)) } }
 }
 
 @Test func ranges() {
@@ -113,11 +130,14 @@ private final class Tap: Sendable {
     #expect(split("fd00::5") == ["fd00::5", "42420"] && split("[fd00::5]:4000") == ["fd00::5", "4000"] && split("[fd00::5]") == ["fd00::5", "42420"])
 }
 
-/// Pairings from before there could be several still open, and what a connection learns does not undo a new name.
+/// What a connection learns does not undo a new name, and a pairing from version 1 is not taken for one of these.
 @Test func keptServers() throws {
     let old = #"{"serverFingerprint":"AQ==","keys":{"lookup":"AQ==","record":"AQ==","pairing":"AQ=="},"accessKey":"AQ==","edSeed":"AQ==","mldsaSeed":"AQ==","address":"nas.local"}"#
-    var a = try JSONDecoder().decode(PairedServer.self, from: Data(old.utf8))
-    #expect(a.name == nil && a.used == nil && a.id == Data([1]))
+    #expect(throws: (any Error).self) { try JSONDecoder().decode(PairedServer.self, from: Data(old.utf8)) }
+    func paired(_ id: UInt8, _ lookup: UInt8) -> PairedServer { PairedServer(device: Data([id]), secret: Data([9]), keys: FindKeys(lookup: Data([lookup]), record: Data([3]))) }
+    var a = paired(1, 1)
+    #expect(a.same(as: paired(2, 1)) && !a.same(as: paired(1, 2)))
+    #expect(try JSONDecoder().decode(PairedServer.self, from: JSONEncoder().encode(a)) == a)
     var found = a
     found.places = [Place(host: "10.0.0.2", port: 42420)]
     a.name = "Cabin"; a.used = .now
@@ -173,7 +193,7 @@ private final class Tap: Sendable {
     await #expect(throws: ZestError.notConfirmed) {
         _ = try await ZestClient.pair(email: "me@example.com", code: code, address: address, deviceName: "Test phone", onNumber: approve, confirm: { _, _ in false })
     }
-    _ = try run(["revoke", String(try run(["devices"]).1.prefix(8))])
+    #expect(try run(["devices"]).1.isEmpty)  // the app asked the server to forget it
     let paired = try await ZestClient.pair(email: " ME@example.com", code: code, address: address, deviceName: "Test phone", onNumber: approve, confirm: { n, alone in n.count == 6 && !alone })
     let client = ZestClient(paired, directory: nil)
     #expect(try await client.profiles().profiles.map(\.name) == ["Everyone"])
@@ -224,6 +244,11 @@ private final class Tap: Sendable {
     #expect(try await client.unidentified().isEmpty)
     try await client.keepNames()
     try await client.forgetIdentity(item.id)
+    // More at once than there are connections, each answer going to its own question
+    try await withThrowingTaskGroup(of: Void.self) { g in
+        for i in 0..<40 { g.addTask { let at = i * 70_000, got = try await client.read(item.id, offset: UInt64(at), length: 60_000); #expect(got == film[at..<(at + 60_000)]) } }
+        try await g.waitForAll()
+    }
     let play = try PlaybackServer(client: client, item: item)
     let url = try await play.start()
     #expect(try await URLSession.shared.data(from: url).0 == film)
@@ -253,10 +278,10 @@ private final class Tap: Sendable {
     let seen = tap.recorded
     #expect(seen.count > film.count)  // the recording really does include the video
     let plainCode = code.filter(\.isNumber)
-    var secrets: [(String, Data)] = ["me@example.com", "example.com", code, plainCode, "Film", "Test phone", item.id, "library.list", "media.read", "progress.set", "1234.5", "Everyone", "A spoken line", "A quiet summary", "access_key"].map { ($0, Data($0.utf8)) }
-    let me = try Identity(edSeed: paired.edSeed, mldsaSeed: paired.mldsaSeed)
-    for (n, k) in [("server id", paired.serverFingerprint), ("device id", me.fingerprint), ("device key", me.ed.publicKey.rawRepresentation), ("access key", paired.accessKey),
-                   ("lookup", paired.keys.lookup), ("pairing key", paired.keys.pairing), ("email hash", Data(SHA256.hash(data: Data("me@example.com".utf8)))), ("video", film[1_500_000..<1_500_032])] {
+    var secrets: [(String, Data)] = ["me@example.com", "example.com", code, plainCode, "Film", "Test phone", item.id, "library.list", "media.read", "progress.set", "1234.5", "Everyone", "A spoken line", "A quiet summary", "secret"].map { ($0, Data($0.utf8)) }
+    let pairing = try AccountKeys(email: "me@example.com", code: code)
+    for (n, k) in [("device secret", paired.secret),
+                   ("lookup", paired.keys.lookup), ("record key", paired.keys.record), ("pairing key", pairing.pairing), ("pair key", PairingStart.key(pairing)), ("email hash", Data(SHA256.hash(data: Data("me@example.com".utf8)))), ("video", film[1_500_000..<1_500_032])] {
         secrets += [(n, Data(k)), (n + " base64", Data(k.base64EncodedString().utf8)), (n + " hex", Data(k.map { String(format: "%02x", $0) }.joined().utf8))]
     }
     for (name, bytes) in secrets { #expect(seen.range(of: bytes) == nil, "\(name) is visible on the network") }

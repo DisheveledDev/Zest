@@ -42,6 +42,8 @@ class Remote {
   int64_t checked_ = 0;
   bool wanted() const;
   int step(bool asked);  // returns seconds until the next one
+  void publishEach(const Config& c, const Json& places, bool again);  // for devices that cannot make the usual ID and key
+  std::map<std::string, Json> each_;             // what was registered last for each
   bool publish(const Config& c, const Json& places);  // false if the ID belongs to another server
   void say(const std::string& state, Json more);
 };

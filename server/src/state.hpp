@@ -7,9 +7,17 @@
 namespace zest {
 namespace fs = std::filesystem;
 // strong: whether the private code is hard to guess, for the warnings in the web admin. 1 yes, 0 no, -1 if it was chosen before Zest kept note.
-struct Config { Bytes edSeed, mldsaSeed, access, lookup, record, pairing; std::string media; int strong = -1; };
+// seed: signs this server's address record. devices: encrypts what is kept about each device.
+struct Config { Bytes seed, devices, lookup, record, pairing; std::string media; int strong = -1; };
 struct RemoteSetting { bool on = false, listed = false; uint64_t time = 0; };  // listed: an address may be registered. time: of the last registration
-struct Device { std::string id, name, status, number; int64_t requested = 0; bool alone = false; };  // status: pending or approved. alone: approved by nobody
+// id: its number in hex. status: pending, approved, or code for a TV that has not used its one-time code yet. alone: approved by nobody.
+// fresh: has not connected since it was approved. next: the number it is changing to, for a basic device.
+struct Device {
+  std::string id, name, status, number, alg = kAlg; int64_t requested = 0; bool alone = false, outside = false, fresh = false; std::string next{};
+  std::string sealed{};  // its secrets, encrypted with the server's key for devices
+};
+// next: what a basic device's secret changes to once it has shown that it got the message. lookup, record: a basic device's own address record.
+struct Secrets { Bytes secret, next{}, lookup{}, record{}; };
 
 // Files in the data folder, readable by the owner only. Safe to use from the
 // running server and the command line at the same time.
@@ -34,20 +42,34 @@ class State {
   std::string passwordId() const;                // changes whenever the password does
   const fs::path& dir() const { return dir_; }
   Config load() const;
+  bool upgrade();                                // true if it changed anything: makes what this version needs, for servers set up by an earlier one
   bool protect();                                // moves keys from the file to the Keychain, if that is wanted and possible
   std::vector<Device> devices() const;
   std::optional<Device> device(const std::string& id) const;
-  bool request(const Device& d);                 // false if too many are waiting
+  bool request(Device d, const Bytes& secret);   // false if too many are waiting
+  std::string addCode(const std::string& name);  // a one-time code for a basic device; empty if too many are unused
+  std::optional<std::pair<Device, Secrets>> secrets(const std::string& id) const;  // by its number, or the one it is changing to
+  // A basic device started a session with `used`. Returns its next secret, and its next number if that changes too.
+  struct Turn { std::string id, name; Bytes secret; };  // its number now, and the number and secret it moves to
+  Turn turn(const std::string& id, const Bytes& used);
+  std::string started(const std::string& id, const Bytes& used);  // its first message arrived. Returns its number from now on
   bool approve(const std::string& prefix, std::string& message, bool alone = false);
   bool remove(const std::string& prefix, std::string& message);
+  struct Listing { std::string id; Bytes lookup, record; bool gone; };
+  std::vector<Listing> listings() const;         // the address record of each basic device. gone: it was removed, so its record should be emptied
+  void unlisted(const std::string& id);          // that has been done
  private:
   fs::path dir_;
   bool keychain_ = false;
   std::string keychainFile_;
+  mutable Bytes deviceKey_;                      // kept, because reading the Keychain is slow
   mutable std::mutex m_;
   mutable std::pair<std::string, std::string> last_;  // what the Keychain said last, for when it is locked
   Json server() const;
   void saveServer(Json j);
+  Bytes deviceKey() const;
+  void pack(Device& d, const Secrets& s) const;
+  Secrets unpack(const Device& d) const;
   Json settings() const;
   void saveSetting(const char* k, const Json& v);
   bool edit(const std::string& prefix, bool approve, std::string& message, bool alone);

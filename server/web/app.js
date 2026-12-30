@@ -299,8 +299,16 @@ async function profiles() {
   await draw();
 }
 async function devices() {
-  const list = el('div'), n = notice(), auto = el('p', { hidden: true }, t('letInNow') + ' ', el('a', { href: '#settings' }, t('letInChange'))), mine = view;
-  show(false, el('div', { className: 'row title' }, el('h1', {}, t('devices'))), n, auto, list);
+  const list = el('div'), n = notice(), auto = el('p', { hidden: true }, t('letInNow') + ' ', el('a', { href: '#settings' }, t('letInChange'))), mine = view, made = el('div'); let waiting = '';
+  show(false, el('div', { className: 'row title' }, el('h1', {}, t('devices'))), n, auto, list,
+    part(t('addTv'), t('addTvHelp'), t('makeCode'), done => {
+      const name = el('input', { required: true, maxLength: 50, autocomplete: 'off', id: 'tv-name' });
+      return form(async () => {
+        const r = await api('devices/code', { name: name.value }); waiting = r.id;
+        made.replaceChildren(el('section', { className: 'card pending' }, el('h2', {}, t('enterOnTv', { name: name.value.trim() })), el('p', { className: 'number long' }, r.code), el('p', { className: 'dim' }, t('codeOnce'))));
+        done(); draw();
+      }, t('makeCode'), field(t('tvName'), name));
+    }), made);
   const act = (path, body) => async () => { try { await api('devices/' + path, body); n.hidden = true; } catch (e) { tell(n, e); } draw(); };
   let last = '';
   async function draw() {
@@ -309,11 +317,13 @@ async function devices() {
       const { devices: ds, let_in } = await api('devices');
       if (mine !== view) return;
       auto.hidden = !let_in;
+      if (waiting && !ds.some(d => d.id === waiting)) { waiting = ''; made.replaceChildren(); }  // used, taken back or too old
       if (JSON.stringify(ds) !== last) {  // leave the page alone, and the keyboard focus with it, unless something changed
         last = JSON.stringify(ds);
         list.replaceChildren(...(ds.length ? ds.sort((a, b) => b.status.localeCompare(a.status)).map(d => d.status === 'pending'
           ? el('section', { className: 'card pending' }, el('h2', {}, t('isMatch', { name: d.name })), el('p', { className: 'number' }, d.number.slice(0, 3) + ' ' + d.number.slice(3)), el('p', { className: 'dim' }, t('compare')),
             el('div', { className: 'row' }, el('button', { className: 'primary', onclick: act('approve', { id: d.id, number: d.number }) }, t('approve')), el('button', { onclick: act('revoke', { id: d.id }) }, t('reject'))))
+          : d.status === 'code' ? el('section', { className: 'device row' }, el('div', { className: 'grow' }, el('h2', {}, d.name), el('small', {}, t('codeWaiting'))), el('button', { className: 'quiet', ariaLabel: `${t('cancelCode')}: ${d.name}`, onclick: act('revoke', { id: d.id }) }, t('cancelCode')))
           : el('section', { className: 'device row' }, el('div', { className: 'grow' }, el('h2', {}, d.name), el('small', {}, d.since ? t(d.alone ? 'approvedAlone' : 'approvedOn', { date: new Date(d.since * 1000).toLocaleDateString(undefined, { dateStyle: 'medium' }) }) : t('approved'))),
             el('button', { className: 'quiet', ariaLabel: `${t('revoke')}: ${d.name}`, onclick: () => confirm(t('confirmRevoke', { name: d.name })) && act('revoke', { id: d.id })() }, t('revoke')))) : [el('p', { className: 'dim' }, t('noDevices'))]));
       }

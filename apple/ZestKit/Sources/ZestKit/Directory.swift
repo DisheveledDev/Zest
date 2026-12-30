@@ -15,7 +15,7 @@ public struct Directory: Sendable {
     init(service: URL) { self.service = service }
 
     /// Nil if no server is registered with this email and code.
-    func places(_ keys: AccountKeys, mobile: Bool = true) async throws -> [Place]? {
+    func places(_ keys: FindKeys, mobile: Bool = true) async throws -> [Place]? {
         struct Ask: Encodable { struct Body: Encodable { let lookup_id: Data }; let `do` = "locate"; let body: Body }
         struct Answer: Decodable { struct Body: Decodable { let record: Data? }; let status: Int; let body: Body }
         let key = try JSONDecoder().decode(ServiceKey.self, from: await fetch("v1/key", nil, mobile))

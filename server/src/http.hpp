@@ -6,7 +6,7 @@
 typedef struct ssl_ctx_st SSL_CTX;
 namespace zest {
 struct Request { std::string method, path, query, body; std::map<std::string, std::string> headers; std::string peer; };
-struct Response { int status = 200; std::string type = "application/json", body = "{}", cookie; };
+struct Response { int status = 200; std::string type = "application/json", body = "{}", cookie; bool anyPage = false; };  // anyPage: web pages from anywhere may read it
 struct Refuse { int status; std::string code; };
 std::string lower(std::string s);
 Response jsonResponse(const Json& j);

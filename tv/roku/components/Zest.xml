@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- Everything on the screen. Each part of the app is a group in `screens`, and only the last one is shown. -->
+<component name="Zest" extends="Scene">
+  <script type="text/brightscript" uri="pkg:/source/Words.brs" />
+  <script type="text/brightscript" uri="pkg:/source/Items.brs" />
+  <script type="text/brightscript" uri="pkg:/source/Subtitles.brs" />
+  <script type="text/brightscript" uri="Zest.brs" />
+  <script type="text/brightscript" uri="Start.brs" />
+  <script type="text/brightscript" uri="Home.brs" />
+  <script type="text/brightscript" uri="Titles.brs" />
+  <script type="text/brightscript" uri="Player.brs" />
+  <script type="text/brightscript" uri="Settings.brs" />
+  <children>
+    <Rectangle width="1920" height="1080" color="0x0b1020ff" />
+    <Group id="screens" />
+    <Group id="busy" visible="false" focusable="true">
+      <Rectangle width="1920" height="1080" color="0x0b1020e6" />
+      <BusySpinner id="spinner" translation="[912,440]" uri="pkg:/images/spinner.png" spinInterval="1.2" />
+      <Label id="busytext" translation="[360,570]" width="1200" horizAlign="center" wrap="true" color="0xeef2f8ff" font="font:SmallSystemFont" />
+    </Group>
+  </children>
+</component>

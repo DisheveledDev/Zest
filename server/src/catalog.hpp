@@ -112,6 +112,7 @@ class Catalog {
   void shared(const Share& s);
   void identify(const std::string& item, const Identification& d);
   void keepNames();
+  std::optional<fs::path> file(const std::string& item) { return safePath("rel", item); }  // the video itself, inside its library's folder
   bool forgetIdentity(const std::string& item);  // takes effect at the next scan
   bool setOnline(int64_t library, bool on);  // home videos are always refused
   bool answer(int64_t library, bool on);     // to being asked about all of it at once: turns everything on, or leaves it as it is

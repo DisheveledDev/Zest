@@ -5,6 +5,10 @@ namespace zest {
 constexpr size_t kRecordPlain = 1024, kRecordSize = 32 + kRecordPlain + 16;
 Bytes sealRecord(const Bytes& recordKey, const Json& addresses);
 Json openRecord(const Bytes& recordKey, const Bytes& record);
+// The same for a TV that has no AES-GCM. Its record is as long as any other, and has a signing key to itself, so that nothing in it says whose it is.
+Bytes sealRecordBasic(const Bytes& recordKey, const Json& addresses);
+Json openRecordBasic(const Bytes& recordKey, const Bytes& record);
+Identity recordIdentity(const Bytes& serverEdSeed, const Bytes& lookup);
 // Signing keys used only here, so the service never sees the server's real identity.
 Identity registrationIdentity(const Bytes& serverEdSeed);
 Bytes registrationMessage(const Bytes& lookup, uint64_t time, const Bytes& record);

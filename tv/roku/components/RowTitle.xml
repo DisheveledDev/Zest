@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- The name above a row. The usual one is cut to the width of the row, which may hold a single poster. -->
+<component name="RowTitle" extends="Group">
+  <script type="text/brightscript" uri="RowTitle.brs" />
+  <interface><field id="content" type="node" onChange="onContent" /></interface>
+  <children><Label id="name" width="1600" height="52" color="0xeef2f8ff"><Font role="font" uri="pkg:/fonts/SpaceGrotesk.ttf" size="36" /></Label></children>
+</component>

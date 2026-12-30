@@ -11,7 +11,7 @@ Zest is a privacy-focused, self-hosted media system with three parts:
 | Part | Purpose | Platform |
 |---|---|---|
 | Server | Indexes, converts and streams media | C++ on macOS and Ubuntu |
-| Client | Browses and plays media | iOS, iPadOS, tvOS |
+| Client | Browses and plays media | iOS, iPadOS, tvOS, and LG and Roku TVs from 2022 or later |
 | Directory | Lets clients find a server's current address | Small hosted service, self-hostable |
 
 ### In v1 [decided]
@@ -65,8 +65,10 @@ Use established libraries only; no custom primitives.
 | Stretching the private code | Argon2id |
 | Key derivation | HKDF-SHA-256 |
 | Key exchange | Hybrid X25519 + ML-KEM-768 |
-| Payload encryption | AES-256-GCM |
-| Device and server identity signatures | Hybrid Ed25519 + ML-DSA-65 |
+| Encrypting | AES-256-GCM |
+| Proving who is who | A random 256-bit secret for each device, given to it when it is approved |
+| Signing the address record on the registration service | Hybrid Ed25519 + ML-DSA-65 |
+| Roku, which has neither AES-GCM nor a key exchange | AES-256-CBC with HMAC-SHA-256, and that secret |
 
 The hybrid approach stays secure if either the classical or the post-quantum half is broken.
 
@@ -87,27 +89,26 @@ Argon2id starting parameters are 64 MiB and 3 passes, to be tuned on the oldest 
 
 ### Sessions
 
-- Every connection performs a fresh key exchange, so a leaked code or device key does not unlock recorded traffic.
-- Separate keys are used for each direction, with counter-based nonces and replay rejection.
-- Algorithm choices are covered by the handshake transcript to prevent downgrade attacks.
+- Every session starts with a fresh key exchange, so a leaked code or device secret does not unlock recorded traffic.
+- Each direction has its own key, every message its own nonce, and a repeated request is refused.
+- The server remembers which kind each device is, so nobody can talk one down to weaker encryption.
 
-The full handshake must be written up separately and independently reviewed before a public release.
+[The protocol](PROTOCOL-2.md) is written up separately, and must be independently reviewed before a public release.
 
 ## 5. Pairing and devices
 
 1. The user enters the email and private code on the client.
 2. The client finds the server through Bonjour or the directory.
-3. The client and server run a key exchange authenticated with `pairing_key`.
-4. The client creates its own identity key and sends the public half.
-5. Both the client and web admin show the same short verification number.
-6. The admin approves the device **[decided]**. The app then asks whether the server showed the same number, and saves nothing until the person says yes. Someone who knows the code could otherwise answer in the server's place.
-7. Later connections use the device key, not the private code.
+3. They exchange keys, and the client proves that it knows the code before it learns anything from the server.
+4. Both the client and web admin show the same short verification number.
+5. The admin approves the device **[decided]**. The app then asks whether the server showed the same number, and saves nothing until the person says yes. Someone who knows the code could otherwise answer in the server's place.
+6. The server gives it a secret of its own. Later connections use that, not the private code.
 
 - Approving new devices automatically can be turned on in the web admin **[decided]**. It is off to begin with and needs the admin password, because the private code is then all that keeps people out. The log records each device let in this way, and the app says that nobody was asked.
 - Each device can be revoked individually.
 - Pairing attempts are rate-limited, and pending requests expire.
 - Changing the private code does not disconnect paired devices; they receive the new directory details over their encrypted connection.
-- After pairing, a client keeps only derived keys and its own device keys, not the email or code.
+- After pairing, a client keeps only the keys that find the server and its own secret, not the email or code.
 - Client secrets are stored in the Keychain as this-device-only, never synced to iCloud **[decided]**.
 - Server secrets use the macOS Keychain, or an owner-only file on Linux. An older Mac server moves its keys when it next starts, and the file lets go of them only once they have been read back from the Keychain. If the Keychain cannot be used then, they stay in the file. A data folder chosen by hand, other than the usual one, keeps using the file.
 - The Keychain entry is open to every program in the same Mac account. Zest has no developer certificate yet, so macOS sees each update as a different program and would refuse it. With a certificate, the entry can be limited to Zest.
@@ -118,37 +119,11 @@ The server advertises a generic Zest service over Bonjour with a random ID. It n
 
 ## 6. Protocol on port 42420
 
-This section describes version 1, which Zest 0.1.3 uses. [Version 2](PROTOCOL-2.md) will replace it before any app is released **[decided]**: encrypted JSON over ordinary HTTP, with a secret of its own for each device, so that webOS and perhaps Roku can use it too.
+Encrypted JSON over ordinary HTTP/1.1, and video as encrypted bytes **[decided]**. [The protocol](PROTOCOL-2.md) has every detail, with worked examples, and [the list of methods](PROTOCOL.md#methods) what a device can ask for.
 
-### Transport [proposed]
-
-Length-prefixed frames over TCP, using Network.framework on the client. Frame types are handshake, API message and media chunk.
-
-### API messages [decided]
-
-All API messages are JSON: an outer envelope describing the encryption, and an encrypted payload that is itself JSON.
-
-    {
-      "v": 1,
-      "alg": "X25519-MLKEM768/AES-256-GCM",
-      "sid": "<random session id>",
-      "seq": 42,
-      "payload": "<base64 ciphertext>"
-    }
-
-Decrypted payload:
-
-    { "id": 7, "method": "library.list", "params": { "libraryId": 3 } }
-
-The envelope fields are authenticated, so altering them causes decryption to fail. Payloads are padded to size steps to hide message types.
-
-### Media
-
-Media is sent as encrypted binary chunks under the same session, avoiding the roughly 33% overhead of base64.
-
-### Method groups
-
-`pairing`, `session`, `profile`, `library`, `item`, `search`, `layout`, `playback`, `progress`, `artwork`, `subtitle`
+- A home server answers for itself, with no reverse proxy in front of it **[decided]**, so it limits slow and excess connections itself.
+- Anything it cannot open gets one and the same refusal, so a stranger learns nothing from trying.
+- The registration service is separate: HTTP/1.1 behind nginx, with a public certificate from Let's Encrypt **[decided]**.
 
 ## 7. Registration service
 
@@ -249,7 +224,7 @@ Licence, read 2026-12-28: OMDb's home page licenses its content under CC BY-NC 4
 - The server registers its public address, then its home addresses, in the encrypted record. It asks the router every 5 minutes, so a new address is registered within minutes. If the router doesn't say what its address is, the server asks the registration service every 10 minutes instead.
 - The admin page says whether devices can connect. The registration service tests this by connecting back to the address that asked, and to no other.
 - Only port 42420 of the server is opened. The web admin stays on the home network.
-- Outside connections have their own limits, so a flood of them cannot lock out devices at home. At most 24 may be waiting to prove who they are.
+- Outside connections have their own limits, so a flood of them cannot lock out devices at home. At most 64 may be waiting to prove who they are, and 8 from one address.
 - While remote access is off, connections from outside are refused as before. Switching it off ends any that are open.
 - Slow uploads get the original file. A lower quality for slow connections is not planned for v1.
 - Users behind CGNAT without IPv6 cannot connect remotely in v1. The interface must say so clearly.

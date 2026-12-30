@@ -28,7 +28,7 @@ It prints the address of the web admin and a one-time code. Open the address, en
 
 Your browser will warn you about the certificate. The server makes its own, because no public authority can vouch for an address inside your home.
 
-**To update**, run the same command again. Your library, settings and paired devices are kept.
+**To update**, run the same command again. Your library, settings and paired devices are kept. The one exception is the update from 0.1.3 or earlier: update the app as well, then pair each device once more. Your email and private code stay the same.
 
 **To remove it**, run the command with `-s -- --uninstall` after `bash`. Your videos, library and settings stay where they are.
 
@@ -45,11 +45,13 @@ You may prefer to [read the script](install.sh) before running it. It downloads 
 
 Zest has not been signed by Apple as a known developer. If the macOS firewall is on, it may ask whether `zestd` can accept connections.
 
-### The app
+### The apps
 
 The app for iPhone, iPad and Apple TV isn't in the App Store yet. For now you need a Mac with Xcode 27 and [XcodeGen](https://github.com/yonaskolb/XcodeGen). Run `xcodegen -s apple/App/project.yml`, open `apple/App/Zest.xcodeproj`, choose the scheme (`Zest` for iPhone and iPad, `ZestTV` for Apple TV), choose your own development team, and run it on your device. It needs version 26 of iOS, iPadOS or tvOS.
 
 In the app, enter the same email and private code. The app shows a six-digit number, and so does the web admin. If they match, approve the device.
+
+There are early apps for LG and Roku TVs from 2022 or later too, which nobody has tried on a real TV yet. [How to install them](tv/README.md).
 
 ## What it does
 
@@ -110,11 +112,13 @@ It is also built to resist quantum computers. None can break today's encryption 
 | Job | Algorithms |
 |---|---|
 | Agreeing keys | X25519 with ML-KEM-768 |
-| Proving who is who | Ed25519 with ML-DSA-65 |
+| Proving who is who | A random 256-bit secret for each device |
+| Signing your address on the Zest service | Ed25519 with ML-DSA-65 |
 | Encrypting | AES-256-GCM, with a separate key for each direction |
+| Roku only, which has neither a key exchange nor AES-GCM | AES-256-CBC with HMAC-SHA-256, and a secret that changes after each use |
 | Making keys from the private code | Argon2id, then HKDF-SHA-256 |
 
-We didn't invent any of these. They come from OpenSSL on the server and Apple's CryptoKit in the app, except that the app has the reference version of Argon2. [The protocol](docs/PROTOCOL.md) is written down in full, for anyone who wants to check it.
+We didn't invent any of these. They come from OpenSSL on the server and Apple's CryptoKit in the app, except that the app has the reference version of Argon2. [The protocol](docs/PROTOCOL-2.md) is written down in full, with worked examples, for anyone who wants to check it. Nobody independent has reviewed it yet.
 
 ### Remote access
 
@@ -221,8 +225,9 @@ Ubuntu 24.04's OpenSSL is too old. `packaging/openssl.sh deps` builds one, and `
 | `core` | The encryption and the protocol |
 | `server` | The home server and its web admin |
 | `central` | The registration service |
-| `apple` | The app, and the library it is built on |
-| `docs` | [The specification](docs/SPEC.md) and [the protocol](docs/PROTOCOL.md) |
+| `apple` | The app for iPhone, iPad and Apple TV, and the library it is built on |
+| `tv` | [The apps for LG and Roku TVs](tv/README.md) |
+| `docs` | [The specification](docs/SPEC.md), [the protocol](docs/PROTOCOL-2.md) and [what devices can ask for](docs/PROTOCOL.md) |
 | `packaging`, `deploy` | Packages, services and the scripts behind them |
 
 ### Tests
@@ -243,7 +248,7 @@ Add `-DPQ_ROOT=/path/to/postgresql` to test the registration service on PostgreS
 
 ### Releases
 
-Push a tag such as `v0.1.0`. GitHub Actions builds, tests and installs Zest on each system, then publishes the packages. The install script picks up the newest release. Each release also has trial apps for LG webOS and Roku TVs, which only work with [the test server](prototypes/README.md) for now.
+Push a tag such as `v0.1.0`. GitHub Actions builds, tests and installs Zest on each system, then publishes the packages. The install script picks up the newest release. Each release also has the apps for LG and Roku TVs.
 
 ### Running your own registration service
 

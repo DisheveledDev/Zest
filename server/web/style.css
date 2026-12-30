@@ -61,7 +61,7 @@ article { display: flex; flex-direction: column; align-items: flex-start; } arti
 .series { display: grid; grid-template-columns: 7rem 1fr; gap: 1.5rem; padding: 1.5rem 0; border-top: 1px solid var(--line); } .series h2 { font-size: 1.6rem; margin-bottom: .25rem; } .series .quiet { margin-left: -.6rem; }
 summary { padding: .6rem 0; cursor: pointer; } ul { list-style: none; margin: 0; padding: 0; } li { display: grid; grid-template-columns: 4.5rem 1fr auto; gap: .75rem; padding: .45rem 0; overflow-wrap: anywhere; }
 
-.pending { display: grid; gap: 1rem; padding: 2rem; } .number { font: 600 clamp(3.25rem, 14vw, 5.5rem)/1 'Space Grotesk', system-ui; font-variant-numeric: tabular-nums; color: var(--bright); } .pending .dim { max-width: 34rem; }
+.pending { display: grid; gap: 1rem; padding: 2rem; } .number { font: 600 clamp(3.25rem, 14vw, 5.5rem)/1 'Space Grotesk', system-ui; font-variant-numeric: tabular-nums; color: var(--bright); } .pending .dim { max-width: 34rem; } .number.long { font-size: clamp(1.5rem, 5.4vw, 2.75rem); letter-spacing: .02em; overflow-wrap: anywhere; }
 .device { padding: 1rem 0; border-top: 1px solid var(--line); } .device p { overflow-wrap: anywhere; } .after { margin-top: 1.5rem; }
 .title > .dim { margin-top: .5rem; } .log li { grid-template-columns: 12rem 1fr; gap: 1rem; padding: .75rem 0; border-top: 1px solid var(--line); } .log li > small { line-height: 1.7; }
 @media (max-width: 600px) {

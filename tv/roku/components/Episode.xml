@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- A wide card for an episode: its picture, number, name, length and what happens in it -->
+<component name="Episode" extends="Group">
+  <script type="text/brightscript" uri="Picture.brs" />
+  <script type="text/brightscript" uri="Episode.brs" />
+  <interface>
+    <field id="itemContent" type="node" onChange="onContent" />
+  </interface>
+  <children>
+    <Rectangle translation="[10,10]" width="1210" height="216" color="0x121731ff" />
+    <Rectangle translation="[10,10]" width="384" height="216" color="0x272c48ff" />
+    <Poster id="poster" translation="[10,10]" width="384" height="216" loadWidth="384" loadHeight="216" loadDisplayMode="scaleToZoom" />
+    <Rectangle id="track" translation="[24,208]" width="356" height="6" color="0x0b1020cc" visible="false" />
+    <Rectangle id="done" translation="[24,208]" height="6" color="0xff9a2eff" visible="false" />
+    <Label id="number" translation="[424,24]" width="770" color="0xa6b3c8ff" font="font:SmallSystemFont" />
+    <Label id="name" translation="[424,54]" width="770" maxLines="1" color="0xeef2f8ff" font="font:SmallBoldSystemFont" />
+    <Label id="summary" translation="[424,102]" width="770" wrap="true" maxLines="3" lineSpacing="2" color="0xa6b3c8ff" font="font:SmallSystemFont" />
+  </children>
+</component>

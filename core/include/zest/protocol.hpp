@@ -3,75 +3,53 @@
 #include <nlohmann/json.hpp>
 #include "zest/crypto.hpp"
 
-// See docs/PROTOCOL.md. Changes here need matching changes there and in apple/ZestKit.
+// See docs/PROTOCOL-2.md for devices and docs/PROTOCOL.md for the registration service. Changes here need matching changes there and in apple/ZestKit.
 namespace zest {
 using Json = nlohmann::json;
 // Reads JSON from outside. Nothing useful is nested deeply, and copying something that is would run out of stack. Discarded if it is no good.
 Json parseJson(std::string_view text);
-inline const std::string kAlg = "X25519-MLKEM768/AES-256-GCM";
-enum FrameType : uint8_t { kHandshake = 1, kApi = 2, kMedia = 3 };
+inline const std::string kAlg = "X25519-MLKEM768/AES-256-GCM";        // full devices, and the registration service
+inline const std::string kBasic = "PSK/AES-256-CBC-HMAC-SHA-256";    // Roku
 
 std::string normaliseEmail(std::string s);
 std::string normaliseCode(const std::string& s);
 struct AccountKeys { Bytes lookup, record, pairing; };
 AccountKeys deriveAccount(const std::string& email, const std::string& code);
 
-struct Identity {
+struct Identity {  // signs what the registration service keeps
   Key ed, mldsa;
-  static Identity generate();
   static Identity fromSeeds(const Bytes& ed, const Bytes& mldsa);
 };
-Bytes fingerprint(const Bytes& edPub, const Bytes& mldsaPub);
 
-struct Hello { std::string mode; Bytes x, ek, commit, sid, sx, ct; };
-Bytes transcript(const Hello& h);
-Bytes commitment(const Bytes& nonceC, const Bytes& fpC);
-struct Schedule { Bytes prk, hsServer, hsClient; };
-Schedule schedule(const Bytes& psk, const Bytes& kemSecret, const Bytes& xSecret, const Bytes& th);
-Bytes sessionHash(const Bytes& th, const Bytes& fpS, const Bytes& nonceS, const Bytes& fpC, const Bytes& nonceC);
-std::string verificationNumber(const Bytes& th2);
+Bytes fingerprint(const Bytes& edPub, const Bytes& mldsaPub);  // who a record belongs to. The registration service has these stored, so it must never change
 
-// Encrypted channel once the handshake is complete.
-class Channel {
- public:
-  Channel(Bytes sendKey, Bytes recvKey, Bytes sid) : send_(std::move(sendKey)), recv_(std::move(recvKey)), sid_(std::move(sid)) {}
-  Bytes sealApi(const Json& msg);
-  Bytes sealMedia(uint32_t id, uint64_t offset, const Bytes& data);
-  Json openApi(const Bytes& body);
-  struct Media { uint32_t id; uint64_t offset; Bytes data; };
-  Media openMedia(const Bytes& body);
- private:
-  Bytes send_, recv_, sid_;
-  uint64_t sendSeq_ = 0, recvSeq_ = 0;
-};
+// JSON from the other side. All of these throw Error if it is not as it should be.
+Json parseObject(const Bytes& b);
+std::string textField(const Json& j, const char* k);
+Bytes binField(const Json& j, const char* k, size_t size);  // exactly this long
+uint64_t numberField(const Json& j, const char* k);
+Bytes padded(const Json& j);  // to a power of two, so that its length says little
 
-// Handshake state machines. Messages are frame bodies (JSON).
-class ServerHandshake {
- public:
-  ServerHandshake(const Identity& id, Bytes pairingKey, Bytes accessKey) : id_(id), pairing_(std::move(pairingKey)), access_(std::move(accessKey)) {}
-  static std::string peekMode(const Bytes& hello);
-  Bytes reply(const Bytes& hello);
-  Channel finish(const Bytes& msg);
-  std::string mode, name, number;
-  Bytes clientFp;
- private:
-  const Identity& id_;
-  Bytes pairing_, access_, th_, nonceS_;
-  Hello h_;
-  Schedule keys_;
-};
-class ClientHandshake {
- public:
-  ClientHandshake(const Identity& id, std::string mode, Bytes psk, std::string name);
-  Bytes hello();
-  std::pair<Bytes, Channel> finish(const Bytes& reply);
-  std::string number;
-  Bytes serverFp;
- private:
-  const Identity& id_;
-  Key x_, kem_;
-  Bytes psk_, nonceC_;
-  std::string name_;
-  Hello h_;
-};
+// `n` is the nonce for a full device. Basic ones have none, because every `aad` is different.
+Bytes sealAs(const std::string& alg, const Bytes& key, uint64_t n, const Bytes& aad, const Bytes& plain);
+Bytes openAs(const std::string& alg, const Bytes& key, uint64_t n, const Bytes& aad, const Bytes& cipher);
+
+struct PairKeys { Bytes th, client, server; };
+Bytes pairCommit(const Bytes& nonceC);
+struct PairHello { Bytes x, ek, commit, pair, sx, ct, nonce; };  // everything sent in the open
+PairKeys pairKeys(const Bytes& pairing, const PairHello& h, const Bytes& kemSecret, const Bytes& xSecret);
+std::string pairNumber(const Bytes& th, const Bytes& nonceC);     // both sides show it
+Bytes pairAad(const Bytes& pair, uint64_t seq);
+Bytes pairReplyAad(const Bytes& pair, uint64_t seq, uint64_t n);
+
+struct Credential { Bytes device, secret; };
+Credential fromOneTimeCode(const std::string& code);
+Bytes nextSecret(const Bytes& secret);                            // a basic device's, after each session starts
+// For a basic device, x is its nonce and ek is empty.
+Bytes startHash(const std::string& alg, const Bytes& device, const Bytes& x, const Bytes& ek);
+Bytes startKey(const std::string& alg, const Bytes& secret, const Bytes& start);
+struct SessionKeys { Bytes th, client, server, reply; };
+SessionKeys sessionKeys(const std::string& alg, const Bytes& secret, const Bytes& shared, const Bytes& start, const Bytes& sid, const Bytes& x, const Bytes& ct);
+Bytes requestAad(bool media, const std::string& alg, const Bytes& sid, uint64_t seq);
+Bytes replyAad(bool media, const std::string& alg, const Bytes& sid, uint64_t seq, uint64_t n);
 }  // namespace zest

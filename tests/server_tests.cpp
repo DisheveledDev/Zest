@@ -18,6 +18,7 @@
 #include <functional>
 #include <iostream>
 #include "catalog.hpp"
+#include "client.hpp"
 #include "embedded.hpp"
 #include "server.hpp"
 #include "strength.hpp"
@@ -463,16 +464,16 @@ int main() {
   {  // keys move to a keychain of the test's own, and the file lets go of them only once they are safely there
     auto chain = (dir / "test.keychain").string(); SecKeychainRef k = nullptr;
     CHECK(SecKeychainCreate(chain.c_str(), 4, "test", false, nullptr, &k) == 0);
-    State plain(dir / "keys"); auto id = Identity::generate(); auto a = deriveAccount("a@example.com", "one 1234");
-    plain.create({id.ed.seedBytes(), id.mldsa.seedBytes(), randomBytes(32), a.lookup, a.record, a.pairing, "", 1});
+    State plain(dir / "keys"); auto a = deriveAccount("a@example.com", "one 1234");
+    plain.create({randomBytes(32), randomBytes(32), a.lookup, a.record, a.pairing, "", 1});
     auto file = [&] { std::ifstream f(dir / "keys/server.json"); return Json::parse(f); };
     auto was = file(); State missing(dir / "keys", true, (dir / "none.keychain").string());
-    CHECK(!plain.protect() && !missing.protect() && file() == was && missing.load().access == plain.load().access);  // no keychain, so nothing moves
+    CHECK(!plain.protect() && !missing.protect() && file() == was && missing.load().devices == plain.load().devices);  // no keychain, so nothing moves
     State kept(dir / "keys", true, chain); auto before = plain.load();
     CHECK(kept.protect() && kept.protect() && !file().contains("ed_seed") && !file().contains("access_key") && file().contains("keychain"));
-    auto after = kept.load(); CHECK(after.edSeed == before.edSeed && after.access == before.access && after.pairing == before.pairing && after.strong == before.strong);
-    kept.setAccount(deriveAccount("a@example.com", "two 1234"), true); CHECK(kept.load().pairing != before.pairing && kept.load().edSeed == before.edSeed && !file().contains("pairing_key"));
-    SecKeychainLock(k); CHECK(kept.load().edSeed == before.edSeed && throws([&] { State(dir / "keys", true, chain).load(); }) && throws([&] { kept.setAccount(deriveAccount("a@example.com", "one 1234"), true); }));  // a running server carries on
+    auto after = kept.load(); CHECK(after.seed == before.seed && after.devices == before.devices && after.pairing == before.pairing && after.strong == before.strong);
+    kept.setAccount(deriveAccount("a@example.com", "two 1234"), true); CHECK(kept.load().pairing != before.pairing && kept.load().seed == before.seed && !file().contains("pairing_key"));
+    SecKeychainLock(k); CHECK(kept.load().seed == before.seed && throws([&] { State(dir / "keys", true, chain).load(); }) && throws([&] { kept.setAccount(deriveAccount("a@example.com", "one 1234"), true); }));  // a running server carries on
     SecKeychainDelete(k); CFRelease(k);
   }
 #endif
@@ -596,9 +597,15 @@ int main() {
     for (int i = 0; i < 100; ++i) { CHECK(strongCode(generateCode("words"))); CHECK(strongCode(generateCode("number"))); }
     State old(dir / "remote state");
     CHECK(!old.remote().on && !old.remote().listed);
-    old.create({randomBytes(32), randomBytes(32), randomBytes(32), randomBytes(32), randomBytes(32), randomBytes(32), ""});
+    old.create({randomBytes(32), randomBytes(32), randomBytes(32), randomBytes(32), randomBytes(32), ""});
     Remote r(old, Remote::Options{"https://127.0.0.1:1", "", "", 42420, "", false});
     old.setRemote(true); r.change(); CHECK(old.remote().on && old.load().strong == -1 && r.on() && r.places().empty());
+    {  // A removed Roku's address record is still to be emptied, however long ago it was paired
+      State s(dir / "gone"); s.create({randomBytes(32), randomBytes(32), randomBytes(32), randomBytes(32), randomBytes(32), "", 1}); s.setListed(true);
+      auto k = fromOneTimeCode(s.addCode("TV")); s.turn(hex(k.device), k.secret); auto now = s.started(hex(k.device), k.secret);
+      Json j; { std::ifstream f(dir / "gone/devices.json"); f >> j; } j[0]["requested"] = j[0]["requested"].get<int64_t>() - 100000; std::ofstream(dir / "gone/devices.json") << j.dump();
+      std::string m; CHECK(s.remove(now, m) && s.devices().empty() && s.listings().size() == 1 && s.listings()[0].gone); s.unlisted(now); CHECK(s.listings().empty());
+    }
     old.setListed(true); old.setRemote(false); r.change(); CHECK(old.remote().listed && !r.on());
     old.setRemote(true); old.setAccount(deriveAccount("a@example.com", "1234"), false); r.change(); CHECK(r.on() && old.load().strong == 0);  // an easy code is the person's own choice
     Remote none(old, std::nullopt); none.change(); CHECK(!none.available() && !none.on());
@@ -624,39 +631,109 @@ int main() {
   {  // real connections show up while they last, and pairing is logged
     signal(SIGPIPE, SIG_IGN);
     auto& sv = *new State(dir / "live"); auto& lib = *new Catalog(dir / "live.db");  // the server runs until the test ends
-    auto me = Identity::generate(), phone = Identity::generate(); auto access = randomBytes(32), pairing = randomBytes(32);
-    sv.create({me.ed.seedBytes(), me.mldsa.seedBytes(), access, randomBytes(32), randomBytes(32), pairing, ""});
+    auto pairing = randomBytes(32), lookup = randomBytes(32);
+    sv.create({randomBytes(32), randomBytes(32), lookup, randomBytes(32), pairing, ""});
     put(dir / "live films/Private Title.mp4", "0123456789"); lib.addLibrary("L", "films", {(dir / "live films").string()}); lib.scan();
     std::string item = lib.items(std::nullopt, true)[0]["id"];
     uint16_t port = uint16_t(43000 + randomBelow(1000));
     auto& away = *new Remote(sv, std::nullopt);
     std::thread([&sv, &lib, &away, port] { try { serve(sv, lib, away, port, true, false); } catch (const std::exception& e) { std::cerr << e.what() << "\n"; } }).detach();
-    auto open = [&] {
-      sockaddr_in a{}; a.sin_family = AF_INET; a.sin_port = htons(port); a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-      for (int i = 0; i < 50; ++i) { int fd = ::socket(AF_INET, SOCK_STREAM, 0); if (!::connect(fd, reinterpret_cast<sockaddr*>(&a), sizeof a)) return fd; ::close(fd); std::this_thread::sleep_for(std::chrono::milliseconds(50)); }
-      throw Error("no server");
-    };
-    auto send = [](int fd, uint8_t type, const Bytes& b) { auto f = concat({be32(uint32_t(b.size() + 1)), {type}, b}); if (::send(fd, f.data(), f.size(), 0) != ssize_t(f.size())) throw Error("send"); };
-    auto recv = [](int fd) { auto get = [&](size_t n) { Bytes b(n); if (::recv(fd, b.data(), n, MSG_WAITALL) != ssize_t(n)) throw Error("recv"); return b; }; auto b = get(readBe32(get(4).data())); b.erase(b.begin()); return b; };
-    auto connect = [&](int fd, const char* mode, const Bytes& psk) { ClientHandshake c(phone, mode, psk, "Test phone"); send(fd, kHandshake, c.hello()); auto [m, ch] = c.finish(recv(fd)); send(fd, kHandshake, m); return ch; };
     auto logged = [&](const char* kind) { for (int i = 0; i < 100; ++i) { for (auto& e : activity().log()) if (e["kind"] == kind) return true; std::this_thread::sleep_for(std::chrono::milliseconds(30)); } return false; };
-    int fd = open(); CHECK(throws([&] { connect(fd, "pair", randomBytes(32)); })); ::close(fd); CHECK(logged("pair_failed"));
-    fd = open(); { auto ch = connect(fd, "device", access); CHECK(ch.openApi(recv(fd))["status"] == "denied"); } ::close(fd); CHECK(logged("device_refused"));
-    fd = open();
-    auto ch = connect(fd, "pair", pairing);
-    CHECK(ch.openApi(recv(fd))["status"] == "pending" && logged("device_waiting") && activity().devices().empty());
-    auto id = sv.devices()[0].id; std::string msg; sv.approve(id, msg);
-    CHECK(ch.openApi(recv(fd))["status"] == "approved" && logged("device_paired"));
-    send(fd, kApi, ch.sealApi({{"id", 1}, {"method", "library.list"}})); ch.openApi(recv(fd));
-    CHECK(activity().devices().count(id) && activity().devices()[id].items.empty());
-    send(fd, kApi, ch.sealApi({{"id", 2}, {"method", "media.read"}, {"params", {{"item", item}, {"offset", 0}, {"length", 4}}}}));
-    CHECK(str(ch.openMedia(recv(fd)).data) == "0123" && activity().devices()[id].items == std::vector<std::string>{item});
+    auto refused = [](const std::function<void()>& f, int status = 403) { try { f(); return false; } catch (const Refusal& e) { return e.status == status; } };
+    const std::string no = R"({"error":"refused","v":2})";
+    {  // Strangers. Whatever they send, the answer is the same and says nothing.
+      auto raw = [&](const std::string& s) { Wire w(port); w.send(s); auto g = w.get(); return g.status == 403 && str(g.body) == no && g.head.find("Connection: close") != g.head.npos; };
+      auto post = [&](const std::string& path, const std::string& body) { return raw(Wire::text(path, body)); };
+      for (auto path : {"/v2/pair", "/v2/session", "/v2/message", "/v2/media", "/", "/v1/key", "/v2/../etc"}) for (auto body : {"", "{}", "[]", "null", "{\"v\":2}", "{\"v\":1}", "\xff\xfe", "{\"v\":2,\"sid\":5,\"seq\":-1,\"payload\":{}}"}) CHECK(post(path, body));
+      CHECK(raw("GET / HTTP/1.1\r\n\r\n") && raw("nonsense\r\n\r\n") && raw("POST /v2/pair HTTP/1.1\r\n\r\n") && raw("POST /v2/pair HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n")
+        && raw("POST /v2/pair HTTP/1.1\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\n{}") && raw("POST /v2/pair HTTP/1.1\r\nContent-Length: +2\r\n\r\n{}") && raw("POST /v2/pair HTTP/1.1\r\nContent-Length: 65537\r\n\r\n") && raw("POST /v2/pair HTTP/1.1\r\nX: " + std::string(9000, 'x')));
+      Wire w(port); w.send("OPTIONS /v2/message HTTP/1.1\r\nOrigin: null\r\n\r\n"); auto g = w.get(); CHECK(g.status == 204 && g.head.find("Access-Control-Allow-Origin: *") != g.head.npos && g.head.find("Connection: close") != g.head.npos);
+      CHECK(refused([&] { Client(port, randomBytes(16), randomBytes(32)); }) && refused([&] { Client(port, randomBytes(16), randomBytes(32), kBasic); }) && logged("device_refused"));
+    }
+    CHECK(refused([&] { Pairer(port, randomBytes(32)).prove("x"); }) && logged("pair_failed") && sv.devices().empty());
+    { Pairer p(port, pairing); p.nonce_ = randomBytes(32); CHECK(refused([&] { p.prove("x"); }) && sv.devices().empty()); }  // not the number it promised, which is how someone in the middle would search for a match
+    Pairer p(port, pairing);
+    CHECK(p.prove(std::string(63, 'a') + "é")["status"] == "pending" && logged("device_waiting") && activity().devices().empty() && sv.devices().size() == 1 && sv.devices()[0].number == p.number && sv.devices()[0].name == std::string(63, 'a'));  // cut between characters
+    CHECK(refused([&] { good(Wire(port).post("/v2/pair", p.last)); }));  // the same message again
+    auto id = sv.devices()[0].id; std::string msg;
+    auto later = std::async(std::launch::async, [&] { return p.step({{"do", "wait"}}); });  // answered as soon as someone approves
+    std::this_thread::sleep_for(std::chrono::milliseconds(200)); sv.approve(id, msg);
+    auto yes = later.get();
+    CHECK(yes["status"] == "approved" && yes["alone"] == false && logged("device_paired") && binField(yes, "lookup", 32) == lookup && p.step({{"do", "wait"}})["secret"] == yes["secret"]);
+    auto device = binField(yes, "device", 16), secret = binField(yes, "secret", 32);
+    { std::ifstream f(dir / "live/devices.json"); std::stringstream b; b << f.rdbuf(); CHECK(b.str().find(b64(secret)) == std::string::npos && b.str().find(id) != std::string::npos && sv.secrets(id)->second.secret == secret); }  // never on disk as it is
+    CHECK(refused([&] { Client(port, device, randomBytes(32)); }) && refused([&] { Client(port, device, secret, kBasic); }) && sv.devices()[0].fresh);  // a full device cannot be talked down
+    auto live = std::make_unique<Client>(port, device, secret);
+    CHECK(binField(live->hello, "lookup", 32) == lookup && live->hello["places"].empty() && activity().devices().empty() && sv.devices()[0].fresh);
+    live->api("library.list"); CHECK(activity().devices().count(id) && activity().devices()[id].items.empty() && !sv.devices()[0].fresh);
+    CHECK(live->media("media.read", {{"item", item}, {"offset", 0}, {"length", 4}}) == "0123" && activity().devices()[id].items == std::vector<std::string>{item});
+    CHECK(live->api("media.read", {{"item", item}, {"offset", 0}, {"length", 4}})["error"]["code"] == "unknown_method" && live->media("library.list", Json::object()) == "unknown_method");  // each has its own address
+    {  // Repeats, gaps, other addresses, and requests on several connections
+      auto send = [&](const Json& m, const char* path = "/v2/message") { return Wire(port).post(path, m).status; };
+      auto s = live->seq; live->seq += 2000;
+      auto a = live->message("library.list", Json::object(), false, s), b = live->message("library.list", Json::object(), false, s + 1);
+      CHECK(send(b) == 200 && send(a) == 200 && send(a) == 403 && send(b) == 403);
+      auto t = live->message("library.list", Json::object(), false, s + 2); CHECK(send(t, "/v2/media") == 403);
+      auto wrong = t; wrong["seq"] = s + 3; CHECK(send(wrong) == 403); wrong = t; auto text = t["payload"].get<std::string>(); text[9] = text[9] == 'A' ? 'B' : 'A'; wrong["payload"] = text; CHECK(send(wrong) == 403 && send(t) == 200);  // a bad one uses nothing up
+      CHECK(send(live->message("library.list", Json::object(), false, s + 1500)) == 200 && send(live->message("library.list", Json::object(), false, s + 1500 - 1024)) == 403 && send(live->message("library.list", Json::object(), false, s + 1500 - 1023)) == 200);
+      auto g = Wire(port).post("/v2/message", live->message("library.list", Json::object(), false, s + 1600)); CHECK(throws([&] { live->read(g, s + 1601); }) && live->read(g, s + 1600).contains("result"));  // a reply moved to another request
+      std::vector<std::future<bool>> many; for (int i = 0; i < 6; ++i) many.push_back(std::async(std::launch::async, [&, i] { Wire w(port); for (int k = 0; k < 20; ++k) { auto n = s + 1700 + uint64_t(k * 6 + i); if (!live->read(w.post("/v2/message", live->message("library.list", Json::object(), false, n)), n).contains("result")) return false; } return true; }));
+      for (auto& m : many) CHECK(m.get());
+      Wire w(port); w.send(Wire::text("/v2/message", live->message("library.list", Json::object(), false, s + 1900).dump()) + Wire::text("/v2/message", live->message("library.list", Json::object(), false, s + 1901).dump())); CHECK(w.get().status == 200 && w.get().status == 200);  // one straight after the other
+      auto big = [&](uint64_t n) { return live->message("library.list", {{"x", std::string(100000, 'x')}}, false, n); };
+      CHECK(live->wire().post("/v2/message", big(s + 1902)).status == 200 && Wire(port).post("/v2/message", big(s + 1903)).status == 403);  // only a connection that has proved itself may send this much
+    }
+    {  // A start message copied by someone listening gets them nothing, and pushes nobody out
+      Client waiting(port, device, secret);  // started, and about to send its first message
+      for (int i = 0; i < 12; ++i) CHECK(Wire(port).post("/v2/session", live->first).status == 403 && Wire(port).post("/v2/session", waiting.first).status == 403);
+      CHECK(live->api("library.list").contains("result") && waiting.api("library.list").contains("result"));
+      std::vector<std::unique_ptr<Client>> more; for (int i = 0; i < 8; ++i) { more.push_back(std::make_unique<Client>(port, device, secret)); more.back()->api("library.list"); }
+      live->reconnect(); CHECK(refused([&] { live->api("library.list"); }) && more[7]->api("library.list").contains("result"));  // the ninth session ends the oldest
+      live = std::move(more[7]);
+    }
+    {  // A TV with a one-time code
+      auto code = sv.addCode("Bedroom TV"); auto c = fromOneTimeCode(code); CHECK(code.size() == 24 && sv.devices().size() == 2 && sv.devices()[1].status == "code" && !sv.approve(hex(c.device), msg));
+      CHECK(refused([&] { Client(port, c.device, c.secret); }) && refused([&] { Client(port, c.device, randomBytes(32), kBasic); }));
+      Client lost(port, c.device, c.secret, kBasic), tv(port, c.device, c.secret, kBasic);  // the first reply went missing
+      CHECK(lost.hello["secret"] == tv.hello["secret"] && lost.hello["device"] == tv.hello["device"] && binField(tv.hello, "lookup", 32) != lookup && sv.devices()[1].status == "code");
+      auto d = binField(tv.hello, "device", 16), one = binField(tv.hello, "secret", 32);
+      CHECK(tv.api("library.list")["result"]["items"].size() == 1 && tv.media("media.read", {{"item", item}, {"offset", 6}, {"length", 9}}) == "6789" && sv.devices()[1].id == hex(d) && sv.devices()[1].status == "approved");
+      CHECK(refused([&] { Client(port, c.device, c.secret, kBasic); }));  // the code is used up
+      CHECK(Wire(port).post("/v2/session", tv.first).status == 403);
+      Client second(port, d, one, kBasic); CHECK(!second.hello.contains("secret")); auto two = nextSecret(one);
+      Client moved(port, d, two, kBasic); moved.api("library.list");  // its first message was lost, but it had moved on already
+      CHECK(refused([&] { Client(port, d, one, kBasic); })); Client third(port, d, nextSecret(two), kBasic); third.api("library.list"); CHECK(refused([&] { Client(port, d, one, kBasic); }) && refused([&] { Client(port, d, two, kBasic); }));
+      {  // It saved its new number and secret, and then its first message was lost
+        auto k = fromOneTimeCode(sv.addCode("Kitchen TV")); Client a(port, k.device, k.secret, kBasic); auto n = binField(a.hello, "device", 16), s = binField(a.hello, "secret", 32);
+        Client b(port, n, s, kBasic); CHECK(b.api("library.list").contains("result")); sv.remove(hex(n), msg); CHECK(refused([&] { b.api("library.list"); }));
+      }
+      sv.remove(hex(d), msg); CHECK(refused([&] { third.api("library.list"); }) && sv.devices().size() == 1);
+      for (int i = 0; i < 5; ++i) sv.addCode("x"); CHECK(sv.addCode("x").empty()); for (auto& x : sv.devices()) if (x.status == "code") sv.remove(x.id, msg);
+    }
+    {  // Video in pieces, for TVs. The file has one picture and two soundtracks.
+      fs::copy_file(fs::path(ZEST_MEDIA) / "small.mkv", dir / "live films/Pieces.mkv"); lib.scan(); std::string film; for (auto& i : lib.items(std::nullopt, true)) if (i["title"] == "Pieces") film = i["id"];
+      auto o = live->api("stream.open", {{"item", film}})["result"]["tracks"]; CHECK(o.size() == 3 && o[0]["kind"] == "video" && o[1]["kind"] == "audio" && !o[0]["pieces"].empty());
+      auto part = [&](int track, int piece, uint64_t at, uint64_t len) { return live->media("stream.read", {{"item", film}, {"track", track}, {"piece", piece}, {"offset", at}, {"length", len}}); };
+      auto head = part(0, -1, 0, 1 << 20), one = part(0, 0, 0, 1 << 20); CHECK(head.size() == o[0]["header"] && head.substr(4, 4) == "ftyp" && one.size() == o[0]["pieces"][0][1] && part(0, 0, 0, 10) + part(0, 0, 10, 1 << 20) == one && part(0, 0, one.size(), 5).empty());
+      CHECK(part(9, 0, 0, 1) == "not_found" && part(0, 9999, 0, 1) == "not_found" && part(0, -2, 0, 1) == "not_found" && part(0, 0, one.size() + 1, 1) == "not_found" && part(0, 0, 0, 0) == "bad_request" && part(0, 0, 0, (1 << 20) + 1) == "bad_request");
+      CHECK(live->api("stream.open", {{"item", item}})["error"]["code"] == "unplayable" && live->api("stream.open", {{"item", "nope"}})["error"]["code"] == "not_found" && live->api("stream.read", {{"item", film}})["error"]["code"] == "unknown_method" && live->media("stream.open", {{"item", film}}) == "unknown_method");
+      auto link = live->api("stream.link", {{"item", film}})["result"]; const std::string path = link["path"]; auto key = binField(link, "key", 16);
+      auto get = [&](const std::string& p) { Wire w(port); w.send("GET " + p + " HTTP/1.1\r\n\r\n"); return w.get(); };
+      auto h = get(path + "/0/header.mp4"), g = get(path + "/0/0.mp4"); CHECK(h.status == 200 && g.status == 200 && h.body == sealPiece(key, 0, bytes(head)) && g.body == sealPiece(key, 1, bytes(one)));
+      auto slow = part(0, 0, 0, 1 << 20); PieceSealer bits(key, 1); Bytes joined; for (size_t at = 0; at < slow.size(); at += 1000) { auto more = bits.next(bytes(slow.substr(at, 1000)), at + 1000 >= slow.size()); joined.insert(joined.end(), more.begin(), more.end()); } CHECK(joined == g.body);  // the same whatever the parts
+      for (auto x : {"/0/9999.mp4", "/9/0.mp4", "/0/-1.mp4", "/0/0.ts", "/0/", "", "/0/0.mp4/", "/x/0.mp4", "/0/99999999999999999999.mp4", "/../0/0.mp4"}) { auto r = get(path + x); CHECK(r.status == 403 && str(r.body) == no); }
+      CHECK(get("/v2/hls/" + std::string(64, 'a') + "/0/0.mp4").status == 403 && live->api("library.list").contains("result"));
+      auto old = path; for (int i = 0; i < 3; ++i) live->api("stream.link", {{"item", film}}); CHECK(get(old + "/0/0.mp4").status == 403);  // three at a time
+      std::string last = live->api("stream.link", {{"item", film}})["result"]["path"]; CHECK(get(last + "/0/0.mp4").status == 200);
+      auto me = *lib.profile(1), tight = me; tight.restricted = true; lib.saveProfile(tight, std::nullopt); CHECK(get(last + "/0/0.mp4").status == 403); lib.saveProfile(me, std::nullopt); CHECK(get(last + "/0/0.mp4").status == 200);  // new limits stop it at once
+      Client brief(port, device, secret); std::string gone = brief.api("stream.link", {{"item", film}})["result"]["path"]; CHECK(get(gone + "/0/0.mp4").status == 200);
+      fs::remove(dir / "live films/Pieces.mkv"); lib.scan(); CHECK(part(0, 0, 0, 1) == "not_found");
+    }
     // Profiles: once there are two, nothing works until one is chosen, and its limits hold whatever is asked for.
     put(dir / "live films/Cartoon.mp4", "abcdefghij"); put(dir / "live films/Cartoon.nfo", "<movie><title>Cartoon</title><mpaa>U</mpaa><genre>Animation</genre><genre>Family</genre><rating>8.1</rating></movie>"); put(dir / "live films/Cartoon.jpg", kJpeg + "picture"); put(dir / "live films/Private Title.jpg", kJpeg + "secret"); put(dir / "live films/Private Title.srt", "secret"); lib.scan();
-    uint32_t rid = 10;
-    auto ask = [&](const char* method, Json params) { send(fd, kApi, ch.sealApi({{"id", ++rid}, {"method", method}, {"params", params}})); };
-    auto api = [&](const char* method, Json params) { ask(method, params); return ch.openApi(recv(fd)); };
-    auto error = [&](const char* method, Json params) { auto r = api(method, params); return r.contains("error") ? r["error"]["code"].get<std::string>() : "none"; };
+    auto bytesFor = [](const std::string& m) { return m == "media.read" || m == "artwork.read" || m == "subtitle.read" || m == "picture.read"; };
+    auto api = [&](const char* method, Json params) { return live->api(method, params); };
+    auto error = [&](const char* method, Json params) { if (bytesFor(method)) return live->media(method, params); auto r = api(method, params); return r.contains("error") ? r["error"]["code"].get<std::string>() : "none"; };
     std::string cartoon; for (auto& i : lib.items(std::nullopt, true)) if (i["title"] == "Cartoon") cartoon = i["id"];
     CHECK(api("library.list", {{"offset", 0}})["result"]["items"].size() == 2);
     Profile kid; kid.name = "Kid"; kid.age = 8; auto kidId = lib.saveProfile(kid, std::nullopt);
@@ -678,7 +755,7 @@ int main() {
     CHECK(api("category.get", {{"kind", "genre"}, {"name", "Family"}})["result"]["items"] == Json::array({cartoon}) && api("category.get", {{"kind", "best"}, {"name", ""}})["result"]["items"].size() == 1 && api("category.get", {{"kind", "x"}, {"name", ""}})["result"]["items"].empty() && error("category.get", Json::object()) != "none");
     CHECK(error("item.get", {{"item", item}}) == "not_found" && error("media.read", {{"item", item}, {"offset", 0}, {"length", 4}}) == "not_found" && error("artwork.read", {{"item", item}, {"offset", 0}}) == "not_found" && error("artwork.read", {{"item", item}, {"offset", 0}, {"show", true}}) == "not_found"
           && error("subtitle.read", {{"item", item}, {"index", 0}, {"offset", 0}}) == "not_found" && error("progress.set", {{"item", item}, {"position", 20}, {"duration", 60}}) == "not_found");
-    ask("media.read", {{"item", cartoon}, {"offset", 0}, {"length", 3}}); CHECK(str(ch.openMedia(recv(fd)).data) == "abc");
+    CHECK(live->media("media.read", {{"item", cartoon}, {"offset", 0}, {"length", 3}}) == "abc");
     CHECK(error("progress.set", {{"item", cartoon}, {"position", 20}, {"duration", 60}}) == "none" && error("progress.set", {{"item", cartoon}, {"position", -1}, {"duration", 60}}) == "bad_request" && error("progress.set", {{"item", cartoon}}) == "bad_request");
     seen = api("library.list", {{"offset", 0}})["result"]; CHECK(seen["continue"] == Json::array({cartoon}) && seen["items"][0]["position"] == 20.0);
     auto tight = *lib.profile(kidId); tight.restricted = true; lib.saveProfile(tight, std::nullopt);
@@ -689,16 +766,26 @@ int main() {
     lib.saveProfile(*lib.profile(1), "1357"); CHECK(error("library.list", {{"offset", 0}}) == "choose_profile");  // a new PIN has to be entered
     for (int i = 0; i < 5; ++i) CHECK(error("profile.use", {{"profile", 1}, {"pin", "0000"}}) == "wrong_pin");
     CHECK(error("profile.use", {{"profile", 1}, {"pin", "1357"}}) == "too_many" && error("profile.use", {{"profile", kidId}}) == "none" && logged("pin_wrong"));
-    ::close(fd);
     // Approving by itself: off until chosen, and only for a device that knows the private code.
     CHECK(!sv.letIn() && !sv.devices()[0].alone); sv.setLetIn(true);
-    auto tablet = Identity::fromSeeds(randomBytes(32), randomBytes(32));
-    auto join = [&](const Bytes& psk) { int f = open(); ClientHandshake c(tablet, "pair", psk, "Tablet"); send(f, kHandshake, c.hello()); auto [m, h] = c.finish(recv(f)); send(f, kHandshake, m); auto one = h.openApi(recv(f)), two = h.openApi(recv(f)); ::close(f); return std::pair{one["status"], two}; };
-    CHECK(throws([&] { join(randomBytes(32)); }) && sv.devices().size() == 1);
-    { auto [one, two] = join(pairing); CHECK(one == "pending" && two["status"] == "approved" && two["alone"] == true && two.contains("access_key") && sv.devices().size() == 2 && sv.devices()[1].alone && logged("device_let_in")); }
+    CHECK(refused([&] { Pairer(port, randomBytes(32)).prove("x"); }) && sv.devices().size() == 1);
+    { Pairer t(port, pairing); auto one = t.prove("Tablet"), two = t.step({{"do", "wait"}}); CHECK(one["status"] == "pending" && two["status"] == "approved" && two["alone"] == true && sv.devices().size() == 2 && sv.devices()[1].alone && logged("device_let_in"));
+      t.step({{"do", "forget"}}); CHECK(sv.devices().size() == 1 && logged("device_unconfirmed") && refused([&] { Client(port, binField(two, "device", 16), binField(two, "secret", 32)); })); }  // the person said the numbers differed
     sv.setLetIn(false);
+    { std::vector<std::unique_ptr<Pairer>> wait; for (int i = 0; i < 5; ++i) { wait.push_back(std::make_unique<Pairer>(port, pairing)); CHECK(wait.back()->prove("x")["status"] == "pending"); } CHECK(Pairer(port, pairing).prove("x")["status"] == "denied");
+      sv.remove(sv.devices()[1].id, msg); CHECK(wait[0]->step({{"do", "wait"}})["status"] == "denied"); while (sv.devices().size() > 1) sv.remove(sv.devices()[1].id, msg); }
+    { std::vector<std::unique_ptr<Pairer>> open; for (int i = 0; i < 4; ++i) open.push_back(std::make_unique<Pairer>(port, randomBytes(32)));  // sent all at once, guesses still count one by one
+      int no403 = 0, no429 = 0; for (auto& o : open) try { o->prove("x"); } catch (const Refusal& e) { ++(e.status == 429 ? no429 : no403); }
+      CHECK(no403 == 2 && no429 == 2 && refused([&] { Pairer(port, pairing); }, 429) && logged("pair_limited") && live->api("profile.list").contains("result")); }  // 5 in all with those above, and paired devices carry on
+    sv.remove(id, msg); CHECK(refused([&] { live->api("profile.list"); })); live->reconnect(); CHECK(refused([&] { live->api("profile.list"); }) && refused([&] { Client(port, device, secret); }));
     for (int i = 0; i < 100 && !activity().devices().empty(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(30));
     CHECK(activity().devices().empty());
+    {  // Servers set up before this version: their keys stay, and their devices pair again
+      State was(dir / "older"); put(dir / "older/server.json", Json{{"ed_seed", b64(Bytes(32, 1))}, {"mldsa_seed", "AA=="}, {"access_key", "AA=="}, {"lookup_id", "AA=="}, {"record_key", "AA=="}, {"pairing_key", "AA=="}, {"media", ""}}.dump());
+      put(dir / "older/devices.json", R"([{"id":"ab","name":"Old","status":"approved","number":"1","requested":1}])");
+      was.upgrade(); auto k = was.load(); was.upgrade(); std::ifstream f(dir / "older/server.json"); auto j = Json::parse(f);
+      CHECK(k.seed == Bytes(32, 1) && k.devices.size() == 32 && was.load().devices == k.devices && !j.contains("access_key") && !j.contains("mldsa_seed") && was.devices().empty());
+    }
     CHECK(activity().log().dump().find("Private Title") == std::string::npos && activity().log().dump().find(item) == std::string::npos);
   }
   CHECK(!deaf.get().answered);
