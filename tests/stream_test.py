@@ -11,10 +11,10 @@ def ok(x, what):
 def run(*a, **k): return subprocess.run([str(x) for x in a], capture_output=True, **k)
 def ff(*a):
     r = run("ffmpeg", "-v", "error", "-y", *a, env={**os.environ, "SVT_LOG": "1"}); ok(r.returncode == 0, f"ffmpeg {a[-1]}: {r.stderr[-400:]}")
-def packets(f, which):
+def packets(f, which, known=()):
     r = run("ffprobe", "-v", "error", "-select_streams", which, "-show_packets", "-show_data_hash", "md5", "-show_entries", "packet=pts_time,dts_time,duration_time,flags,data_hash", "-of", "json", f)
-    ok(r.returncode == 0 and not r.stderr, f"{f} can be read: {r.stderr[-300:]}"); return json.loads(r.stdout)["packets"]
-def moans(err): return {re.sub(r"0x[0-9a-f]+", "", l) for l in (err if isinstance(err, str) else err.decode()).splitlines() if l.strip()}
+    ok(r.returncode == 0 and moans(r.stderr) <= set(known), f"{f} can be read: {r.stderr[-300:]}"); return json.loads(r.stdout)["packets"]
+def moans(err): return {re.sub(r"0x[0-9a-f]+", "", l) for l in (err if isinstance(err, str) else err.decode()).splitlines() if l.strip() and "Last message repeated" not in l}
 def boxes(b, path):  # every box with this path, such as moof/traf/trun
     at = 0
     while at + 8 <= len(b):
@@ -55,7 +55,7 @@ def check(f, codecs, languages, late=0.0):
     if not name.startswith(("open", "hevc")): ok(len(frames(one)) == len(q), f"{name} last piece plays by itself")  # in those, a few pictures lean on the piece before
     ok(len(v["pieces"]) >= 2 and all(3.5 < s < 6.5 for s, _ in v["pieces"][:-1]), f"{name} pieces {v['pieces']}")
     for k, t in enumerate(tracks[1:]):
-        whole = join(out, t, range(len(t["pieces"])), f"a{k}.mp4"); mine, theirs = packets(whole, "a:0"), packets(f, f"a:{k}")
+        whole = join(out, t, range(len(t["pieces"])), f"a{k}.mp4"); mine, theirs = packets(whole, "a:0"), packets(f, f"a:{k}", known)
         times = {}
         for x in theirs: times.setdefault(x["data_hash"], []).append(float(x["pts_time"]))
         long = lengths(whole.read_bytes()); ok(len(long) == len(mine) and min(long) > 0, f"{name} sound {k} lengths")
