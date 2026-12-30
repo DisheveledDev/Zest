@@ -31,6 +31,23 @@ int main(int argc, char** argv) try {
     try { std::cout << openRecordBasic(unb64(argv[5]), record).dump() << "\n"; } catch (const Error&) { std::cout << (record.size() == kRecordSize ? "none" : "odd") << "\n"; }
     return 0;
   }
+  if (argc == 4 && argv[3] == std::string("guesses")) {  // URL CA guesses: against a service that allows three an hour
+    auto mine = randomBytes(32), a = randomBytes(32), key = randomBytes(32);
+    auto me = registrationIdentity(randomBytes(32)), stranger = registrationIdentity(randomBytes(32));
+    auto now = uint64_t(time(nullptr));
+    auto find = [&](const Bytes& id) { return central.call("locate", {{"lookup_id", b64(id)}}).first; };
+    auto plain = [&](const Bytes& id) { return fetch("POST", std::string(argv[1]) + "/v2/locate", Json{{"v", 2}, {"lookup_id", b64(id)}}.dump(), f).status; };
+    auto put = [&](const Identity& who, const Bytes& id, uint64_t at) { return central.call("register", makeRegistration(who, id, at, sealRecord(key, Json::array()))).first; };
+    CHECK(put(me, mine, now - 5) == 200);                                          // a new one counts
+    for (int i = 0; i < 6; ++i) CHECK(find(mine) == 200 && plain(mine) == 200);    // finding one's server never does
+    CHECK(find(a) == 200 && plain(a) == 200 && find(a) == 200);                    // the same one again is not another guess
+    CHECK(put(stranger, a, now) == 200 && plain(randomBytes(32)) == 200);          // that makes three
+    CHECK(find(randomBytes(32)) == 429 && plain(randomBytes(32)) == 429 && put(stranger, randomBytes(32), now) == 429);
+    auto other = randomBytes(32);
+    CHECK(put(me, other, now) == 429 && put(me, mine, now - 4) == 200);            // one's own is still renewed
+    std::cout << b64(mine) << "\n";  // for trying from elsewhere
+    return failures ? 1 : 0;
+  }
   if (argc == 6) {  // URL CA DATABASE KIND TITLE: a search as the home server does it
     Catalog c(argv[3]);
     auto r = searchTitles(c, {argv[1], argv[2], ""}, argv[4], argv[5], 0);

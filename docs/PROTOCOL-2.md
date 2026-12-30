@@ -31,7 +31,7 @@ Made on 2026-12-30.
 | Attacker | Gets | Does not get |
 |---|---|---|
 | Watches or records the network | Addresses, times, sizes, and which requests come from the same device | Titles, video, email, code. Guessing the code later does not help |
-| Knows the email and guesses codes over the internet | One guess for each attempt, a few an hour. A right guess shows the server's address and lets a device ask for approval | Titles or video, until someone approves the device. If approval is automatic, a right guess gets in |
+| Knows the email and guesses codes over the internet | One guess for each attempt, a few an hour at the home server. If remote access is on, 30 an hour from each address at the registration service too. A right guess shows the server's address and lets a device ask for approval | Titles or video, until someone approves the device. If approval is automatic, a right guess gets in |
 | Pretends to be the server while someone is pairing at home | A way to test guesses of the code offline | The device, unless it finds the code at once **and** the person confirms a number that does not match |
 | Steals the registration service's database | Can test guesses offline for an email it knows. An easy code then gives away the server's address. A Roku's record cannot be guessed | Anything on the server |
 | Steals one paired device | What that device could see, until it is removed | Other devices' traffic, or this one's earlier sessions |
@@ -176,6 +176,8 @@ Home and outside are counted apart, so nobody outside can stop pairing at home. 
 
 At 30 an hour, a random 4-digit code lasts two weeks at most, and a random code of 4 letters and digits about 6 years. People rarely choose at random, so a real one may go much sooner.
 
+With remote access on, codes can also be tested at the registration service, by looking for the ID that each one makes. It allows 30 unknown IDs an hour from each network, counting both `locate` and `register`, and then answers neither. That limit is for each network and not altogether, so someone with many addresses is faster. [The security review](SECURITY-REVIEW.md#1-easy-codes-can-be-guessed-through-the-service) has the details.
+
 ## Pairing a basic device
 
 A Roku has AES and SHA-256 but no key exchange, so the secret starts from something typed.
@@ -303,7 +305,7 @@ Away from home this matters more, because the pieces cross the internet. **If th
 The other devices find the server with keys made from the email and code. A Roku cannot make those: the calculation is slow on purpose, and the address record uses AES-GCM. So each basic device has **an address record of its own**:
 
 1. When a basic device starts a session, the reply's `lookup` and `record` are a random 32-byte ID and a random 32-byte key, made for that device alone.
-2. While remote access is on, the server registers a record under that ID, beside its usual one, and keeps both up to date. It is signed with a key made for that record only, from the server's registration seed and the ID, so the service is not told that the two belong together. It could still guess from their coming from the same address.
+2. While remote access is on, the server registers a record under that ID, beside its usual one, and keeps both up to date. It is signed with a key made for that record only, from the server's registration seed and the ID, so the key does not show that the two belong together. The service can still tell from their coming from the same address, one straight after the other with consecutive times.
 3. The record is `salt (32) || sealed`, encrypted as for a basic device with `Expand(key, "zest/2 address" || salt, 64 bytes)`, AAD `A("zest/2 address")` and the JSON padded to 1,000 bytes. That comes to 1,072 bytes, the same as the others.
 4. The Roku asks `POST https://registration.zestdeck.com/v2/locate` with `{v: 2, lookup_id}` and gets `{v: 2, record}`. This is ordinary HTTPS, without the extra encryption other devices use, because a Roku has no key exchange. It gives little away: the ID is random, and only that Roku and the server can open the record. An unknown ID gets a fake record that looks the same, as now.
 5. Removing the Roku stops its record being renewed, and the server registers an empty one in its place the next time it looks at its address, within minutes.

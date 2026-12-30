@@ -259,6 +259,11 @@ bool Store::registerAddress(const std::string& lookup, const std::string& owner,
            "WHERE address.owner = excluded.owner AND address.time < excluded.time RETURNING 1", {lookup, owner, record}, [&](auto&) { good = true; });
   return good;
 }
+std::string Store::owner(const std::string& lookup) {
+  std::string o;
+  db_->run("SELECT owner FROM address WHERE lookup = $1 AND updated >= " + now() + " - " + std::to_string(kExpire), {lookup}, [&](auto& r) { o = r[0]; });
+  return o;
+}
 // An unknown ID gets a convincing, consistent fake, so nobody can test whether an ID exists.
 std::string Store::locate(const std::string& lookup) {
   std::string record;

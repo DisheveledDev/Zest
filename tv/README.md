@@ -15,6 +15,8 @@ Needs a TV from 2022 or later, with webOS TV 22 or newer.
 5. `npx ares-install --device tv zest-webos.ipk`, then open Zest on the TV. If you made it yourself, it is in `out`.
 6. Enter your server's address, your email and your private code. Approve the TV in the web admin if both show the same number.
 
+The app decrypts everything inside the TV and gives it to the TV's own player, so the picture and sound arrive unchanged. Whether a video plays depends on what the TV supports.
+
 Developer mode runs out after some weeks, and then the TV removes the app. Open "Developer Mode" and press Extend before that.
 
 ## On a Roku
@@ -26,7 +28,25 @@ Needs a Roku player or TV that came out in 2022 or later.
 3. Open `http://ROKU-ADDRESS` in a browser, sign in as `rokudev`, and upload the file.
 4. In your server's web admin, under Devices, choose "Add a TV with a one-time code". Enter your server's address and that code on the Roku.
 
-A Roku can't do the encryption the other apps use, so it has a simpler kind of its own. [The protocol](../docs/PROTOCOL-2.md) explains the difference. Its video is encrypted, but a Roku can't tell if someone on the network has damaged it.
+A Roku can't do the encryption the other apps use, so it has a simpler kind of its own. [The protocol](../docs/PROTOCOL-2.md) explains the difference. Its video is encrypted, but a Roku can't tell if someone on the way has damaged it.
+
+Two things are still open:
+
+- Whether Roku's player accepts the video's key from inside the TV. Only a real one can show that, and it decides whether we release the app.
+- Finding a server that has moved, or finding it away from home. The registration service has to be updated first, so for now a Roku relies on the addresses it has saved.
+
+## What the apps do
+
+Both show your libraries, search, resume where you stopped, play the next episode, and show text subtitles. They respect each profile's PIN and limits, which the server enforces. They can't correct details or choose posters.
+
+| | LG | Roku |
+|---|---|---|
+| Joins with | Email and private code, then your approval | A one-time code from the web admin |
+| Encryption | The same as the Apple apps, resistant to quantum computers | Its own simpler kind, with a secret that changes after each use |
+| Away from home | At an address it has saved. It can find a new one once our registration service is updated | The same |
+| Keeps its secret in | The browser's storage in the TV | The TV's storage for apps |
+
+[The security review](../docs/SECURITY-REVIEW.md) covers both, from reading the code.
 
 ## Checking them without a TV
 

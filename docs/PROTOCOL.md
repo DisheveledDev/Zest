@@ -45,6 +45,7 @@ Ordinary HTTPS, with every message also encrypted to the service. Binary values 
 - `prk = HKDF-Extract("zest/1 central", ML-KEM secret || X25519 secret)`; keys are HKDF-Expand with `"zest/1 central request" || th` and `"zest/1 central reply" || th`.
 - `POST /v2/locate` takes `{v: 2, lookup_id}` and returns `{v: 2, record}`, without the encryption below. It is for Roku, which has no key exchange. See [Roku away from home](PROTOCOL-2.md#roku-away-from-home).
 - The first two may be read by web pages from anywhere, as the webOS app is one.
+- Each network may ask about, or try to register, 30 IDs an hour that nobody has registered. After that `locate` gets 429 for any other ID, known or not, and so does `register`, except for renewing one's own. A network is one IPv4 address or an IPv6 /48.
 - Payloads are AES-256-GCM with a zero nonce (each key is used once) and the label as AAD. JSON is padded with spaces to a power of two, at least 1,024 bytes.
 - Request: `{do, body}`. Reply: `{status, body}`, so errors are encrypted too.
 

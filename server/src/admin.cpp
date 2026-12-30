@@ -119,7 +119,8 @@ class Admin {
       try {
         auto n = catalog_.addLibrary(in.at("name"), in.at("type"), in.at("folders").get<std::vector<std::string>>());
         if (lookups_ && in.value("online", false)) catalog_.setOnline(n, true);
-        for (auto what : {"suggest", "contribute", "ai"}) if (!in.value(what, true)) catalog_.setSharing(n, what, false);
+        for (auto what : {"suggest", "contribute"}) if (!in.value(what, true)) catalog_.setSharing(n, what, false);
+        if (in.value("ai", false)) catalog_.setSharing(n, "ai", true);  // only if asked for, as is online
       }
       catch (const Error& e) { throw Refuse{400, std::string("library_") + e.what()}; }
       activity().record("library_added", {{"library", in.at("name")}});

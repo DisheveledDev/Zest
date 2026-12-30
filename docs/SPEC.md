@@ -309,7 +309,7 @@ Trailers, samples and folders such as `Extras` and `Featurettes` inside a film's
 
 Built, but not for public release until the privacy page describes it.
 
-- Settings per library: get suggestions, contribute corrections, and AI reading. They start on **[decided]**, but do nothing until online details are switched on for the library.
+- Settings per library: get suggestions, contribute corrections, and AI reading. The first two start on **[decided]**, but do nothing until online details are switched on for the library. AI starts off **[decided]**, since the 2026-12-30 security review.
 - Libraries made before this existed start with all three off. The web admin asks about them once, so nothing corrected earlier is sent without a question.
 - Only choices people make by hand are contributed: the hash, film or series, IMDb ID, season and episode, and the age rating, genres and poster if they were changed. File names, accounts and server IDs are never sent. A correction to a series is sent for each of its episodes.
 - Age ratings and genres come from fixed lists, and shared posters are ones the service has offered, so nobody can put their own words or pictures in front of other people.
@@ -518,6 +518,8 @@ External security review, fuzz testing, installers, documentation.
 Status, 2026-12-29: GitHub Actions builds, tests and installs packages for Ubuntu 24.04 and 26.04 and for macOS, and publishes them for a tag **[decided]**. `install.sh` installs the newest **[decided]**. Mac packages are not signed with a developer certificate. The external review has not happened, and the README says so.
 
 ## 16. Known limits
+
+[The security review of 2026-12-30](SECURITY-REVIEW.md) lists twelve findings. Three are fixed, and the rest are open.
 
 Found in the review of 2026-12-28 and accepted for now:
 

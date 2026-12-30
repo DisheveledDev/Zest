@@ -60,6 +60,29 @@ class Limiter {  // addresses are held in memory only, and forgotten
   std::map<std::string, size_t> seen_;
 };
 
+// An ID is made from an email and private code, so asking about many of them is how someone would guess a code. Each network may
+// ask about only so many that nobody has registered. An app that asks again about the same one is not guessing, and one that
+// finds its server is not counted, so homes that share an address do not use up each other's. Past the limit nothing is
+// answered, whether or not it is known: an exception for known ones would show which guess was right.
+class Guesses {
+ public:
+  bool allow(const std::string& network, const std::string& id, bool known, size_t limit) {
+    std::lock_guard l(m_);
+    if (Clock::now() - started_ > std::chrono::hours(1) || tried_.size() > 100000) { tried_.clear(); started_ = Clock::now(); }
+    auto i = tried_.find(key(network));
+    if (i != tried_.end() && i->second.count(key(id))) return true;
+    if (i != tried_.end() && i->second.size() >= limit) return false;
+    if (!known) tried_[key(network)].insert(key(id));
+    return true;
+  }
+ private:
+  std::string key(const std::string& s) const { auto h = sha256(concat({secret_, bytes(s)})); return {h.begin(), h.begin() + 16}; }  // so that memory never holds an address beside an ID
+  const Bytes secret_ = randomBytes(32);
+  std::mutex m_;
+  Clock::time_point started_ = Clock::now();
+  std::map<std::string, std::set<std::string>> tried_;
+};
+
 // How many questions are waiting for another service. Without a limit, one visitor asking for slow things could take up every connection.
 class Waiting {
  public:
@@ -82,7 +105,7 @@ class Waiting {
   std::map<std::string, size_t> by_;
 };
 
-struct Settings { std::string key, upstream = "https://www.omdbapi.com/", ca; int daily = 1000; size_t perMinute = 120, newPerDay = 300, webPerDay = 6000, readsPerDay = 200, votesPerFile = 1; int idle = 20; bool reachLocal = false; Sources::Options web; Reader::Options ai; };
+struct Settings { std::string key, upstream = "https://www.omdbapi.com/", ca; int daily = 1000; size_t perMinute = 120, guessesPerHour = 30, newPerDay = 300, webPerDay = 6000, readsPerDay = 200, votesPerFile = 1; int idle = 20; bool reachLocal = false; Sources::Options web; Reader::Options ai; };
 
 class Central {
  public:
@@ -94,7 +117,7 @@ class Central {
     if (r.method == "POST" && r.path == "/v2/locate" && r.query.empty()) {  // for a TV with no key exchange. Only it and its server can open the record
       auto j = parseJson(r.body);
       if (!j.is_object() || j.size() != 2 || j.value("v", 0) != 2) throw Refuse{400, "bad_request"};
-      return jsonResponse({{"v", 2}, {"record", store_.locate(b64(blob(j, "lookup_id", 32)))}});
+      return jsonResponse({{"v", 2}, {"record", locate(j, r.peer)}});
     }
     if (r.method != "POST" || r.path != "/v1/message" || !r.query.empty()) throw Refuse{404, "not_found"};
     asked_ = Clock::now().time_since_epoch().count();
@@ -117,8 +140,8 @@ class Central {
   static Response forPages(Response r) { r.anyPage = true; return r; }  // the webOS app is a web page. There is nothing here that goes with a sign-in
   Json answer(const std::string& what, const Json& in, const std::string& address, const std::string& peer) {
     if (!in.is_object()) throw Refuse{400, "bad_request"};
-    if (what == "register") return registerAddress(in);
-    if (what == "locate") return {{"record", store_.locate(b64(blob(in, "lookup_id", 32)))}};
+    if (what == "register") return registerAddress(in, address);
+    if (what == "locate") return {{"record", locate(in, address)}};
     // A server behind a router cannot see its own public address.
     if (what == "address") return {{"address", address.starts_with("::ffff:") ? address.substr(7) : address}};
     if (what == "reach") return reach(in, address.starts_with("::ffff:") ? address.substr(7) : address);
@@ -529,6 +552,7 @@ class Central {
   }
   std::atomic<Clock::rep> asked_{Clock::now().time_since_epoch().count()};  // when someone last did
   Limiter minute_, day_, webDay_, shares_, readDay_, allShares_, allNew_, reaches_;
+  Guesses guesses_;
   Waiting waiting_, reaching_;
   class Votes {  // which votes each network has given today, as a hash of the two, in memory only
    public:
@@ -558,7 +582,12 @@ class Central {
     if (b.size() != size) throw Refuse{400, "bad_request"};
     return b;
   }
-  Json registerAddress(const Json& in) {
+  std::string locate(const Json& in, const std::string& address) {
+    const auto id = b64(blob(in, "lookup_id", 32));
+    if (!guesses_.allow(network(address, 48), id, !store_.owner(id).empty(), o_.guessesPerHour)) throw Refuse{429, "too_many"};
+    return store_.locate(id);
+  }
+  Json registerAddress(const Json& in, const std::string& address) {
     auto lookup = blob(in, "lookup_id", 32), record = blob(in, "record", kRecordSize), ed = blob(in, "ed", 32), mldsa = blob(in, "mldsa", 1952);
     auto time = in.at("time").get<int64_t>();
     if (time < 0 || time > ::time(nullptr) + 3600) throw Refuse{400, "clock"};  // a far-future time would lock the owner out
@@ -566,7 +595,10 @@ class Central {
     bool good = false;
     try { good = Key::fromPublic("ED25519", ed).verify(m, blob(in, "sig_ed", 64)) && Key::fromPublic("ML-DSA-65", mldsa).verify(m, blob(in, "sig_mldsa", 3309)); } catch (const Error&) {}
     if (!good) throw Refuse{403, "signature"};
-    if (!store_.registerAddress(b64(lookup), b64(fingerprint(ed, mldsa)), time, b64(record))) throw Refuse{409, "refused"};
+    // Being refused someone else's ID shows that it exists, so trying one counts as a guess. Renewing one's own never does.
+    const auto id = b64(lookup), owner = b64(fingerprint(ed, mldsa));
+    if (store_.owner(id) != owner && !guesses_.allow(network(address, 48), id, false, o_.guessesPerHour)) throw Refuse{429, "too_many"};
+    if (!store_.registerAddress(id, owner, time, b64(record))) throw Refuse{409, "refused"};
     return Json::object();
   }
   static bool validId(const std::string& id) { return id.starts_with("tt") && id.size() >= 9 && id.size() <= 12 && id.find_first_not_of("0123456789", 2) == id.npos; }
@@ -670,7 +702,7 @@ int main(int argc, char** argv) try {
   for (int i = 1; i + 1 < argc; i += 2) opt[argv[i]] = argv[i + 1];
   auto postgres = openPostgres();
   if ((!postgres && !opt.count("--data")) || opt.count("--cert") != opt.count("--key") || argc % 2 == 0) {
-    std::cerr << "Usage: zest-registration [--data FILE] [--cert PEM --key PEM] [--port 42430] [--daily-limit 1000] [--new-per-day 300] [--per-minute 120] [--votes-per-file 1] [--upstream URL] [--upstream-ca PEM] [--tvmaze URL] [--wikipedia URL] [--wikidata URL] [--commons URL] [--web-pause 0] [--ai-url URL] [--ai-model NAME] [--ai-daily-tokens 300000]\n"
+    std::cerr << "Usage: zest-registration [--data FILE] [--cert PEM --key PEM] [--port 42430] [--daily-limit 1000] [--new-per-day 300] [--per-minute 120] [--guesses-per-hour 30] [--votes-per-file 1] [--upstream URL] [--upstream-ca PEM] [--tvmaze URL] [--wikipedia URL] [--wikidata URL] [--commons URL] [--web-pause 0] [--ai-url URL] [--ai-model NAME] [--ai-daily-tokens 300000]\n"
                  "Without a certificate it serves plain HTTP to this machine only, for a proxy that sets X-Real-IP.\n"
                  "Set the OMDb key in the OMDB_API_KEY environment variable. Without one, only the free sources are used.\n"
                  "Set a DeepSeek key in DS_API_KEY to have it read titles and articles that no database explains. It is sent nothing else.\n"
@@ -697,6 +729,7 @@ int main(int argc, char** argv) try {
   s.reachLocal = opt.count("--reach-local");
   if (opt.count("--idle")) s.idle = std::stoi(opt["--idle"]);
   if (opt.count("--per-minute")) s.perMinute = std::stoul(opt["--per-minute"]);
+  if (opt.count("--guesses-per-hour")) s.guessesPerHour = std::stoul(opt["--guesses-per-hour"]);
   s.web.ca = s.ai.ca = s.ca;
   if (opt.count("--ai-url")) s.ai.url = opt["--ai-url"];
   if (opt.count("--ai-model")) s.ai.model = opt["--ai-model"];

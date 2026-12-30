@@ -119,7 +119,7 @@ function choices(l, lookups = false) {
   const name = el('input', { required: true, maxLength: 100, id: id('name'), value: l?.name ?? '' }), folders = el('textarea', { rows: Math.max(2, l?.folders.length ?? 0), required: true, spellcheck: false, id: id('folders'), value: l?.folders.map(f => f.path).join('\n') ?? '' });
   const type = el('select', { id: id('type') }, ['films', 'tv', 'home'].map(v => el('option', { value: v, selected: v === l?.type }, t(v)))), again = el('small', { hidden: true, role: 'status' }, t('typeAgain'));
   const tick = (k, on) => el('input', { type: 'checkbox', checked: on, id: id(k) }), box = (k, i) => el('label', { className: 'check' }, i, el('span', {}, t(k)), el('small', {}, t(k + 'Help')));
-  const ticks = Object.fromEntries(['online', ...extras].map(k => [k, tick(k, !l || l.type === 'home' || l[k])])), convert = l && tick('convert', l.convert);
+  const ticks = Object.fromEntries(['online', ...extras].map(k => [k, tick(k, l && l.type !== 'home' ? l[k] : k === 'suggest' || k === 'contribute')])), convert = l && tick('convert', l.convert);
   const sharing = el('div', { className: 'sharing', hidden: true }, promise(), Object.entries(ticks).map(([k, i]) => box(k, i)));
   const offer = (can = lookups) => { lookups = can; sharing.hidden = !lookups || type.value === 'home'; again.hidden = !l || type.value === l.type; for (const k of extras) ticks[k].disabled = !ticks.online.checked; };
   type.addEventListener('change', () => offer()); ticks.online.addEventListener('change', () => offer()); offer();

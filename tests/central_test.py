@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests the registration service and the server's lookups against a stand-in OMDb. Usage: central_test.py ZEST-REGISTRATION ZESTD ZEST_REGISTER_TEST"""
-import http.client, http.server, json, os, pathlib, re, socket, ssl, subprocess, sys, tempfile, threading, time, urllib.parse
+import base64, http.client, http.server, json, os, pathlib, re, socket, ssl, subprocess, sys, tempfile, threading, time, urllib.parse
 from ports import picker
 cachebin, zestd, regtest = sys.argv[1:4]; tmp = tempfile.TemporaryDirectory(); root = pathlib.Path(tmp.name).resolve(); checks = 0
 if ssl.OPENSSL_VERSION_INFO < (3, 5): print("skipped: this Python's encryption is too old for the service, which accepts only post-quantum connections"); sys.exit(77)
@@ -185,7 +185,7 @@ try:
     A = lambda p, b=None: call(admin, "POST" if b is not None else "GET", "/api/" + p, b, headers=C)
     for n_, t in (("films", "films"), ("tv", "tv"), ("home", "home"), ("off", "films")): ok(A("libraries", {"name": n_, "type": t, "folders": [str(root / n_)]})[0] == 200, n_)
     time.sleep(1); ok(not relayed, "nothing is sent until a library opts in"); libs = {l["name"]: l["id"] for l in A("libraries")[1]["libraries"]}
-    ok(A("libraries/edit", {"id": libs["home"], "online": True})[0] == 400, "home videos can never be looked up"); [A("libraries/edit", {"id": libs[k], "online": True}) for k in ("films", "tv")]
+    ok(A("libraries/edit", {"id": libs["home"], "online": True})[0] == 400, "home videos can never be looked up"); ok(not any(l["online"] or l["ai"] for l in A("libraries")[1]["libraries"]), "lookups and AI are off until someone turns them on"); [A("libraries/edit", {"id": libs[k], "online": True, "ai": True}) for k in ("films", "tv")]
     def until(f):
         for _ in range(100):
             if (r := f()): return r
@@ -257,6 +257,16 @@ try:
     def plain(ip): c = http.client.HTTPConnection("127.0.0.1", pp, timeout=5); c.request("GET", "/v1/key", headers={"X-Real-IP": ip}); return c.getresponse().status
     six = [plain(f"2001:db8:0:1{i % 256:02x}::{i}") for i in range(125)]; ok(six[0] == 200 and six[-1] == 429 and plain("2001:db8:0:200::1") == 200, "one home's IPv6 addresses count as one visitor")
     codes = [plain("203.0.113.1") for _ in range(125)]; ok(codes[0] == 200 and codes[-1] == 429 and plain("203.0.113.2") == 200, "limits apply to each visitor, not the proxy")
+    # guessing a private code means asking about many IDs, by finding them or by trying to claim them
+    gs, gp = free(), free(); procs.append(subprocess.Popen([cachebin, "--data", root / "g.db", "--cert", root / "c.pem", "--key", root / "k.pem", "--port", str(gs), "--guesses-per-hour", "3"], stdout=subprocess.DEVNULL, env={**os.environ, "OMDB_API_KEY": "", "DS_API_KEY": ""})); wait(gs)
+    r = subprocess.run([regtest, f"https://127.0.0.1:{gs}", root / "c.pem", "guesses"], capture_output=True, text=True); ok(r.returncode == 0, r.stderr); known = r.stdout.strip()
+    procs.append(subprocess.Popen([cachebin, "--data", root / "g.db", "--port", str(gp)], stdout=subprocess.DEVNULL, env={**os.environ, "OMDB_API_KEY": "", "DS_API_KEY": ""})); wait(gp)
+    def find(ip, id): c = http.client.HTTPConnection("127.0.0.1", gp, timeout=5); c.request("POST", "/v2/locate", json.dumps({"v": 2, "lookup_id": id}), {"X-Real-IP": ip}); return c.getresponse().status
+    fresh = lambda: base64.b64encode(os.urandom(32)).decode(); ok([find("203.0.113.5", known) for _ in range(40)] == [200] * 40, "people who share an address can all find their servers"); ok([find("203.0.113.5", fresh()) for _ in range(31)] == [200] * 30 + [429], "thirty guesses an hour")
+    ok(find("203.0.113.5", known) == 429 and find("203.0.113.6", known) == 200, "after which even the right one is not answered, but only there"); ok([find(f"2001:db8:1:{i}::1", fresh()) for i in range(31)][-1] == 429, "a home's IPv6 addresses are one")
+    # nginx has to pass on every address the service answers
+    here = pathlib.Path(__file__).resolve().parent.parent; paths = set(re.findall(r'"(/v\d/\w+)"', (here / "central/src/main.cpp").read_text())); passed = re.findall(r"location ~ (\S+) \{\s+proxy_pass", (here / "deploy/zest-registration.nginx").read_text())
+    ok({"/v1/key", "/v1/message", "/v2/locate"} <= paths and passed and all(any(re.search(p, x) for p in passed) for x in paths), f"nginx passes on {passed}, the service answers {paths}")
     stored = b"".join(f.read_bytes() for f in root.glob("cache.db*")) + (root / "cache.log").read_bytes(); ok(b"127.0.0.1" not in stored and KEY.encode() not in stored, "the cache keeps no addresses or keys")
     ok(all(p.poll() is None for p in procs), "still running"); print(f"{checks} checks passed")
 finally:

@@ -212,7 +212,7 @@ Catalog::Catalog(const fs::path& file) {
   if (v < 7) {
     Transaction t(db_);
     // tags: what the file says about itself. picture: posters from the central service, in base64. poster, show_poster: the ones people chose.
-    // suggest, contribute, ai: on for new libraries unless switched off, but nothing is asked or shared until `online` is on too.
+    // suggest, contribute: on for new libraries unless switched off (ai is off, see addLibrary), but nothing is asked or shared until `online` is on too.
     // Libraries from before these existed start with them off, and `asked` = 0 until someone has answered about them.
     // edited, edited_show: details people changed. sent: the choice last shared for a video, and the library it was in. own: random, so that shared choices cannot be tied to this server or to each other.
     exec(db_, R"(
@@ -261,7 +261,7 @@ int64_t Catalog::addLibrary(const std::string& name, const std::string& type, co
   if (folders.empty()) throw Error("folder");
   std::lock_guard l(m_);
   Transaction t(db_);
-  { Stmt q(db_, "INSERT INTO library(name, type) VALUES(?, ?)"); q << name << type; q.step(); }
+  { Stmt q(db_, "INSERT INTO library(name, type, ai) VALUES(?, ?, 0)"); q << name << type; q.step(); }
   auto id = sqlite3_last_insert_rowid(db_);
   for (auto& f : folders) insertFolder(id, f);
   t.commit();

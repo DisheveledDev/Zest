@@ -30,6 +30,7 @@ class Store {
   std::optional<Entry> get(const std::string& key);
   void put(const std::string& key, const std::string& data);
   bool registerAddress(const std::string& lookup, const std::string& owner, int64_t time, const std::string& record);
+  std::string owner(const std::string& lookup);  // whose it is, or empty if nobody has registered it
   std::string locate(const std::string& lookup);
   bool spend(int limit);
   bool tokens(int64_t used, int64_t limit);  // adds to today's count, and says whether any are left
