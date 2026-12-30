@@ -528,7 +528,7 @@ Status, 2026-12-29: built. NAT-PMP and UPnP were tested on one machine with a st
 ### 6. Release
 External security review, fuzz testing, installers, documentation.
 
-Status, 2026-12-29: GitHub Actions builds, tests and installs packages for Ubuntu 24.04 and 26.04 and for macOS, and publishes them for a tag **[decided]**. `install.sh` installs the newest **[decided]**. Mac packages are not signed with a developer certificate. The external review has not happened, and the README says so.
+Status, 2026-12-29: GitHub Actions builds, tests and installs packages for Ubuntu 24.04 and 26.04 and for macOS, and publishes them, only when a version tag is pushed **[decided]**. Between releases, Linux is checked on a local Ubuntu machine **[decided]**. `install.sh` installs the newest **[decided]**. Mac packages are not signed with a developer certificate. The external review has not happened, and the README says so.
 
 ## 16. Known limits
 

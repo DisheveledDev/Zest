@@ -326,7 +326,7 @@ Add `-DPQ_ROOT=/path/to/postgresql` to test the registration service on PostgreS
 
 ### Releases
 
-Push a tag such as `v0.1.0`. GitHub Actions builds, tests and installs Zest on Ubuntu 24.04 and 26.04 and on both kinds of Mac, then publishes the packages. It builds the apps for LG and Roku TVs too and adds them to the release. The same checks run on every push to `main`. The install script picks up the newest release.
+Push a tag such as `v0.1.0`. GitHub Actions builds, tests and installs Zest on Ubuntu 24.04 and 26.04 and on both kinds of Mac, then publishes the packages. It builds the apps for LG and Roku TVs too and adds them to the release. Nothing runs there at any other time. Between releases, `deploy/install-home.sh --check root@HOST` builds and tests Zest on an Ubuntu machine of yours without installing it. The install script picks up the newest release.
 
 ### Running your own registration service
 
