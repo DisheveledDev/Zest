@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<component name="Worker" extends="Task">
+  <script type="text/brightscript" uri="Crypto.brs" />
+  <script type="text/brightscript" uri="Session.brs" />
+  <script type="text/brightscript" uri="KeyServer.brs" />
+  <script type="text/brightscript" uri="Worker.brs" />
+  <interface>
+    <field id="lines" type="string" alwaysNotify="true" />
+    <field id="play" type="assocarray" alwaysNotify="true" />
+    <field id="played" type="string" alwaysNotify="true" />
+  </interface>
+</component>

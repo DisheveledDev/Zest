@@ -47,14 +47,25 @@ An easy private code stays the owner's choice. Zest warns and never refuses.
 
 As version 1. `LP(x)` is a 4-byte big-endian length, then `x`. `A(a, b, ...)` is each one's `LP`, joined. `H(...)` is SHA-256 of `A(...)`. `||` joins bytes. `u64` is 8 bytes, big endian. HKDF is HKDF-SHA-256, and `Expand` gives 32 bytes unless it says otherwise. Labels are ASCII, and binary values in JSON are standard base64.
 
-Encryption is AES-GCM with a 16-byte tag at the end. `nonce(n)` is 4 zero bytes, then `u64 n`. "Zero nonce" is 12 zero bytes, used only with a key that encrypts once. JSON is padded with spaces to a power of two, at least 256 bytes, before encryption.
+For full devices, encryption is AES-256-GCM with a 16-byte tag at the end. Basic devices are described below, and have no nonces. `nonce(n)` is 4 zero bytes, then `u64 n`. "Zero nonce" is 12 zero bytes, used only with a key that encrypts once. JSON is padded with spaces to a power of two, at least 256 bytes, before encryption.
 
 There are two kinds of device. The server remembers which kind each one is and refuses the other, so nobody can talk a device down to the simpler one.
 
 | Kind | `alg` | For |
 |---|---|---|
 | Full | `X25519-MLKEM768/AES-256-GCM` | iPhone, iPad, Apple TV, webOS |
-| Basic | `PSK/AES-128-GCM` | Roku |
+| Basic | `PSK/AES-256-CBC-HMAC-SHA-256` | Roku |
+
+A Roku has AES-GCM only from Roku OS 15.2, and its published interface has no way to check the tag. So a basic device uses the older pair, which every Roku has and which protects as well when it is put together this way:
+
+```
+key    = 64 bytes: k_enc, then k_mac
+iv     = first 16 bytes of HMAC-SHA-256(k_mac, A("zest/2 iv") || AAD)      not sent
+body   = AES-256-CBC(k_enc, iv, plaintext with PKCS #7 padding)
+sealed = body || HMAC-SHA-256(k_mac, AAD || body)
+```
+
+The HMAC is checked first, in constant time, and nothing is decrypted if it is wrong. Every AAD used with one key is different, so no `iv` repeats.
 
 ## HTTP
 
@@ -67,6 +78,7 @@ HTTP/1.1 on TCP port 42420. The addresses are plain `http://`, because the messa
 | `POST /v2/message` | Everything else, answered in JSON |
 | `POST /v2/media` | Video, posters and subtitles, answered in encrypted bytes |
 
+- **The home server answers for itself.** There is no reverse proxy in front of it, at home or from outside, so it does what a proxy would: it gives a request 10 seconds to arrive, closes idle connections, and limits how many are open in all and from each address. It counts by the address of the connection itself and ignores headers such as `X-Forwarded-For`, which anyone can write.
 - The body is always JSON. The device number is in the body rather than a header, so that a web-based TV need not ask permission before each request.
 - `Content-Length` is required, and chunked requests are refused. Headers may be 8 KiB. Bodies may be 64 KiB, or 2 MiB for `/v2/message` and `/v2/media` when `sid` is a session in use.
 - A device may keep connections open and use up to 6 at once.
@@ -209,7 +221,7 @@ As above, with these changes:
 
 - `nonce`, 32 random bytes, replaces `x`, `ek` and `ct` in both directions. In `start` and `th` it takes the place of `x`, and `ek` and `ct` are empty.
 - `prk = HKDF-Extract(secret, nonce_c || nonce_s)`.
-- `k_start`, `k_c`, `k_s` and `k_r` are 16 bytes.
+- `k_start`, `k_c`, `k_s` and `k_r` are 64 bytes, and encrypt as described under Notation.
 - After each session starts, both sides replace the secret: `secret = Expand(secret, "zest/2 next")`. A new one in the reply is used instead, if there is one. The device saves it before its first message. The server keeps the old one until that message opens, then deletes it, so a lost reply does not lock the device out.
 
 Replacing the secret protects sessions recorded before a theft. It does not protect later ones: whoever has the secret can follow it forward until the device is removed.
@@ -250,8 +262,8 @@ The app is a web page. It fetches pieces, decrypts them with the browser's own A
 
 | Method | Parameters | Result |
 |---|---|---|
-| `stream.open` | `item` | `tracks: [{id, kind, codec, language}]`, `pieces`: the length of each in seconds |
-| `stream.read` | `item, track, piece` | A media reply: one piece as fragmented MP4. Piece `-1` is the header |
+| `stream.open` | `item` | `tracks: [{id, kind, codec, language}]`, where each also has `header`, the size of its header, and `pieces`: the seconds and bytes of each |
+| `stream.read` | `item, track, piece, offset, length` | A media reply: up to 1 MiB of one piece, as fragmented MP4. Piece `-1` is the header. A 4K piece can be 20 MB, so it is fetched in parts and shown before all of it has arrived |
 
 The pictures and sound are copied, not converted, so quality stays the same and the server does little work. This is the largest new part of the server.
 
@@ -260,7 +272,7 @@ The pictures and sound are copied, not converted, so quality stays the same and 
 Roku's player fetches video itself, so the app cannot decrypt it on the way. The nearest standard format is HLS, with each piece encrypted by AES-128. The server would send the same pieces as for webOS:
 
 1. The app calls `stream.link` through `/v2/message`. The result has a random 256-bit address part, and an AES key for this one playback.
-2. The app gives the player a list of pieces and the key, **both from inside the TV**.
+2. The app gives the player a list of pieces and the key, **both from inside the TV**: from a small server that only the TV itself can reach, or from the app's temporary files.
 3. The player fetches encrypted pieces from `GET /v2/hls/<random part>/<track>/<piece>`. They stop working 10 minutes after the last one was fetched.
 
 Step 2 is the uncertain part. If the player insists on fetching the key from the server, anyone on the home network could copy it and watch. HLS encryption also hides video without detecting changes to it. So Roku video would be weaker than the rest even if this works.
@@ -275,11 +287,11 @@ Away from home this matters more, because the pieces cross the internet. **If th
 
 ### Roku away from home
 
-The other devices find the server with keys made from the email and code. A Roku cannot make those: the calculation is slow on purpose, and the address record uses a kind of encryption it does not list. So each basic device gets **an address record of its own**:
+The other devices find the server with keys made from the email and code. A Roku cannot make those: the calculation is slow on purpose, and the address record uses AES-GCM. So each basic device gets **an address record of its own**:
 
-1. When a basic device starts a session, the reply's `lookup` and `record` are a random 32-byte ID and a random 16-byte key, made for that device alone.
+1. When a basic device starts a session, the reply's `lookup` and `record` are a random 32-byte ID and a random 32-byte key, made for that device alone.
 2. While remote access is on, the server registers a record under that ID, beside its usual one, and keeps both up to date. It is signed with a key made for that record only, so the service is not told that the two belong together. It could still guess from their coming from the same address.
-3. The record is `salt (32) || AES-128-GCM(Expand(key, "zest/2 address" || salt, 16 bytes), zero nonce, AAD "zest/2 address", JSON padded to 1,024 bytes)`: the same size and contents as the others.
+3. The record is `salt (32) || sealed`, encrypted as for a basic device with `Expand(key, "zest/2 address" || salt, 64 bytes)`, AAD `A("zest/2 address")` and the JSON padded to 1,000 bytes. That comes to 1,072 bytes, the same as the others.
 4. The Roku asks `POST https://registration.zestdeck.com/v2/locate` with `{v: 2, lookup_id}` and gets `{v: 2, record}`. This is ordinary HTTPS, without the extra encryption other devices use, because a Roku has no key exchange. It gives little away: the ID is random, and only that Roku and the server can open the record. An unknown ID gets a fake record that looks the same, as now.
 5. Removing the Roku stops its record being renewed, and the server registers an empty one in its place.
 
@@ -324,17 +336,18 @@ The live registration service and other people's servers are out of scope. Teste
 
 The examples were opened again with Apple's CryptoKit, and their email and code keys match the ones Zest's server makes. That shows the description is complete and consistent. It does not show that the design is secure, which needs an independent review.
 
-## Not yet proven
+## What the prototypes show
 
-Each needs a small prototype before the design is final:
+They are in [`prototypes`](../prototypes/README.md). So far they have run on a Mac only, on 2026-12-30: the webOS app in Chrome 132, the version in LG's 2026 TVs, and the Roku app in a simulator without a video player.
 
-| Question | If not |
-|---|---|
-| Does webOS let an app's page use the browser's built-in AES, and is it fast enough for 4K? | Decrypt in the helper, or limit quality |
-| Does ML-KEM in JavaScript run well enough on an older webOS TV? It is needed once a session | Support newer TVs only |
-| Can webOS play the pieces the server makes, with several sound tracks? | Change how they are made |
-| Does Roku's AES-GCM check the tag and accept extra authenticated data? | AES-256-CBC with HMAC-SHA-256, which Roku also lists |
-| Can a Roku play a list and key held on the TV? | No playing from outside, and see decision 5 for the rest |
+| Question | On a Mac | Still to find out on a TV |
+|---|---|---|
+| May an app's page use the browser's built-in AES? | Yes, when opened from a file, as TV apps are | That LG has not changed it |
+| Is decrypting fast enough for 4K? | Yes, far beyond the 42 Mbps of the test video. JavaScript alone also was | The speed of a TV's processor |
+| Does ML-KEM in JavaScript run well enough? | Yes, a session starts in under 30 ms | The same, above all on a 2020 or 2021 TV |
+| Can it play the pieces, jump and change soundtrack? | Yes, 1080p H.264 and 4K HEVC, with no stops | How much memory a TV allows. The test held up to 63 MB of 4K |
+| Can a Roku app do the basic kind of session? | Yes, and the published examples match | The speed |
+| Can the key stay inside the Roku? | The app gave a list and key from its own server, which nothing else on the network could reach, and FFmpeg played from it | **Whether Roku's player accepts it.** This settles decision 5 |
 
 ## Order of work
 
