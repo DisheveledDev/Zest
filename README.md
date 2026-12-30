@@ -243,7 +243,7 @@ Add `-DPQ_ROOT=/path/to/postgresql` to test the registration service on PostgreS
 
 ### Releases
 
-Push a tag such as `v0.1.0`. GitHub Actions builds, tests and installs Zest on each system, then publishes the packages. The install script picks up the newest release.
+Push a tag such as `v0.1.0`. GitHub Actions builds, tests and installs Zest on each system, then publishes the packages. The install script picks up the newest release. Each release also has trial apps for LG webOS and Roku TVs, which only work with [the test server](prototypes/README.md) for now.
 
 ### Running your own registration service
 

@@ -5,6 +5,8 @@
   <script type="text/brightscript" uri="KeyServer.brs" />
   <script type="text/brightscript" uri="Worker.brs" />
   <interface>
+    <field id="ask" type="string" alwaysNotify="true" />
+    <field id="address" type="string" alwaysNotify="true" />
     <field id="lines" type="string" alwaysNotify="true" />
     <field id="play" type="assocarray" alwaysNotify="true" />
     <field id="played" type="string" alwaysNotify="true" />

@@ -5,11 +5,29 @@ sub init()
     m.tick = m.top.findNode("tick")
     m.worker.observeField("lines", "onLines")
     m.worker.observeField("play", "onPlay")
+    m.worker.observeField("ask", "onAsk")
     m.tick.observeField("fire", "onTick")
+    m.top.setFocus(true)
     m.worker.control = "run"
 end sub
 sub onLines()
     m.top.findNode("lines").text = m.worker.lines
+end sub
+' The address of the test server, with the last one filled in
+sub onAsk()
+    d = CreateObject("roSGNode", "StandardKeyboardDialog")
+    d.title = "Address of the test server"
+    d.message = ["Such as 192.168.1.20"]
+    d.text = m.worker.ask
+    d.buttons = ["Start"]
+    d.observeField("buttonSelected", "onAddress")
+    m.top.dialog = d
+end sub
+sub onAddress()
+    text = m.top.dialog.text.trim()
+    if text = "" then return
+    m.top.dialog.close = true
+    m.worker.address = text
 end sub
 sub onPlay()
     m.video.control = "stop"

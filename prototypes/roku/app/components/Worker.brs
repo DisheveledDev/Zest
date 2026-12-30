@@ -39,7 +39,7 @@ sub work()
     end for
     say("time for a message", (t.totalMilliseconds() / 20).toStr() + " ms")
 
-    base = ReadAsciiFile("pkg:/source/server.txt").trim()
+    base = findServer()
     s = StartSession(base, who.device, who.secret)
     say("session with " + base, yes(s <> invalid))
     if s = invalid then return
@@ -54,6 +54,21 @@ sub work()
     r = Ask(s, "report", { "from": "roku", "results": m.results })
     say("sent to the server", yes(r <> invalid))
 end sub
+' Built in for a trial of one's own, or typed and remembered
+function findServer() as string
+    base = ReadAsciiFile("pkg:/source/server.txt").trim()
+    if base <> "" then return base
+    kept = CreateObject("roRegistrySection", "trial")
+    asked = CreateObject("roMessagePort")
+    m.top.observeField("address", asked)
+    m.top.ask = kept.read("server")
+    text = wait(0, asked).getData()
+    kept.write("server", text)
+    kept.flush()
+    if left(lcase(text), 4) <> "http" then text = "http://" + text
+    if text.split(":").count() < 3 then text = text + ":42425"
+    return text
+end function
 function tryPlaying(s as object, server as object, kind as string, place as string) as string
     r = Ask(s, "stream.link", { "item": "hd", "kind": kind })
     if r = invalid or r.result = invalid then return "no link"
