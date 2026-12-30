@@ -33,7 +33,7 @@ A Roku can't do the encryption the other apps use, so it has a simpler kind of i
 Two things are still open:
 
 - Whether Roku's player accepts the video's key from inside the TV. Only a real one can show that, and it decides whether we release the app.
-- Finding a server that has moved, or finding it away from home. The registration service has to be updated first, so for now a Roku relies on the addresses it has saved.
+- Finding a server that has moved, or finding it away from home. The registration service now answers a Roku, but only our simulator has asked it.
 
 ## What the apps do
 
@@ -43,7 +43,7 @@ Both show your libraries, search, resume where you stopped, play the next episod
 |---|---|---|
 | Joins with | Email and private code, then your approval | A one-time code from the web admin |
 | Encryption | The same as the Apple apps, resistant to quantum computers | Its own simpler kind, with a secret that changes after each use |
-| Away from home | At an address it has saved. It can find a new one once our registration service is updated | The same |
+| Away from home | Yes, if remote access is on | Yes, if remote access is on |
 | Keeps its secret in | The browser's storage in the TV | The TV's storage for apps |
 
 [The security review](../docs/SECURITY-REVIEW.md) covers both, from reading the code.

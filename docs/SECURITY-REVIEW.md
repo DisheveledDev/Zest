@@ -25,7 +25,7 @@ So "nobody can find out what is on your server" is true of our database and not 
 
 ## Findings
 
-**Tried** means we made it happen on a private copy. **Read** means the code plainly does it. Findings 1, 3 and 12 were fixed in the code later the same day. The live service and home servers have the fixes once they are updated.
+**Tried** means we made it happen on a private copy. **Read** means the code plainly does it. Findings 1, 3 and 12 were fixed in the code later the same day. The live registration service has had them since then. A home server gets its part, the unticked boxes and the clearer warnings, when it is updated to a version after 0.1.3.
 
 | | Finding | Severity | Found by | Checked |
 |---|---|---|---|---|
@@ -143,7 +143,7 @@ The home server answers web pages from anywhere, because the LG app is one. A pa
 
 The Roku asks at `/v2/locate`, but the live web server and the setup in `deploy/zest-registration.nginx` passed on only `/v1/`. A Roku away from home, or whose server has moved, would get nothing. Neither review noticed, and our tests don't go through that web server.
 
-**Fixed** in the file. A test now compares it with every address the service answers. It hasn't been run in nginx yet, which the next update of the live service will do.
+**Fixed** in the file. A test now compares it with every address the service answers. The live service has it too, and answers there.
 
 ## Smaller points
 
@@ -197,7 +197,7 @@ An earlier AI review of version 2 found five faults that could be used in practi
 ## What to do, in order
 
 1. Done: limit guesses, pass on the Roku's request, and untick online details and AI (1, 3, 12).
-2. Update the live registration service, which has none of these yet.
+2. Done: update the live registration service.
 3. Hash or encrypt titles, round times, and separate the records (5, 9). This changes what the database holds.
 4. Hash addresses in memory, refuse websites at home, and send fewer characters of a fingerprint (6, 10, 11).
 5. Changing device numbers, and padded pictures and subtitles (7, 8). Both change the protocol, so they are best done before the apps are released.
