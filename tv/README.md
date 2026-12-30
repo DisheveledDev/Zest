@@ -1,6 +1,6 @@
 # Zest for LG and Roku TVs
 
-The apps for LG and Roku TVs from 2022 or later. Both work with a real Zest server from version 0.1.4. **Neither has run on a real TV yet**, only on a Mac, so expect faults and please report them.
+The apps for LG and Roku TVs from 2022 or later. Both work with a real Zest server from version 0.1.5. **Neither has run on a real TV yet**, only on a Mac, so expect faults and please report them.
 
 Neither is in a store. To install one, the TV has to be in developer mode, which is free.
 

@@ -5,7 +5,7 @@ The text in App Store Connect, for iPhone, iPad and Apple TV.
 | | |
 |---|---|
 | Name | Zest by ZestDeck |
-| Version | 0.1.4, which needs a server from 0.1.4 or later |
+| Version | 0.1.5, which needs a server from 0.1.5 or later |
 | Subtitle | Your films, from your server |
 | Bundle ID | `com.zestdeck.zest` |
 | Category | Entertainment, then Photo & Video |

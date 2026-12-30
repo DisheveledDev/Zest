@@ -25,7 +25,7 @@ So "nobody can find out what is on your server" is true of our database and not 
 
 ## Findings
 
-**Tried** means we made it happen on a private copy. **Read** means the code plainly does it. Findings 1, 3 and 12 were fixed the same day and are in version 0.1.4. The rest were fixed in the code after that, except for the part of finding 2 that needs another organisation. They need a newer registration service, server and apps, all updated together.
+**Tried** means we made it happen on a private copy. **Read** means the code plainly does it. Findings 1, 3 and 12 were fixed the same day and are in version 0.1.4. The rest were fixed in version 0.1.5, except for the part of finding 2 that needs another organisation. They need a newer registration service, server and apps, all updated together.
 
 | | Finding | Severity | Found by | Checked |
 |---|---|---|---|---|
