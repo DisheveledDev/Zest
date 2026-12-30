@@ -1,0 +1,41 @@
+# A relay, for someone other than whoever runs the registration service. It sees which address asks, and the service sees what is asked,
+# and neither sees both. That only holds while the two are run by different people and neither gives the other its records.
+# Replace relay.example.org, and tell the service about the relay: zest-registration --relays ADDRESS-OF-THIS-MACHINE
+# Home servers then use it with: zestd run --relay https://relay.example.org
+limit_req_zone $binary_remote_addr zone=zest:10m rate=2r/s;  # in memory only
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name relay.example.org;
+    server_tokens off;
+
+    ssl_certificate /etc/letsencrypt/live/relay.example.org/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/relay.example.org/privkey.pem;
+
+    # Nothing about anyone is written down.
+    access_log off;
+    error_log /dev/null crit;
+
+    client_max_body_size 64k;
+    client_body_buffer_size 64k;  # never written to disk
+
+    # Only sealed messages. The service's key has to come from the service itself, or a relay could offer one of its own.
+    location = /v1/message {
+        limit_req zone=zest burst=40 nodelay;
+        limit_req_status 429;
+        proxy_pass https://registration.zestdeck.com;
+        proxy_ssl_server_name on;
+        proxy_ssl_verify on;
+        proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+        # Nothing that came with the request goes on, least of all where it came from.
+        proxy_pass_request_headers off;
+        proxy_set_header Host registration.zestdeck.com;
+        proxy_set_header Content-Type application/json;
+        proxy_set_header Content-Length $content_length;
+        proxy_max_temp_file_size 0;
+        proxy_connect_timeout 5s;
+        proxy_read_timeout 60s;
+    }
+    location / { return 404; }
+}

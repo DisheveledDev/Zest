@@ -33,6 +33,8 @@ using namespace zest;
 
 namespace {
 using Clock = std::chrono::steady_clock;
+constexpr size_t kRelayed = 100;  // how many homes a relay is taken to speak for
+const std::string kRelay = "relay";
 constexpr int64_t kRefresh = 180 * 86400, kRetryMissing = 7 * 86400;
 
 // Who limits apply to. One home or company has far more IPv6 addresses than anyone could count, so those go by network.
@@ -46,9 +48,13 @@ std::string network(const std::string& peer, size_t bits = 56) {
   return s;
 }
 
-class Limiter {  // addresses are held in memory only, and forgotten
+// Addresses are held in memory only, as a hash with a random key, and forgotten.
+std::string inMemory(const std::string& s) { static const Bytes key = randomBytes(32); auto h = hkdfExpand(key, bytes(s), 16); return {h.begin(), h.end()}; }
+
+class Limiter {
  public:
-  bool allow(const std::string& peer, size_t limit, std::chrono::seconds window) {
+  bool allow(const std::string& who, size_t limit, std::chrono::seconds window) {
+    const auto peer = inMemory(who);
     std::lock_guard l(m_);
     auto now = Clock::now();
     if (now - started_ > window || seen_.size() > 100000) { seen_.clear(); started_ = now; }
@@ -69,15 +75,13 @@ class Guesses {
   bool allow(const std::string& network, const std::string& id, bool known, size_t limit) {
     std::lock_guard l(m_);
     if (Clock::now() - started_ > std::chrono::hours(1) || tried_.size() > 100000) { tried_.clear(); started_ = Clock::now(); }
-    auto i = tried_.find(key(network));
-    if (i != tried_.end() && i->second.count(key(id))) return true;
+    auto i = tried_.find(inMemory(network));
+    if (i != tried_.end() && i->second.count(inMemory(id))) return true;
     if (i != tried_.end() && i->second.size() >= limit) return false;
-    if (!known) tried_[key(network)].insert(key(id));
+    if (!known) tried_[inMemory(network)].insert(inMemory(id));
     return true;
   }
  private:
-  std::string key(const std::string& s) const { auto h = sha256(concat({secret_, bytes(s)})); return {h.begin(), h.begin() + 16}; }  // so that memory never holds an address beside an ID
-  const Bytes secret_ = randomBytes(32);
   std::mutex m_;
   Clock::time_point started_ = Clock::now();
   std::map<std::string, std::set<std::string>> tried_;
@@ -88,7 +92,7 @@ class Waiting {
  public:
   class Place {
    public:
-    Place(Waiting& w, std::string who, size_t each, size_t all) : w_(w), who_(std::move(who)) {
+    Place(Waiting& w, const std::string& who, size_t each, size_t all) : w_(w), who_(inMemory(who)) {
       std::lock_guard l(w_.m_);
       if (w_.all_ >= all || w_.by_[who_] >= each) { if (!w_.by_[who_]) w_.by_.erase(who_); throw Refuse{503, "busy"}; }
       ++w_.all_; ++w_.by_[who_];
@@ -105,14 +109,17 @@ class Waiting {
   std::map<std::string, size_t> by_;
 };
 
-struct Settings { std::string key, upstream = "https://www.omdbapi.com/", ca; int daily = 1000; size_t perMinute = 120, guessesPerHour = 30, newPerDay = 300, webPerDay = 6000, readsPerDay = 200, votesPerFile = 1; int idle = 20; bool reachLocal = false; Sources::Options web; Reader::Options ai; };
+struct Settings { std::string key, upstream = "https://www.omdbapi.com/", ca; int daily = 1000; size_t perMinute = 120, guessesPerHour = 30, newPerDay = 300, webPerDay = 6000, readsPerDay = 200, votesPerFile = 1; int idle = 20; bool reachLocal = false; std::set<std::string> relays; Sources::Options web; Reader::Options ai; };
 
 class Central {
  public:
   Central(Store& s, Settings o) : store_(s), o_(std::move(o)), sources_(o_.web), reader_(s, o_.ai) {}
   Response handle(const Request& r) {
     const auto who = network(r.peer);
-    if (!minute_.allow(who, o_.perMinute, std::chrono::seconds(60))) throw Refuse{429, "too_many"};
+    // A relay speaks for many homes, and limits each of them itself. It may only pass on sealed messages, and only about films and series.
+    const size_t homes = homesBehind(r.peer);
+    if (homes > 1 && (r.path != "/v1/message" || r.method != "POST")) throw Refuse{404, "not_found"};
+    if (!minute_.allow(who, o_.perMinute * homes, std::chrono::seconds(60))) throw Refuse{429, "too_many"};
     if (r.method == "GET" && r.path == "/v1/key" && r.query.empty()) return forPages(jsonResponse(keys().first->publicPart()));
     if (r.method == "POST" && r.path == "/v2/locate" && r.query.empty()) {  // for a TV with no key exchange. Only it and its server can open the record
       auto j = parseJson(r.body);
@@ -137,17 +144,22 @@ class Central {
     return forPages(jsonResponse(sealReply(q.second, out)));
   }
  private:
+  size_t homesBehind(const std::string& peer) const { return o_.relays.count(peer.starts_with("::ffff:") ? peer.substr(7) : peer) ? kRelayed : 1; }
+  static size_t each(const std::string& peer) { return peer == kRelay ? kRelayed : 1; }
   static Response forPages(Response r) { r.anyPage = true; return r; }  // the webOS app is a web page. There is nothing here that goes with a sign-in
   Json answer(const std::string& what, const Json& in, const std::string& address, const std::string& peer) {
     if (!in.is_object()) throw Refuse{400, "bad_request"};
+    const auto homes = homesBehind(address);
+    if (what == "metadata") return metadata(parse(in), homes > 1 ? kRelay : peer);
+    if (what == "shared" || what == "share") return answerShared(what, in, network(address, 48), homes);
+    if (homes > 1) throw Refuse{404, "not_found"};
+    if (what == "hand_over") return handOver(in);
     if (what == "register") return registerAddress(in, address);
     if (what == "locate") return {{"record", locate(in, address)}};
     // A server behind a router cannot see its own public address.
     if (what == "address") return {{"address", address.starts_with("::ffff:") ? address.substr(7) : address}};
     if (what == "reach") return reach(in, address.starts_with("::ffff:") ? address.substr(7) : address);
-    if (what == "shared" || what == "share") return answerShared(what, in, network(address, 48));
-    if (what != "metadata") throw Refuse{404, "not_found"};
-    return metadata(parse(in), peer);
+    throw Refuse{404, "not_found"};
   }
   // Whether the caller can be reached from here on a port, so that a home server can tell if its devices will get through.
   // Only the caller's own address is ever tried, and nothing is sent to it.
@@ -176,21 +188,25 @@ class Central {
     ::close(fd);
     return good;
   }
-  Json answerShared(const std::string& what, const Json& in, const std::string& peer) {
+  Json answerShared(const std::string& what, const Json& in, const std::string& peer, size_t homes) {
     auto only = [&](std::initializer_list<std::string> keys) { for (auto& [k, _] : in.items()) if (std::find(keys.begin(), keys.end(), k) == keys.end()) throw Refuse{400, "bad_request"}; };
     auto hexText = [&](const char* k, size_t size) { auto s = in.at(k).get<std::string>(); if (s.size() != size || s.find_first_not_of("0123456789abcdef") != s.npos) throw Refuse{400, "bad_request"}; return s; };
     if (what == "shared") {  // only the start of a hash is asked for, and the server picks its own file from the answers
       only({"prefix"});
+      const auto prefix = in.at("prefix").get<std::string>();
+      if (prefix.size() > 5 || prefix.find_first_not_of("0123456789abcdef") != prefix.npos) throw Refuse{400, "bad_request"};
+      const auto length = prefixLength();
       Json out = Json::array();
-      for (auto& x : store_.shared(hexText("prefix", 5))) {
+      if (prefix.size() < length) return {{"length", length}, {"files", out}};  // too many to send. It asks again with that much
+      for (auto& x : store_.shared(prefix)) {
         out.push_back({{"hash", x.hash}, {"kind", x.kind}, {"imdb", x.imdb}, {"season", x.season}, {"episode", x.episode}, {"last", x.last}, {"servers", x.servers}});
         if (auto e = Json::parse(x.extra, nullptr, false); e.is_object()) out.back().update(e);
         if (!x.title.empty()) { out.back()["title"] = x.title; out.back()["year"] = x.year; }
       }
-      return {{"files", out}};
+      return {{"length", length}, {"files", out}};
     }
     only({"hash", "vote", "kind", "imdb", "season", "episode", "last", "certificate", "genres", "image"});
-    if (!shares_.allow(peer, 5000, std::chrono::hours(24)) || !allShares_.allow("", 100000, std::chrono::hours(24))) throw Refuse{503, "busy"};
+    if (!shares_.allow(peer, 5000 * homes, std::chrono::hours(24)) || !allShares_.allow("", 100000, std::chrono::hours(24))) throw Refuse{503, "busy"};
     auto hash = hexText("hash", 64), vote = hexText("vote", 64), imdb = in.at("imdb").get<std::string>();
     if (imdb.empty()) { store_.unshare(hash, vote); votes_.forget(peer + hash, vote); return Json::object(); }
     Store::Shared x{hash, in.at("kind"), imdb, in.at("season"), in.at("episode"), in.at("last"), 0};
@@ -204,9 +220,21 @@ class Central {
     if (in.contains("image") && store_.get("offer|" + hexText("image", 32))) extra["image"] = in["image"];
     if (!extra.empty()) x.extra = extra.dump();  // blank sorts first, so an answer with details is the one passed on
     // One household, one say about a file each day. More are dropped without a word: a home may have two servers, and neither has done wrong.
-    if (votes_.allow(peer + hash, vote, o_.votesPerFile)) store_.share(x, vote);
+    if (votes_.allow(peer + hash, vote, o_.votesPerFile * (homes > 1 ? 20 : 1))) store_.share(x, vote);
     return Json::object();
   }
+  // How much of a file's hash to ask for: as little as keeps an answer to a few hundred files, so that it never points at one. With few
+  // files shared that is nothing at all, and everyone is sent the same list.
+  size_t prefixLength() {
+    std::lock_guard l(countLock_);
+    if (Clock::now() >= countNext_) { count_ = store_.files(); countNext_ = Clock::now() + std::chrono::minutes(10); }
+    size_t n = 0;
+    for (auto each = count_; each > 512 && n < 5; each /= 16) ++n;
+    return n;
+  }
+  std::mutex countLock_;
+  Clock::time_point countNext_{};
+  int64_t count_ = 0;
   struct Query { std::string key, type, params, title, imdb; int64_t year = 0, season = 0; bool ai = false; };
   // What one source said. Null if it has no answer; `trouble` if it could not be asked.
   struct Part { Json data; std::optional<Refuse> trouble; };
@@ -217,7 +245,7 @@ class Central {
     Part p;
     if (!hit || !fresh(*hit)) {
       std::optional<Waiting::Place> place;
-      try { place.emplace(waiting_, peer, 12, 60); } catch (const Refuse& r) { p.trouble = r; }
+      try { place.emplace(waiting_, peer, peer == kRelay ? 40 : 12, 60); } catch (const Refuse& r) { p.trouble = r; }
       if (place) {
       std::lock_guard one(locks[std::hash<std::string>()(key) % locks.size()]);  // the same title is never fetched twice at once
       hit = store_.get(key);
@@ -237,7 +265,7 @@ class Central {
   }
   Part web(const std::string& key, const std::string& peer, const std::function<Json()>& ask) {
     return cached("web|" + key, peer, web_, [&] {
-      if (!webDay_.allow(peer, o_.webPerDay, std::chrono::hours(24))) throw Refuse{503, "busy"};
+      if (!webDay_.allow(peer, o_.webPerDay * each(peer), std::chrono::hours(24))) throw Refuse{503, "busy"};
       auto j = ask();
       return j.is_null() ? std::string() : j.dump(-1, ' ', false, Json::error_handler_t::replace);
     });
@@ -246,7 +274,7 @@ class Central {
   Part read(const std::string& key, const std::string& peer, const std::function<Json()>& ask) {
     if (!reader_.on()) return {};
     return cached("ai|" + key, peer, reads_, [&] {
-      if (!readDay_.allow(peer, o_.readsPerDay, std::chrono::hours(24))) throw Refuse{503, "busy"};
+      if (!readDay_.allow(peer, o_.readsPerDay * each(peer), std::chrono::hours(24))) throw Refuse{503, "busy"};
       auto j = ask();
       return j.is_null() ? std::string() : j.dump(-1, ' ', false, Json::error_handler_t::replace);
     }, kRefresh);
@@ -570,7 +598,7 @@ class Central {
       if (auto i = given_.find(key(about)); i != given_.end()) i->second.erase(key(vote));
     }
    private:
-    static std::string key(const std::string& s) { auto h = sha256(bytes(s)); return {h.begin(), h.begin() + 16}; }
+    static std::string key(const std::string& s) { return inMemory(s); }
     std::mutex m_;
     Clock::time_point started_ = Clock::now();
     std::map<std::string, std::set<std::string>> given_;
@@ -599,6 +627,19 @@ class Central {
     const auto id = b64(lookup), owner = b64(fingerprint(ed, mldsa));
     if (store_.owner(id) != owner && !guesses_.allow(network(address, 48), id, false, o_.guessesPerHour)) throw Refuse{429, "too_many"};
     if (!store_.registerAddress(id, owner, time, b64(record))) throw Refuse{409, "refused"};
+    return Json::object();
+  }
+  // A server used to sign all its records with one key. This moves one of them to a key of its own.
+  Json handOver(const Json& in) {
+    auto lookup = blob(in, "lookup_id", 32), to = blob(in, "to", 32), ed = blob(in, "ed", 32), mldsa = blob(in, "mldsa", 1952);
+    auto time = in.at("time").get<int64_t>();
+    if (time < 0 || time > ::time(nullptr) + 3600) throw Refuse{400, "clock"};
+    auto m = handOverMessage(lookup, uint64_t(time), to);
+    bool good = false;
+    try { good = Key::fromPublic("ED25519", ed).verify(m, blob(in, "sig_ed", 64)) && Key::fromPublic("ML-DSA-65", mldsa).verify(m, blob(in, "sig_mldsa", 3309)); } catch (const Error&) {}
+    if (!good) throw Refuse{403, "signature"};
+    // The answer is the same whether the ID is someone else's or nobody's, so it cannot be used to guess.
+    if (!store_.handOver(b64(lookup), b64(fingerprint(ed, mldsa)), time, b64(to))) throw Refuse{409, "refused"};
     return Json::object();
   }
   static bool validId(const std::string& id) { return id.starts_with("tt") && id.size() >= 9 && id.size() <= 12 && id.find_first_not_of("0123456789", 2) == id.npos; }
@@ -660,7 +701,7 @@ class Central {
   }
   std::string ask(const Query& q, const std::string& peer) {
     if (o_.key.empty()) throw Refuse{503, "no_key"};
-    if (!day_.allow(peer, o_.newPerDay, std::chrono::hours(24)) || !store_.spend(o_.daily)) throw Refuse{503, "busy"};
+    if (!day_.allow(peer, o_.newPerDay * each(peer), std::chrono::hours(24)) || !store_.spend(o_.daily)) throw Refuse{503, "busy"};
     auto r = fetch("GET", o_.upstream + "?apikey=" + o_.key + "&plot=short&r=json&" + q.params, "", {.ca = o_.ca});
     auto j = parseJson(r.body);
     if (r.status != 200 || !j.is_object()) throw Error("upstream");
@@ -697,16 +738,35 @@ class Central {
 };
 }  // namespace
 
+// The key that hides what was asked for. It is never in the database, so a copy of that is not enough to read it.
+static Bytes keyFile(const std::string& path) {
+  if (std::ifstream in(path); in) {
+    std::string s; in >> s;
+    Bytes b;
+    try { b = unb64(s); } catch (const Error&) {}
+    if (b.size() != 32) throw Error("the key file is damaged: " + path);
+    return b;
+  }
+  auto key = randomBytes(32);
+  auto text = b64(key) + "\n";
+  int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600);  // never over one that is there
+  if (fd < 0) throw Error("cannot write the key file: " + path);
+  const bool good = ::write(fd, text.data(), text.size()) == ssize_t(text.size()) && !::fsync(fd);
+  ::close(fd);
+  if (!good) { ::unlink(path.c_str()); throw Error("cannot write the key file: " + path); }
+  return key;
+}
 int main(int argc, char** argv) try {
   std::map<std::string, std::string> opt;
   for (int i = 1; i + 1 < argc; i += 2) opt[argv[i]] = argv[i + 1];
   auto postgres = openPostgres();
   if ((!postgres && !opt.count("--data")) || opt.count("--cert") != opt.count("--key") || argc % 2 == 0) {
-    std::cerr << "Usage: zest-registration [--data FILE] [--cert PEM --key PEM] [--port 42430] [--daily-limit 1000] [--new-per-day 300] [--per-minute 120] [--guesses-per-hour 30] [--votes-per-file 1] [--upstream URL] [--upstream-ca PEM] [--tvmaze URL] [--wikipedia URL] [--wikidata URL] [--commons URL] [--web-pause 0] [--ai-url URL] [--ai-model NAME] [--ai-daily-tokens 300000]\n"
+    std::cerr << "Usage: zest-registration [--data FILE] [--cert PEM --key PEM] [--port 42430] [--daily-limit 1000] [--new-per-day 300] [--per-minute 120] [--guesses-per-hour 30] [--votes-per-file 1] [--key-file FILE] [--relays ADDRESS,ADDRESS] [--upstream URL] [--upstream-ca PEM] [--tvmaze URL] [--wikipedia URL] [--wikidata URL] [--commons URL] [--web-pause 0] [--ai-url URL] [--ai-model NAME] [--ai-daily-tokens 300000]\n"
                  "Without a certificate it serves plain HTTP to this machine only, for a proxy that sets X-Real-IP.\n"
                  "Set the OMDb key in the OMDB_API_KEY environment variable. Without one, only the free sources are used.\n"
                  "Set a DeepSeek key in DS_API_KEY to have it read titles and articles that no database explains. It is sent nothing else.\n"
                  "Set ZEST_CONTACT to a web page about this service. Wikipedia answers 20 times as many questions for programs that give one.\n"
+                 "What was asked is stored so that only the key in --key-file can read it. Without that option it is beside the --data file, with .key added. Keep a copy, but not with copies of the database.\n"
                  "Data goes in PostgreSQL if PGHOST, PGDATABASE, PGUSER and PGPASSWORD are set, or else in the --data file.\n";
     return 2;
   }
@@ -727,6 +787,7 @@ int main(int argc, char** argv) try {
   if (opt.count("--new-per-day")) s.newPerDay = std::stoul(opt["--new-per-day"]);
   if (opt.count("--votes-per-file")) s.votesPerFile = std::stoul(opt["--votes-per-file"]);
   s.reachLocal = opt.count("--reach-local");
+  if (opt.count("--relays")) { std::istringstream in(opt["--relays"]); for (std::string a; std::getline(in, a, ',');) if (!a.empty()) s.relays.insert(a); }
   if (opt.count("--idle")) s.idle = std::stoi(opt["--idle"]);
   if (opt.count("--per-minute")) s.perMinute = std::stoul(opt["--per-minute"]);
   if (opt.count("--guesses-per-hour")) s.guessesPerHour = std::stoul(opt["--guesses-per-hour"]);
@@ -750,7 +811,9 @@ int main(int argc, char** argv) try {
     if (SSL_CTX_set1_groups_list(ctx, "X25519MLKEM768") != 1) throw Error("post-quantum key exchange unavailable");
     if (SSL_CTX_use_certificate_chain_file(ctx, opt["--cert"].c_str()) != 1 || SSL_CTX_use_PrivateKey_file(ctx, opt["--key"].c_str(), SSL_FILETYPE_PEM) != 1) throw Error("cannot load the certificate");
   }
-  Store store(postgres ? std::move(postgres) : openSqlite(opt["--data"]));
+  if (!opt.count("--key-file") && !opt.count("--data")) throw Error("--key-file is missing: a file for the key that hides titles in the database. It is made if it is not there");
+  auto secret = keyFile(opt.count("--key-file") ? opt["--key-file"] : opt["--data"] + ".key");
+  Store store(postgres ? std::move(postgres) : openSqlite(opt["--data"]), secret);
   Central central(store, s);
   int fd = listenOn(uint16_t(port), !ctx);
   std::cout << "Zest registration service is listening on port " << port << (ctx ? "" : " (this machine only, plain HTTP for a proxy)") << ", keeping its data in " << store.name() << (s.key.empty() ? ", without an OMDb key: only the free sources are used" : "") << (s.ai.key.empty() ? "" : ", with DeepSeek for what they lack") << std::endl;

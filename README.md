@@ -67,6 +67,7 @@ There are early apps for LG and Roku TVs from 2022 or later too. [How to install
 - **Looks up posters, summaries, casts and episode names**, for the libraries where you allow it. Home videos are never looked up.
 - **Plays MP4, MOV and most MKV files as they are**, with no loss of quality. The picture and sound are repackaged where a device needs that, and never converted while you watch.
 - **Converts the rest**, for the libraries where you turn that on. That covers pictures in AV1, VP9 or MPEG-2 and sound in DTS, TrueHD or Opus, among others. The original is deleted, but only after the new copy has been read from start to finish and compared with it.
+- **Takes uploads from your browser.** Drop a video on the web admin with its poster and subtitles. Zest works out what it is, looks it up if that library allows it, and shows you the folders and names before anything is sent. You can add a whole season at once.
 - **Library and Categories.** Two tabs at the top of the app. Library shows rows of posters. Categories shows large tiles for your libraries, genres, actors and ratings. You choose which opens first, and each profile can choose its own.
 - **Shows a season as large cards**, with a picture, the length, a summary and how far you've got. The server takes the picture from the middle of an episode that has none. When an episode ends, the next one can start by itself.
 - **Profiles for everyone at home**, each with its own place in every video and its own languages for sound and subtitles. A profile can have a PIN, an age limit and a list of libraries it can see, and the server enforces them.
@@ -86,7 +87,7 @@ The apps for LG and Roku browse, search, play, resume and show text subtitles. T
 | The converter, `zest-convert` | A separate service on Ubuntu. It converts videos and takes pictures from episodes, using FFmpeg |
 | The registration service, `zest-registration` | Runs at `registration.zestdeck.com`. It keeps an encrypted note of where your server is, and looks up film and TV details. You can run your own |
 
-The server has two doors. Port 42420 is for your devices. It uses ordinary HTTP, which TVs can manage, and everything inside is encrypted by Zest, apart from the numbers that say which device, session and message it is. A browser that opens it gets nothing useful. Port 42421 is the web admin, which answers only to your home network.
+The server has two doors. Port 42420 is for your devices. It uses ordinary HTTP, which TVs can manage, and everything inside is encrypted by Zest, apart from the numbers that say which session and message it is. A browser that opens it gets nothing useful. Port 42421 is the web admin, which answers only to your home network.
 
 At home, the app finds the server by itself with Bonjour. Away from home, it asks the registration service for the encrypted note, opens it with keys made from your email and private code, and connects to the address inside. LG and Roku TVs can't use Bonjour, so you type the server's address once.
 
@@ -102,18 +103,18 @@ In December 2026 two AI models inspected the code separately, and a third checke
 
 | Aim | Met? |
 |---|---|
-| Nobody on the way can read your titles or video | **Yes.** They can see addresses, times and sizes, and that the same device is back. The size of a poster could give away its title |
+| Nobody on the way can read your titles or video | **Yes.** They can see addresses, times and sizes. The pattern of a video's sizes could tell someone who has the same file what it is |
 | Nobody gets into your server without your code or a paired device | **Yes**, and you approve each new device. With remote access, an easy code and automatic approval all on, someone who knows your email could get in |
 | Your email and private code are never sent to us | **Yes** |
-| Someone who steals our database can't tell what you have | **Mostly.** It shows which titles have been looked up, with times, but not by whom. An easy private code would give away your home's address |
+| Someone who steals our database can't tell what you have | **Mostly.** The list of films and series is readable, because it is public information, and it shows which have been looked up, but not by whom. An easy private code would give away your home's address |
 | Someone who takes over our service can't tell what you have | **No.** They would see your internet address beside each title your server looks up |
 | We never learn about home videos | **Yes**, if they are in a home videos library |
 
-Neither inspection found a way past the encryption. Between them, the three found twelve things to improve. Three are fixed in the code, and the rest are open. These matter most:
+Neither inspection found a way past the encryption. Between them, the three found twelve things to improve. Eleven are fixed in the code, some of them as far as they can be. These still matter:
 
 - **Easy private codes can still be guessed.** If remote access is on, someone who knows your email can try 30 codes an hour through our service from each internet address they have. Someone with many addresses could find a 4-digit code quickly, and with it your home's address. The codes Zest suggests are far out of reach.
-- **Lookups rely on our honesty.** We keep no record of who asks, but you can't check that. Only a relay run by someone else would remove the need to trust us.
-- **Titles that nobody knows are kept for 30 days** in readable form. They come from your file names, so they could be personal if a home video is in a film library.
+- **Lookups rely on our honesty.** We keep no record of who asks, but you can't check that. A relay run by someone else would remove the need to trust us. Zest can now use one, but nobody runs one yet.
+- **Titles that nobody knows are still sent.** They come from your file names, so they could be personal if a home video is in a film library. The service no longer keeps them in readable form.
 
 **For the most privacy:** use a code that Zest makes, leave remote access, automatic approval and "Look up details online" off, and keep personal videos in a home videos library. Then nothing about your library leaves your home. All of these are off to begin with.
 
@@ -181,7 +182,7 @@ There is no relay. If your internet provider shares one address between several 
 
 - The web admin needs its own password, uses HTTPS, slows down repeated guesses, and refuses requests that come from other websites. Changing who can get in needs the password again.
 - On a Mac, the server's keys are in your login Keychain. On Ubuntu they are in a file that only the server's account can read. Settings and the library are in files like that on both.
-- On Ubuntu, the server runs as a user with no rights of its own. It can't change your videos or write outside its own folder. The converter, which also takes a picture from each episode, is a separate service. It has to be able to replace videos, so it has no access to the network.
+- On Ubuntu, the server runs as a user with no rights of its own. It can't change your videos or write outside its own folder. The converter, which also takes a picture from each episode and puts uploaded videos in their folders, is a separate service. It has to be able to write among your videos, so it has no access to the network.
 - Video files can come from anywhere, so every part that reads one checks each length and limits how much work it will do. FFmpeg runs separately, with less access still.
 - Zest won't play a video that tells the player to fetch something from another address, since that would show whoever made the file when and where you watched it.
 
@@ -218,21 +219,33 @@ There are no analytics or crash reports. A new server contacts nobody until you 
 |---|---|---|
 | Remote access | An ID made from your email and code, an encrypted address, and a public key made only for this | Your email, code, or a readable address |
 | Looking up details | Titles and years worked out from your file names, season numbers and IMDb numbers | Whole file names or folders, or anything about home videos |
-| Suggestions from other people | The first 5 characters of a file's fingerprint. Few files are known so far, so these often point at one | The whole fingerprint |
+| Suggestions from other people | At most the first 5 characters of a file's fingerprint. While few files are known it is none at all, and the service sends the whole list | Enough to tell which file you have |
 | Sharing your corrections | The file's fingerprint and what you said it is, such as its IMDb number and episode | Who said it. A random number, different for every file, lets you take it back later |
 | AI for unknown titles | A title that no database knows. It passes this to DeepSeek, an AI company in China | Anything about you or your server |
 
 Each of these is a separate choice for each library, except remote access, which covers the whole server. The last three do nothing unless details are looked up. Suggestions and sharing are ticked in advance, so untick them if you only want details.
 
-If no database knows a title, the service keeps it for 30 days as not found, with no note of who asked. A name such as "Sam's birthday" in a film library would be sent like any other title, so put personal videos in a home videos library.
+If no database knows a title, the service remembers for 30 days that it wasn't found, in a form that nobody can read back, with no note of who asked. A name such as "Sam's birthday" in a film library would be sent like any other title, so put personal videos in a home videos library.
 
-The service has to see your internet address while it answers you, as any website does. It doesn't record it, but that is a promise and not something you can check. If you would rather not rely on it, run your own service or send lookups through a proxy with `--proxy`. The specification has [a table of what everyone involved can see](docs/SPEC.md#9-what-others-can-still-see).
+The service has to see your internet address while it answers you, as any website does. It doesn't record it, but that is a promise and not something you can check. If you would rather not rely on it, run your own service, or send lookups through a proxy with `--proxy` or a relay with `--relay`. The specification has [a table of what everyone involved can see](docs/SPEC.md#9-what-others-can-still-see).
 
 Details come from [OMDb](https://www.omdbapi.com) and [TVmaze](https://www.tvmaze.com), and from Wikipedia, Wikidata and Wikimedia Commons. They are asked by the service, so they see its address and not yours.
 
 ## Using the server
 
 The web admin is at port 42421 of the server, for example `https://localhost:42421`. Each library has an Edit button for its name, type, folders and choices, and each profile has one for its PIN, limits, languages, playing the next episode and which tab opens first. Settings has the usual layout, automatic approval, remote access, the private code and the admin password. Devices lists what is paired, approves new ones, and makes one-time codes for Rokus. Activity shows what is playing and the server's latest events, without titles.
+
+### Adding videos
+
+On the Libraries page, choose Add videos, then drop files or a folder. A video and the pictures, subtitles and NFO file dropped with it are kept together and named after it. If you drop several videos, Zest matches the other files to them by name and asks about any it can't place.
+
+| Library | Where it goes |
+|---|---|
+| Films | `Metropolis (1927)/Metropolis (1927).mp4`, with `Metropolis (1927).jpg` and `Metropolis (1927).en.srt` beside it |
+| TV series | `Firefly/Season 01/Episode 06/Firefly - S01E06 - Shindig.mkv`. If the series is already in the library, its own folder is used |
+| Home videos | `Beach day/Beach day.mov` |
+
+You can correct every detail first. Zest never replaces a file that is already there. Keep the page open until everything is sent. Uploads wait in Zest's own folder first, so that disk needs room for them as well.
 
 If converting says it can't find FFmpeg, install it with `brew install ffmpeg` on a Mac or `sudo apt install ffmpeg` on Ubuntu.
 
@@ -262,6 +275,7 @@ On a Mac, copying the Zest folder to another machine doesn't copy the keys, beca
 | `--no-discovery` | Doesn't announce the server on your network, so you type its address in the app |
 | `--metadata-url URL` | Uses another registration service |
 | `--proxy HOST:PORT` | Sends everything for the registration service through a proxy, so it doesn't see your address. Remote access then can't be tested |
+| `--relay URL` | Sends lookups through a relay, which sees your address but not what you ask. The service then sees the question but not your address |
 | `--router ADDRESS` | For remote access, if Zest can't find your router |
 
 To see what the server is saying, use `journalctl -u zestd` on Ubuntu or open `~/Library/Logs/Zest.log` on a Mac.
@@ -294,7 +308,7 @@ Ubuntu 24.04's OpenSSL is too old. `packaging/openssl.sh deps` builds one, and `
 
 ### Tests
 
-`ctest --test-dir build -j6` runs them all in about 15 seconds. The converter's need FFmpeg, and the registration service's need a Python with OpenSSL 3.5, which Ubuntu 24.04 doesn't have. Without them, those tests are skipped. The rest are run by hand:
+`ctest --test-dir build -j6` runs them all in about 20 seconds. The converter's need FFmpeg, and the registration service's need a Python with OpenSSL 3.5, which Ubuntu 24.04 doesn't have. Without them, those tests are skipped. The rest are run by hand:
 
 ```
 cd apple/ZestKit && ZESTD=$PWD/../../build/zestd swift test    # the app against a real server
@@ -318,7 +332,9 @@ Push a tag such as `v0.1.0`. GitHub Actions builds, tests and installs Zest on U
 
     OMDB_API_KEY=yourkey ./build/zest-registration --data central.db --cert cert.pem --key key.pem
 
-That keeps its data in one SQLite file. For PostgreSQL, set `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER` and `PGPASSWORD` instead of `--data`. Without an OMDb key it uses only the free sources. With a DeepSeek key in `DS_API_KEY`, it can also work out titles no database knows. Set `ZEST_CONTACT` to a page about your service, or Wikipedia answers only 10 requests a minute. `deploy/zest-registration.env.example` lists every setting, and the rest of `deploy` holds the setup used for registration.zestdeck.com. Leave out the certificate to run it behind a web server on the same machine.
+That keeps its data in one SQLite file. For PostgreSQL, set `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER` and `PGPASSWORD` instead of `--data`. Without an OMDb key it uses only the free sources. With a DeepSeek key in `DS_API_KEY`, it can also work out titles no database knows. Set `ZEST_CONTACT` to a page about your service, or Wikipedia answers only 10 requests a minute. The service also makes a key file, `central.db.key` in this example, which opens what the database holds. Keep a copy, apart from copies of the database. With PostgreSQL, say where it goes with `--key-file`. `deploy/zest-registration.env.example` lists every setting, and the rest of `deploy` holds the setup used for registration.zestdeck.com. Leave out the certificate to run it behind a web server on the same machine.
+
+To run a relay for someone else's service, start from `deploy/zest-relay.nginx`. It hides addresses only if you and they are different people.
 
 Then start your home server with `--metadata-url` and your service's address. The app doesn't have a setting for this yet, so away from home it can only find servers registered with ours.
 

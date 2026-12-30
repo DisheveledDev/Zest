@@ -17,6 +17,14 @@ func padded<T: Encodable>(_ v: T, least: Int = 256) throws -> Data {
     d.append(Data(repeating: 0x20, count: size - d.count))
     return d
 }
+/// A part of a picture or subtitles, without what hid its size. The most in one part is `filePart`, and a shorter one is the last.
+let filePart = (1 << 20) - 4
+func unpadFile(_ d: Data) throws -> Data {
+    guard d.count >= 4 else { throw ZestError.badMessage }
+    let size = Int(d.prefix(4).beValue)
+    guard size <= d.count - 4 else { throw ZestError.badMessage }
+    return Data(d.dropFirst(4).prefix(size))
+}
 /// The keys one exchange is made with. New ones each time.
 struct Exchange {
     let x: Curve25519.KeyAgreement.PrivateKey, kem: MLKEM768.PrivateKey
@@ -69,13 +77,15 @@ private struct NumberedReply: Decodable { let v: Int; let seq, n: UInt64; let pa
 
 /// Starts a session with the secret this device was given when it was paired.
 struct SessionStart {
-    let mine: Exchange, device, secret: Data
-    var hash: Data { H(label2("start"), alg, device, mine.publicX, mine.publicKem) }
+    let mine: Exchange, secret: Data
+    /// Says which device this is, to the server alone. It is different for every session, so nobody can follow a device from one network to another.
+    var tag: Data { hkdfExpand(secret, lpJoin(label2("device tag"), mine.publicX)).prefix(16) }
+    var hash: Data { H(label2("start"), alg, tag, mine.publicX, mine.publicKem) }
     func message() throws -> Data {
         struct Nothing: Encodable {}
-        struct M: Encodable { let v = 2, alg = zestAlg; let device, x, ek, payload: Data }
+        struct M: Encodable { let v = 2, alg = zestAlg; let tag, x, ek, payload: Data }
         let start = hash, key = hkdfExpand(hkdfExtract(salt: label2("start"), secret), label2("start") + start)
-        return try encoded(M(device: device, x: mine.publicX, ek: mine.publicKem, payload: seal(key, 0, aad: lpJoin(label2("start"), start), padded(Nothing()))))
+        return try encoded(M(tag: tag, x: mine.publicX, ek: mine.publicKem, payload: seal(key, 0, aad: lpJoin(label2("start"), start), padded(Nothing()))))
     }
     /// The session’s keys, and what the server says about itself. Only the right server can write that.
     func finish(_ reply: Data) throws -> (SessionKeys, Data) {

@@ -57,12 +57,19 @@ int main(int argc, char** argv) {
     CHECK(openRecordBasic(key, unb64(a["record"])) == a["record_opens_to"]); auto r = sealRecordBasic(key, a["record_opens_to"]); CHECK(r.size() == kRecordSize && openRecordBasic(key, r) == a["record_opens_to"]);
     r[40] ^= 1; bool bad = false; try { openRecordBasic(key, r); } catch (const Error&) { bad = true; } CHECK(bad);
   }
+  {
+    auto& f = e["padded_file"]; auto data = B(f, "data"), whole = padFile(data);
+    CHECK(whole.size() == f["padded_size"] && Bytes(whole.begin(), whole.begin() + 44) == B(f, "starts_with") && unpadFile(whole) == data);
+    CHECK(padFile(Bytes(kFilePart)).size() == 1 << 20 && padFile(Bytes(40000)).size() == 65536 && unpadFile(padFile({})).empty());
+    whole[0] = 1; bool bad = false; try { unpadFile(whole); } catch (const Error&) { bad = true; } CHECK(bad);
+  }
   for (std::string name : {"session", "basic"}) {
     auto& s = e[name]; auto &q = s["start"], &r = s["start_reply"]; const bool basic = name == "basic"; const auto alg = basic ? kBasic : kAlg;
     auto secret = basic ? fromOneTimeCode(T(s, "one_time_code")).secret : B(s, "device_secret");
     if (basic) CHECK(secret == B(s, "first_secret") && fromOneTimeCode(" k7mq2xrd 9tpahw4e-c6nv").device == B(s, "first_device") && nextSecret(B(s["start_reply_opens_to"], "secret")) == B(s, "secret_after_the_next_session"));
     auto mine = B(q, basic ? "nonce" : "x"), theirs = B(r, basic ? "nonce" : "x"), ek = basic ? Bytes{} : B(q, "ek"), ct = basic ? Bytes{} : B(r, "ct"), sid = B(r, "sid");
-    auto start = startHash(alg, B(q, "device"), mine, ek), sk = startKey(alg, secret, start);
+    CHECK(startTag(secret, mine) == B(q, "tag"));
+    auto start = startHash(alg, B(q, "tag"), mine, ek), sk = startKey(alg, secret, start);
     CHECK(start == B(s, "start_hash") && sk == B(s, "start_key") && parseObject(openAs(alg, sk, 0, lpJoin({bytes("zest/2 start"), start}), B(q, "payload"))).empty());
     auto shared = basic ? concat({mine, theirs}) : concat({Key::fromSeed("ML-KEM-768", B(s, "client_mlkem_seed")).decapsulate(ct), Key::fromSeed("X25519", B(s, "client_x25519_private")).agree(Key::fromPublic("X25519", theirs))});
     auto k = sessionKeys(alg, secret, shared, start, sid, theirs, ct);

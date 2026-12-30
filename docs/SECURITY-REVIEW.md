@@ -18,28 +18,28 @@ Privacy from our own registration service is weaker. The question was whether so
 
 | What they get | What they learn |
 |---|---|
-| A copy of the database | Which titles have been looked up, by nobody in particular. Nothing with a home's address, unless its private code is easy to guess |
+| A copy of the database | Which films and series have been looked up, by nobody in particular. Nothing with a home's address, unless its private code is easy to guess |
 | Control of the running service | Each home's internet address beside every title it looks up, from then on |
 
 So "nobody can find out what is on your server" is true of our database and not of the service itself. Zest should not claim more than that until lookups go through a relay run by someone else.
 
 ## Findings
 
-**Tried** means we made it happen on a private copy. **Read** means the code plainly does it. Findings 1, 3 and 12 were fixed in the code later the same day. The live registration service has had them since then. A home server gets its part, the unticked boxes and the clearer warnings, when it is updated to a version after 0.1.3.
+**Tried** means we made it happen on a private copy. **Read** means the code plainly does it. Findings 1, 3 and 12 were fixed the same day and are in version 0.1.4. The rest were fixed in the code after that, except for the part of finding 2 that needs another organisation. They need a newer registration service, server and apps, all updated together.
 
 | | Finding | Severity | Found by | Checked |
 |---|---|---|---|---|
 | [1](#1-easy-codes-can-be-guessed-through-the-service) | Easy private codes can be guessed quickly through the service. **Fixed** | High with automatic approval, otherwise medium | Fable | Tried |
-| [2](#2-whoever-controls-the-running-service-sees-addresses-with-titles) | Whoever controls the running service sees addresses with titles | High, already documented | Both | Read |
+| [2](#2-whoever-controls-the-running-service-sees-addresses-with-titles) | Whoever controls the running service sees addresses with titles. **Software ready**, needs someone to run it | High, already documented | Both | Read |
 | [3](#3-online-choices-are-ticked-for-you) | Online details, suggestions, sharing and AI are ticked for you on a new library. **Fixed** for details and AI | Medium | Both, in part | Read |
-| [4](#4-unknown-titles-travel-furthest) | Titles nobody knows, which may be personal, travel furthest and are kept 30 days | Medium | Fable | Tried |
-| [5](#5-the-database-holds-readable-titles-and-exact-times) | The database holds readable titles and exact times | Medium | Fable | Tried |
-| [6](#6-a-fingerprint-points-at-one-file) | A file's fingerprint, or its first 5 characters, points at one file | Medium | Both | Tried |
-| [7](#7-the-same-device-can-be-recognised-on-any-network) | A device can be recognised on any network | Low to medium | Fable | Read |
-| [8](#8-sizes-can-give-a-title-away) | Sizes of posters, subtitles and video can give a title away | Low to medium | Fable | Read |
-| [9](#9-records-meant-to-be-separate-can-be-matched) | Records meant to be separate can be matched | Low | Fable, DeepSeek in part | Tried |
-| [10](#10-addresses-are-kept-in-memory-unhashed) | Internet addresses are kept in memory, unhashed, for up to a day | Low | Both | Read |
-| [11](#11-a-web-page-can-use-up-pairing-attempts-at-home) | A web page can use up pairing attempts at home | Low | Fable | Read |
+| [4](#4-unknown-titles-travel-furthest) | Titles nobody knows, which may be personal, travel furthest and are kept 30 days. **Fixed** for what is kept | Medium | Fable | Tried |
+| [5](#5-the-database-holds-readable-titles-and-exact-times) | The database holds readable titles and exact times. **Fixed**, apart from public titles | Medium | Fable | Tried |
+| [6](#6-a-fingerprint-points-at-one-file) | A file's fingerprint, or its first 5 characters, points at one file. **Fixed** | Medium | Both | Tried |
+| [7](#7-the-same-device-can-be-recognised-on-any-network) | A device can be recognised on any network. **Fixed** | Low to medium | Fable | Read |
+| [8](#8-sizes-can-give-a-title-away) | Sizes of posters, subtitles and video can give a title away. **Fixed** for pictures and subtitles | Low to medium | Fable | Read |
+| [9](#9-records-meant-to-be-separate-can-be-matched) | Records meant to be separate can be matched. **Fixed** in the database | Low | Fable, DeepSeek in part | Tried |
+| [10](#10-addresses-are-kept-in-memory-unhashed) | Internet addresses are kept in memory, unhashed, for up to a day. **Fixed** | Low | Both | Read |
+| [11](#11-a-web-page-can-use-up-pairing-attempts-at-home) | A web page can use up pairing attempts at home. **Fixed** for ordinary browsers | Low | Fable | Read |
 | [12](#12-the-web-server-in-front-does-not-pass-on-the-rokus-request) | A Roku can't find a server that has moved. **Fixed** | A fault, not a risk | This assessment | Read |
 
 ### 1. Easy codes can be guessed through the service
@@ -79,7 +79,9 @@ Requests are encrypted to the service, which has to open them to answer. At that
 
 DeepSeek suggests splitting the service into separate parts. That helps only if different people run them.
 
-**Fix:** a relay run by another organisation, which sees addresses but not contents, using a standard called Oblivious HTTP. It is the largest job here, and the only one that turns a promise into a guarantee. Until then, `--proxy` or your own service avoids it.
+**Software ready, not closed.** Zest can now send lookups through a relay. The relay sees addresses but not contents, and the service sees contents but only the relay's address. The home server still fetches the service's key directly, so a relay can't swap it, and the service accepts only lookups from relays, never address records. `deploy/zest-relay.nginx` sets one up. We used our own message encryption, which is already post-quantum, and not the standard called Oblivious HTTP.
+
+**What remains:** it protects nobody until an organisation other than ZestDeck runs one. A relay of our own would be the same promise in two places. Until then, `--proxy` or your own service avoids it.
 
 ### 3. Online choices are ticked for you
 
@@ -93,13 +95,17 @@ DeepSeek says that switching lookups on later sets the other three. It doesn't: 
 
 A title is worked out from a file name. If no database knows it, it goes to OMDb, TVmaze, Wikimedia and, if AI is on, DeepSeek. The service keeps it for 30 days as "not found". In our test a made-up family title in a film library was stored in full. Those are the names most likely to be personal. Home videos libraries are never looked up.
 
-**Partly fixed.** AI is off to begin with, and its help says that unknown names can be personal. Still to do: store titles that weren't found only as a keyed hash.
+**Fixed.** AI is off to begin with, and its help says that unknown names can be personal. A title that wasn't found is now stored only as a keyed hash.
+
+**What remains:** the title still goes to those services when it is asked about. That can't be avoided without knowing beforehand which names are personal.
 
 ### 5. The database holds readable titles and exact times
 
 Each answer is stored under a name such as `film|the matrix|1999` with the second it was fetched. A home's lookups come about 3 seconds apart, so while there are few users a run of them is probably one home's library. No address or server is stored with it.
 
-**Fix:** store names as keyed hashes, with the key kept outside the database, and round times to the day. The details themselves contain titles too, so they need encrypting with that key as well. The order of the rows would still hint at which came together.
+**Fixed.** What was asked is stored as a keyed hash, and the answers are encrypted. The key is in a file on the service's machine, not in the database. Times are rounded to the day. Rows written before are converted when the new version first starts.
+
+**What remains:** the list of titles and posters stays readable. That was a decision, so that the database can be searched by IMDb number. It holds only films and series that public databases know. The order of the rows still hints at which were asked about together.
 
 ### 6. A fingerprint points at one file
 
@@ -107,43 +113,61 @@ A fingerprint is the same for every copy of a file. The shared corrections hold 
 
 To get suggestions, Zest sends only 5 characters, "which many files share". With 1,048,576 possible values and few corrections so far, they usually match one file or none. In our test they matched one.
 
-**Fix:** choose how many characters to send from the size of the table, and correct the wording. Storing keyed fingerprints, as DeepSeek suggests, would break matching, because every home server has to work out the same value.
+**Fixed.** The service now says how many characters are useful. While it knows few files the answer is none: it sends the whole list, and the home server picks from it. It asks for another character only when a beginning would cover more than 512 files. The wording is corrected.
+
+**What remains:** someone who has the same file can still see that somebody corrected it. Storing keyed fingerprints, as DeepSeek suggests, would break matching, because every home server has to work out the same value.
 
 ### 7. The same device can be recognised on any network
 
 Each session starts with the device's fixed number, unencrypted. Someone watching two networks can tell that the same device used both. The app also tries its saved home addresses wherever it is, so a machine that has such an address in a hotel receives the number. It can't use it to get in.
 
-**Fix:** a number that changes with every session, made from the device's secret.
+**Fixed.** The number is replaced by one made from the device's secret, different for every session. We found that a Roku could be recognised in the same way, and fixed that too.
+
+**What remains:** addresses, and the pattern of use.
 
 ### 8. Sizes can give a title away
 
 Lists and details are padded to hide their length. Pictures, subtitles and video aren't. Public posters have sizes that anyone can look up, so someone watching the connection might recognise some. This matters mostly away from home.
 
-**Fix:** pad pictures and subtitles to a few fixed sizes. Hiding the pattern of a video would take much more data, and isn't planned.
+**Fixed for pictures and subtitles.** They are padded to the next power of two, and to at least 32 KB.
+
+**What remains:** two pictures of very different sizes can still be told apart. The pattern of a video's sizes isn't hidden, as that would take much more data.
 
 ### 9. Records meant to be separate can be matched
 
 A server signs with one key whatever its private code, so its old and new records have the same owner. A Roku's record has its own key, but in our test it was registered in the same second as the main one, with the next number. A stolen database shows both. The records themselves stay encrypted.
 
-**Fix:** make each signing key from the record's ID, count each record separately, and round the stored time to the day.
+**Fixed.** Every record has a signing key of its own and its own count, and the stored time is rounded to the day. Servers that are already registered hand their record over to the new key by themselves.
+
+**What remains:** records sent moments apart from one address can be tied together by whoever controls the running service, as in finding 2.
 
 ### 10. Addresses are kept in memory unhashed
 
 To apply its limits, the service remembers addresses for up to 24 hours. They are never written to disk, crash copies are off, and the live machine has no swap space. Hashing them with a random key, as both reviews suggest, protects against part of the memory leaking. It wouldn't stop someone who can read all of it, since the key is there too.
 
-**Fix:** hash them anyway. It is a small change.
+**Fixed.** They are hashed with a random key that is made at each start and never stored.
 
 ### 11. A web page can use up pairing attempts at home
 
 The home server answers web pages from anywhere, because the LG app is one. A page open in a browser at home could make wrong guesses that count as coming from home, 60 an hour, and stop new devices pairing for a while. Many browsers now ask first. Paired devices aren't affected.
 
-**Fix:** refuse pages that say they come from a website. The LG app doesn't come from one. A page can hide where it came from, so this would make the attack harder and not impossible.
+**Fixed.** Requests from websites are refused. A page with no address of its own is accepted only from a browser that says it is an LG TV, because the LG app is one.
+
+**What remains:** a page opened in an LG TV's own browser could still do it.
 
 ### 12. The web server in front does not pass on the Roku's request
 
 The Roku asks at `/v2/locate`, but the live web server and the setup in `deploy/zest-registration.nginx` passed on only `/v1/`. A Roku away from home, or whose server has moved, would get nothing. Neither review noticed, and our tests don't go through that web server.
 
 **Fixed** in the file. A test now compares it with every address the service answers. The live service has it too, and answers there.
+
+## Uploads, added since
+
+The web admin can now receive videos. Neither review has seen this code. It was tested against forged and oversized requests, unsafe names, links put in its way, and a server that lies to the part that writes files.
+
+- Only someone signed in to the web admin can send anything, and only from the home network.
+- The server that faces the network still can't write among your media. It leaves files in its own folder, and the converter, which has no network, puts them in place after checking them again.
+- Someone who took over the server could use this to add videos, pictures and subtitles to folders. They couldn't replace a file or add one of another kind.
 
 ## Smaller points
 
@@ -164,7 +188,7 @@ The Roku asks at `/v2/locate`, but the live web server and the setup in `deploy/
 | "The address is encrypted, and only your devices can read it" | Not true with an easy code. **Fixed** |
 | Easy code: "You'd still have to approve their device" | Left out that they can learn your address, and that automatic approval removes this step. **Fixed** |
 | AI: "When no database knows a title…" | Left out that those can be personal names. **Fixed** |
-| Suggestions: "which many files share" | Not true yet |
+| Suggestions: "which many files share" | Wasn't true. **Fixed** |
 | Roku one-time code | Doesn't say that a Roku's video is protected less well |
 
 ## What held up
@@ -198,11 +222,10 @@ An earlier AI review of version 2 found five faults that could be used in practi
 
 1. Done: limit guesses, pass on the Roku's request, and untick online details and AI (1, 3, 12).
 2. Done: update the live registration service.
-3. Hash or encrypt titles, round times, and separate the records (5, 9). This changes what the database holds.
-4. Hash addresses in memory, refuse websites at home, and send fewer characters of a fingerprint (6, 10, 11).
-5. Changing device numbers, and padded pictures and subtitles (7, 8). Both change the protocol, so they are best done before the apps are released.
-6. A relay run by someone else (2).
-7. An independent review by people.
+3. Done in the code: the database, addresses in memory, websites at home, fingerprints, device numbers, padding and separate records (4 to 11).
+4. Update the registration service first, then servers and apps together. Older apps can't start a session with a newer server.
+5. Find an organisation to run a relay (2).
+6. An independent review by people.
 
 ## Not covered
 

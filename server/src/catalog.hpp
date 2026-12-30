@@ -22,6 +22,7 @@ const std::vector<std::string>& genreNames();
 std::string usualGenre(const std::string& name);  // "Science-Fiction" is "Sci-Fi"
 Parsed parseName(const fs::path& relative, const std::string& type, bool alone = false);  // alone: the only video in its folder
 bool isExtra(const fs::path& relative, const std::string& type);                          // trailers, samples and bonus features
+std::optional<int> seasonNumber(const std::string& folder);                               // what "Season 2", "S02" or "Specials" holds
 std::string titleKey(const std::string& name);                                            // equal for different spellings of one title
 bool isSeries(const fs::path& relative);                                                  // an episode in a season folder, wherever it is kept
 bool namesEpisode(const std::string& stem);                                                // says which season and episode it is

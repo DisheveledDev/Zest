@@ -19,7 +19,8 @@ Q central "SELECT * FROM entry, usage, secret; SELECT * FROM metadata; SELECT * 
 fi
 
 export PGHOST=127.0.0.1 PGPORT=$P PGUSER=zest PGDATABASE=second; H=$((P + 800))
-refuse() { local why=$1; shift; env "$@" "$R" --port $H > "$W/z.log" 2>&1 && fail "started with $*"; grep -q "$why" "$W/z.log" || fail "expected: $why"; ! grep -qF "$PW" "$W/z.log" || fail "the password was printed"; ok; }
+refuse() { local why=$1; shift; env "$@" "$R" --key-file "$W/key" --port $H > "$W/z.log" 2>&1 && fail "started with $*"; grep -q "$why" "$W/z.log" || fail "expected: $why"; ! grep -qF "$PW" "$W/z.log" || fail "the password was printed"; ok; }
+"$R" --port $H > "$W/z.log" 2>&1 && fail "started with no key file"; grep -q "key-file is missing" "$W/z.log" || fail "no word about the key file"; ok
 refuse "authentication failed" PGPASSWORD=wrong
 refuse "PGDATABASE is missing" -u PGDATABASE
 refuse "PGHOST is missing" -u PGHOST
@@ -30,7 +31,7 @@ refuse "certificate" PGHOST=127.0.0.1 PGSSLMODE=verify-full PGSSLROOTCERT=system
 refuse "does not match" PGSSLMODE=verify-full PGSSLROOTCERT="$W/db/server.crt"
 # Encrypted, and the database restarts underneath the service, which carries on by itself
 openssl req -x509 -newkey rsa:2048 -nodes -keyout "$W/k.pem" -out "$W/c.pem" -days 2 -subj /CN=test -addext subjectAltName=IP:127.0.0.1 2>/dev/null
-PGSSLMODE=verify-ca PGSSLROOTCERT="$W/db/server.crt" "$R" --port $H --cert "$W/c.pem" --key "$W/k.pem" > "$W/z.log" 2>&1 & Z=$!
+PGSSLMODE=verify-ca PGSSLROOTCERT="$W/db/server.crt" "$R" --key-file "$W/key" --port $H --cert "$W/c.pem" --key "$W/k.pem" > "$W/z.log" 2>&1 & Z=$!
 for _ in $(seq 100); do grep -q listening "$W/z.log" && break; sleep .05; done
 grep -q "keeping its data in PostgreSQL" "$W/z.log" || fail "not using PostgreSQL"; ok
 [ "$(Q second "SELECT ssl FROM pg_stat_ssl JOIN pg_stat_activity USING(pid) WHERE application_name = 'zest-registration'")" = t ] || fail "not encrypted"; ok
@@ -44,9 +45,9 @@ start; sleep 2.1; use "$@" || { cat "$W/use"; fail "registering after a restart"
 # A database from before posters had a table of their own
 A=$(printf 'a%.0s' $(seq 32)); Q second "INSERT INTO entry VALUES('web|image|$A', 77, '{\"picture\":\"iVBORw0KGgo=\"}'), ('offer|$A', 5, 'https://static.tvmaze.com/a.png'), ('web|image|none', 5, ''); INSERT INTO titles(imdb, season, episode, kind, title, year, data, updated) VALUES('tt0000002', 0, 0, 'tv', 'Three', 2001, '{\"title\":\"Three\",\"image\":\"$A\"}', 0)" >/dev/null
 for _ in 1 2; do  # and again, when there is nothing left to do
-kill $Z; wait $Z 2>/dev/null || true; PGSSLMODE=verify-ca PGSSLROOTCERT="$W/db/server.crt" "$R" --port $H --cert "$W/c.pem" --key "$W/k.pem" > "$W/z.log" 2>&1 & Z=$!
+kill $Z; wait $Z 2>/dev/null || true; PGSSLMODE=verify-ca PGSSLROOTCERT="$W/db/server.crt" "$R" --key-file "$W/key" --port $H --cert "$W/c.pem" --key "$W/k.pem" > "$W/z.log" 2>&1 & Z=$!
 for _ in $(seq 100); do grep -q listening "$W/z.log" && break; sleep .05; done
-[ "$(Q second "SELECT p.imdb, p.title, p.type, p.address, p.picture, p.updated, m.title FROM posters p JOIN metadata m ON m.poster = p.ref; SELECT count(*) FROM entry WHERE key LIKE 'web|image|%' AND data <> ''")" = "tt0000002|Three|image/png|https://static.tvmaze.com/a.png|iVBORw0KGgo=|77|Three
+[ "$(Q second "SELECT p.imdb, p.title, p.type, p.address, p.picture, p.updated, m.title FROM posters p JOIN metadata m ON m.poster = p.ref; SELECT count(*) FROM entry WHERE key LIKE 'web|image|%' AND data <> ''")" = "tt0000002|Three|image/png|https://static.tvmaze.com/a.png|iVBORw0KGgo=|0|Three
 0" ] || fail "posters did not move to their own table"; ok
 done
 echo "$N checks passed on PostgreSQL${NO_PYTHON:+, without the Python tests}"

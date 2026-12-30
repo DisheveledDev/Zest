@@ -121,17 +121,23 @@ void State::setAccount(const AccountKeys& k, bool strong) {
 RemoteSetting State::remote() const {
   if (!fs::exists(dir_ / "remote.json")) return {};
   auto j = read(dir_ / "remote.json");
-  return {j.at("on"), j.at("listed"), j.value("time", uint64_t(0))};
+  return {j.at("on"), j.at("listed"), j.value("time", uint64_t(0)), j.value("times", std::map<std::string, uint64_t>())};
 }
-void State::saveRemote(const RemoteSetting& r) { writePrivate(dir_ / "remote.json", {{"on", r.on}, {"listed", r.listed}, {"time", r.time}}); }
+void State::saveRemote(const RemoteSetting& r) { writePrivate(dir_ / "remote.json", {{"on", r.on}, {"listed", r.listed}, {"time", r.time}, {"times", r.times}}); }
 void State::setRemote(bool on) { Lock l(dir_); auto r = remote(); r.on = on; saveRemote(r); }
 void State::setListed(bool listed) { Lock l(dir_); auto r = remote(); if (r.listed != listed) { r.listed = listed; saveRemote(r); } }
-uint64_t State::registering() {
+uint64_t State::registering(const Bytes& lookup) {
   Lock l(dir_);
   auto r = remote();
-  r.time = std::max(uint64_t(::time(nullptr)), r.time + 1);
+  const auto id = hex(sha256(lookup)).substr(0, 16);
+  if (!r.times.count(id) && r.times.size() >= 64) r.times.erase(std::min_element(r.times.begin(), r.times.end(), [](auto& a, auto& b) { return a.second < b.second; }));
+  auto& last = r.times.try_emplace(id, r.time).first->second;
+  // The service allows for a clock that is an hour fast. A quarter of what is left each time, so that there is always some.
+  const uint64_t now = uint64_t(::time(nullptr)), from = std::max(last + 1, now - 86400), most = now + 3500;
+  last = from + (most > from ? randomBelow(uint32_t((most - from) / 4) + 1) : 0);
+  const auto t = last;
   saveRemote(r);
-  return r.time;
+  return t;
 }
 bool State::letIn() const { return settings().value("let_in", false); }
 void State::setLetIn(bool on) { saveSetting("let_in", on); }
@@ -209,9 +215,15 @@ std::string State::addCode(const std::string& name) {
   saveDevices(dir_, ds);
   return code;
 }
-std::optional<std::pair<Device, Secrets>> State::secrets(const std::string& id) const {
-  for (auto& d : devices()) if (d.id == id || (!d.next.empty() && d.next == id)) return std::pair{d, unpack(d)};
-  return std::nullopt;
+std::optional<std::pair<Device, Secrets>> State::called(const std::string& alg, const Bytes& tag, const Bytes& x) const {
+  std::optional<std::pair<Device, Secrets>> found;
+  for (auto& d : devices()) {
+    if (d.alg != alg) continue;
+    auto s = unpack(d);
+    const bool now = equal(startTag(s.secret, x), tag), next = equal(startTag(s.next.empty() ? randomBytes(32) : s.next, x), tag);
+    if (now || next) found = std::pair{d, s};
+  }
+  return found;
 }
 static void change(Device& d, Secrets& s) {  // it has its next secret, so the old one is worth nothing from here on
   if (!d.next.empty()) d.id = d.next;

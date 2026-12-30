@@ -9,8 +9,12 @@ end function
 function NextSecret(secret as object) as object
     return Expand(secret, Raw("zest/2 next"), 32)
 end function
-function StartHash(device as object, nonce as object) as object
-    return Hash(["zest/2 start", Algorithm(), device, nonce, ""])
+' Says which TV this is, to the server alone, and is different for every session
+function StartTag(secret as object, nonce as object) as object
+    return Expand(secret, Parts(["zest/2 device tag", nonce]), 16)
+end function
+function StartHash(tag as object, nonce as object) as object
+    return Hash(["zest/2 start", Algorithm(), tag, nonce, ""])
 end function
 function StartKey(secret as object, start as object) as object
     return Expand(Mac(Raw("zest/2 start"), secret), Join([Raw("zest/2 start"), start]), 64)
@@ -53,10 +57,11 @@ function Reason(status as integer) as string
     return "unreachable"
 end function
 ' Starts a session at one address. Gives { session, hello } or { problem }.
-function StartSession(base as string, device as object, secret as object) as object
+function StartSession(base as string, secret as object) as object
     mine = Fresh()
-    start = StartHash(device, mine)
-    r = Post(base + "/v2/session", { v: 2, alg: Algorithm(), device: device.toBase64String(), nonce: mine.toBase64String(), payload: Seal(StartKey(secret, start), Parts(["zest/2 start", start]), Padded({})).toBase64String() }, 8)
+    tag = StartTag(secret, mine)
+    start = StartHash(tag, mine)
+    r = Post(base + "/v2/session", { v: 2, alg: Algorithm(), tag: tag.toBase64String(), nonce: mine.toBase64String(), payload: Seal(StartKey(secret, start), Parts(["zest/2 start", start]), Padded({})).toBase64String() }, 8)
     if r.problem <> invalid then return r
     j = ParseJson(r.text)
     if type(j) <> "roAssociativeArray" or not IsText(j.sid) or not IsText(j.nonce) or not IsText(j.payload) then return { problem: "unreachable" }
@@ -95,6 +100,13 @@ function OpenMedia(s as object, seq as integer, data as object) as object
     plain = Unseal(s.keys.server, about, Part(data, 8, data.count() - 8))
     if plain = invalid then return invalid
     return { result: plain }
+end function
+' A part of a picture or subtitles, without what hid its size: its length, the data, then zeros. Invalid if it is not one.
+function Unpadded(b as object) as object
+    if b.count() < 4 then return invalid
+    n = (b[0] << 24) + (b[1] << 16) + (b[2] << 8) + b[3]
+    if n < 0 or n > b.count() - 4 then return invalid
+    return Part(b, 4, n)
 end function
 function IsText(x as dynamic) as boolean
     return x <> invalid and GetInterface(x, "ifString") <> invalid

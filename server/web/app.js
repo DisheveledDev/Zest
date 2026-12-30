@@ -100,10 +100,11 @@ let refresh, view = 0;
 const pages = { profiles, devices, settings, activity, log };
 async function route() {
   clearTimeout(refresh); const mine = ++view;
-  const page = location.hash.slice(1), id = /^library-(\d+)$/.exec(page)?.[1];
+  const page = location.hash.slice(1), id = /^library-(\d+)$/.exec(page)?.[1], adding = /^upload(?:-(\d+))?$/.exec(page);
   for (const a of top_.querySelectorAll('[data-page]')) if (a.dataset.page === (pages[page] ? page : 'libraries')) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   try {
     if (pages[page]) return await pages[page]();
+    if (adding) return await upload(adding[1]);
     const l = id && (await api('libraries')).libraries.find(l => String(l.id) === id);
     if (mine === view) await (l ? items(l) : libraries());
   } catch (e) { if (mine === view) { const n = notice(); show(false, n); tell(n, e); } }
@@ -130,13 +131,14 @@ function choices(l, lookups = false) {
 async function libraries() {
   const list = el('div'), n = notice(), scan = el('button', { onclick: async () => { try { await api('scan', {}); setTimeout(draw, 150); } catch (e) { tell(n, e); } } }, t('scan'));
   const none = el('p', { className: 'dim', hidden: true }, t('noLibraries'));
+  const uploader = el('a', { className: 'button', href: '#upload', hidden: true }, t('uploadTitle'));
   let adding = false, editing = false, fresh = choices();
   const opener = el('button', { onclick: () => { adding = !adding; toggle(); if (adding) fresh.name.focus(); } }, t('addLibrary'));
   const add = form(async () => { await api('libraries', fresh.value()); fresh.name.value = fresh.folders.value = ''; adding = false; setTimeout(draw, 150); }, t('add'), el('h2', {}, t('addLibrary')), none, fresh.fields);
   const nudge = el('div'), about = el('div');  // nudge: a question about libraries from before these choices existed
   const toggle = () => { add.hidden = !adding && !opener.hidden; nudge.hidden = about.hidden = !add.hidden || editing; scan.disabled = opener.disabled = editing; opener.textContent = t(adding ? 'cancel' : 'addLibrary'); opener.setAttribute('aria-expanded', String(adding)); };
   toggle();
-  show(false, el('div', { className: 'row title' }, el('h1', { className: 'grow' }, t('libraries')), scan, opener), n, add, nudge, list, about);
+  show(false, el('div', { className: 'row title' }, el('h1', { className: 'grow' }, t('libraries')), uploader, scan, opener), n, add, nudge, list, about);
   const mine = view;
   // The list is not redrawn while a library is being edited, as that would throw away what has been typed.
   function edit(l, section, lookups) {
@@ -163,7 +165,7 @@ async function libraries() {
     nudge.replaceChildren(...(off.length ? [promise([el('p', {}, t('onlineAll', { list: new Intl.ListFormat('en').format(off.map(l => `“${l.name}”`)) })), el('div', { className: 'row' }, el('button', { className: 'primary', onclick: answer(true) }, t('turnOn')), el('button', { className: 'quiet', onclick: answer(false) }, t('notNow')))])] : []));
     about.replaceChildren(...(any && !off.length ? [promise()] : []));
     const empty = !r.libraries.length;
-    none.hidden = !empty; scan.hidden = opener.hidden = empty; toggle();
+    none.hidden = !empty; scan.hidden = opener.hidden = uploader.hidden = empty; toggle();
     list.replaceChildren(...r.libraries.map(l => {
       const lacking = l.unplayable - l.unreadable, bad = 'bad-' + l.id;
       const on = r.lookups && l.type !== 'home' ? t(l.online ? 'sumOnline' : 'sumOffline') : '';
@@ -247,7 +249,7 @@ async function items(l) {
       last = JSON.stringify(r);
       const shows = new Map(), rest = [];
       for (const i of r.items) if (l.type === 'tv' && i.show) { const k = i.show.toLowerCase(); shows.set(k, [...(shows.get(k) || []), i]); } else rest.push(i);
-      show(false, el('a', { className: 'back', href: '#libraries' }, t('back')), el('div', { className: 'row title' }, el('h1', { className: 'grow' }, l.name), el('span', { className: 'dim' }, count(r.items.length))),
+      show(false, el('a', { className: 'back', href: '#libraries' }, t('back')), el('div', { className: 'row title' }, el('h1', { className: 'grow' }, l.name), el('span', { className: 'dim' }, count(r.items.length)), el('a', { className: 'button', href: '#upload-' + l.id }, t('uploadTitle'))),
         !r.items.length && el('p', { className: 'dim' }, t('emptyLibrary')), l.online && r.items.length > 0 && el('p', { className: 'dim progress' }, progress(r.items)), [...shows.values()].map(series), rest.length > 0 && el('div', { className: 'grid' }, rest.map(film)), l.online && el('p', {}, el('small', {}, t('credit'), ' ', el('a', { href: 'https://creativecommons.org/licenses/by-sa/4.0/', rel: 'noreferrer', target: '_blank' }, 'CC BY-SA 4.0'))));
     }
     // After a correction, look again for a while so the result appears by itself.

@@ -10,9 +10,9 @@ namespace zest {
 bool isLocal(const sockaddr_in6& peer);
 bool sameNetwork(const in6_addr& peer, const in6_addr& own, const in6_addr& mask);  // on the same IPv6 subnet, which has to be /64 or smaller
 int listenOn(uint16_t port, bool loopbackOnly);
-void serveAdmin(State& state, Catalog& catalog, Scanner& scanner, Remote& remote, uint16_t port, bool loopbackOnly, bool lookups, Json started = Json::object());  // web admin. started: what to say about how Zest was started
 // Looks up films and TV in the central cache, for libraries that have opted in.
-struct LookupOptions { std::string url, ca, proxy; int pauseMs = 3000; };
+struct LookupOptions { std::string url, ca, proxy; int pauseMs = 3000; std::string relay{}; };  // relay: passes sealed questions on, so that the service sees its address and not ours
+void serveAdmin(State& state, Catalog& catalog, Scanner& scanner, Remote& remote, uint16_t port, bool loopbackOnly, std::optional<LookupOptions> lookups, Json started = Json::object());  // web admin. started: what to say about how Zest was started
 // Answers a search with {title, year, imdb}. Nothing if the service cannot be reached.
 std::optional<Json> searchTitles(Catalog& catalog, const LookupOptions& options, const std::string& kind, const std::string& title, int64_t year, bool ai = false);
 // Posters to choose from: {image, from}. Nothing if the service cannot be reached.

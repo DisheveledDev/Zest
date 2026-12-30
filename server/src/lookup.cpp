@@ -11,7 +11,7 @@
 namespace zest {
 // For someone who is waiting. Nothing if the service cannot be reached.
 static std::optional<Json> askNow(const LookupOptions& o, const std::string& what, const Json& body) {
-  static CentralClient central(o.url, {.ca = o.ca, .proxy = o.proxy});
+  static CentralClient central(o.url, {.ca = o.ca, .proxy = o.proxy}, o.relay);
   try {
     auto [status, reply] = central.call(what, body);
     return status == 200 && (what != "metadata" || soundReply(reply)) ? std::optional(reply) : std::nullopt;
@@ -62,12 +62,39 @@ std::optional<Bytes> getPicture(Catalog& catalog, const LookupOptions& o, const 
   try { catalog.storePicture(ref, reply->at("data").at("picture")); } catch (const std::exception&) { return std::nullopt; }
   return catalog.picture(ref);
 }
+// What people have said about the files whose hashes start like this one. Starts by sending none of it, and sends more only if the service
+// has too many to answer with, so that what is sent fits a few hundred files. Answers are kept for an hour, so most files need no question.
+static std::optional<Json> sharedFiles(const LookupOptions& o, const std::string& hash) {
+  using Clock = std::chrono::steady_clock;
+  static std::mutex m;
+  static std::map<std::string, std::pair<Clock::time_point, Json>> kept;
+  static size_t length = 0;
+  std::lock_guard l(m);
+  std::erase_if(kept, [&](auto& x) { return Clock::now() - x.second.first > std::chrono::milliseconds(int64_t(o.pauseMs) * 1200); });
+  for (int i = 0; i < 6; ++i) {
+    const auto prefix = hash.substr(0, length);
+    if (auto k = kept.find(prefix); k != kept.end()) return k->second.second;
+    auto reply = askNow(o, "shared", {{"prefix", prefix}});
+    if (!reply && !length) {  // a service from before 0.1.5 takes only 5, and gives no length
+      reply = askNow(o, "shared", {{"prefix", hash.substr(0, 5)}});
+      return reply ? std::optional(reply->value("files", Json::array())) : std::nullopt;
+    }
+    if (!reply) return std::nullopt;
+    const auto want = reply->value("length", size_t(5));
+    if (want > length && want <= 5) { length = want; continue; }
+    if (kept.size() > 300) kept.clear();
+    kept[prefix] = {Clock::now(), reply->value("files", Json::array())};
+    length = std::min(length, want);  // it can go down as well
+    return kept[prefix].second;
+  }
+  return std::nullopt;
+}
 Json sharedAnswers(const LookupOptions& o, const std::string& hash) {
   Json out = Json::array();
   if (hash.size() != 64) return out;
-  auto reply = askNow(o, "shared", {{"prefix", hash.substr(0, 5)}});
-  if (!reply) return out;
-  for (auto& f : reply->value("files", Json::array())) {
+  auto files = sharedFiles(o, hash);
+  if (!files) return out;
+  for (auto& f : *files) {
     if (f.value("hash", "") != hash || out.size() >= 3) continue;
     auto kind = f.value("kind", "");
     if (kind != "films" && kind != "tv") continue;
@@ -80,7 +107,7 @@ Json sharedAnswers(const LookupOptions& o, const std::string& hash) {
   return out;
 }
 void lookupLoop(Catalog& catalog, LookupOptions o) {
-  CentralClient central(o.url, {.ca = o.ca, .proxy = o.proxy});
+  CentralClient central(o.url, {.ca = o.ca, .proxy = o.proxy}, o.relay);
   auto rest = [](int64_t ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); };
   bool failing = false;
   using Clock = std::chrono::steady_clock;

@@ -42,8 +42,9 @@ private let root = URL(filePath: #filePath).appending(path: "../../../../..").st
     #expect(try same(k.open(1, json("pairing.last_reply")), "pairing.last_reply_opens_to"))
     #expect(throws: (any Error).self) { try k.open(0, json("pairing.last_reply")) }
 
-    let s = try SessionStart(mine: Exchange(x: bin("session.client_x25519_private"), kem: bin("session.client_mlkem_seed")), device: bin("session.device"), secret: bin("session.device_secret"))
-    #expect(s.hash == bin("session.start_hash"))
+    let s = try SessionStart(mine: Exchange(x: bin("session.client_x25519_private"), kem: bin("session.client_mlkem_seed")), secret: bin("session.device_secret"))
+    #expect(s.tag == bin("session.start.tag") && s.hash == bin("session.start_hash"))
+    #expect(try unpadFile(bin("padded_file.starts_with") + Data(count: 32724)) == bin("padded_file.data"))
     #expect(try open(bin("session.start_key"), 0, aad: lpJoin(Data("zest/2 start".utf8), s.hash), bin("session.start.payload")).starts(with: Data("{}".utf8)))
     let (keys, about) = try s.finish(json("session.start_reply"))
     #expect(keys.client == bin("session.client_key") && keys.server == bin("session.server_key") && same(about, "session.start_reply_opens_to"))
@@ -54,7 +55,7 @@ private let root = URL(filePath: #filePath).appending(path: "../../../../..").st
     var moved = try #require(at("session.reply") as? [String: Any]); moved["seq"] = 1
     #expect(throws: (any Error).self) { try keys.open(1, JSONSerialization.data(withJSONObject: moved)) }
     // Someone else answering in the server’s place
-    #expect(throws: ZestError.wrongServer) { _ = try SessionStart(mine: s.mine, device: s.device, secret: Data(count: 32)).finish(json("session.start_reply")) }
+    #expect(throws: ZestError.wrongServer) { _ = try SessionStart(mine: s.mine, secret: Data(count: 32)).finish(json("session.start_reply")) }
 }
 
 @Test func replyHeads() throws {

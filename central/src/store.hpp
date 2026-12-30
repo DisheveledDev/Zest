@@ -1,5 +1,6 @@
 #pragma once
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -25,10 +26,15 @@ std::unique_ptr<Database> openPostgres();
 
 class Store {
  public:
-  explicit Store(std::unique_ptr<Database> db);
+  // `key` comes from a file outside the database. It hides what was asked for and what was answered, so that a copy of the
+  // database does not show titles that nobody could find, which may be personal. Films and series that were found are public, and
+  // stay readable in `titles` and `posters`. No time is kept more exactly than the day.
+  Store(std::unique_ptr<Database> db, Bytes key);
   struct Entry { int64_t age; std::string data; };
   std::optional<Entry> get(const std::string& key);
   void put(const std::string& key, const std::string& data);
+  // From the key an ID was registered with to another, in one step, so that nobody else can take it in between.
+  bool handOver(const std::string& lookup, const std::string& owner, int64_t time, const std::string& to);
   bool registerAddress(const std::string& lookup, const std::string& owner, int64_t time, const std::string& record);
   std::string owner(const std::string& lookup);  // whose it is, or empty if nobody has registered it
   std::string locate(const std::string& lookup);
@@ -51,17 +57,23 @@ class Store {
   void share(const Shared& s, const std::string& vote);
   void unshare(const std::string& hash, const std::string& vote);
   std::vector<Shared> shared(const std::string& prefix);
+  int64_t files();  // how many files people have said something about
   // Keeps the cache to a size that fits its machine: old misses go, then the oldest pictures and pages beyond these numbers.
   // Never what OMDb or the AI was paid for, nor a picture that someone has chosen.
   static constexpr int64_t kPictures = 4000;
   void tidy(int64_t pictures = kPictures, int64_t pages = 500000);
   std::string name() const { return db_->name(); }
  private:
+  std::string hidden(const std::string& key) const;                             // the name an entry is kept under: its kind, and a keyed hash of the rest
+  std::string sealed(const std::string& name, const std::string& data) const;   // empty stays empty: only that something was not found
+  std::string opened(const std::string& name, const std::string& data) const;   // empty if it was sealed with another key
+  void sealAll();
   void fillTitles();
   void fillPosters();
   std::unique_ptr<Database> db_;
-  Bytes secret_;
+  Bytes secret_, nameKey_, dataKey_;
   std::mutex m_;
+  std::map<std::string, int64_t> tried_;  // when each title was last gone back to. Kept here, because the times would show when it was first asked for
   std::set<std::string> kept_;  // what has been written already, so that a popular title is not written each time
 };
 }  // namespace zest

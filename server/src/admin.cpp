@@ -20,6 +20,7 @@
 #include "http.hpp"
 #include "server.hpp"
 #include "strength.hpp"
+#include "uploads.hpp"
 
 // The web admin. Small on purpose: one request per connection, fixed routes, JSON in and out.
 namespace zest {
@@ -39,7 +40,8 @@ class Attempts {  // failed logins and setup codes
 
 class Admin {
  public:
-  Admin(State& s, Catalog& c, Scanner& scanner, Remote& remote, bool lookups, Json started) : state_(s), catalog_(c), scanner_(scanner), remote_(remote), lookups_(lookups), started_(std::move(started)) {
+  Admin(State& s, Catalog& c, Scanner& scanner, Remote& remote, std::optional<LookupOptions> lookups, Json started) : state_(s), catalog_(c), scanner_(scanner), remote_(remote), service_(std::move(lookups)), lookups_(service_.has_value()), started_(std::move(started)), uploads_(c, s.dir(), [this] { scanSoon(); }) {
+    std::thread([this] { for (;;) { std::this_thread::sleep_for(std::chrono::milliseconds(400)); try { uploads_.tend(); } catch (const std::exception&) {} } }).detach();
     if (!state_.exists() || !state_.hasPassword()) {
       for (int i = 0; i < 8; ++i) setupCode_ += char('0' + randomBelow(10));
       std::cout << "One-time setup code: " << setupCode_.substr(0, 4) << " " << setupCode_.substr(4) << std::endl;
@@ -49,6 +51,7 @@ class Admin {
     checkOrigin(r);
     if (r.method == "GET" && !r.path.starts_with("/api/")) return page(r.path);
     if (r.method == "GET" && r.path == "/api/state") return json({{"phase", phase(r)}, {"has_code", state_.exists()}});
+    if (r.method == "POST" && r.path == kPartPath) return part(r);
     Json in = Json::object();
     if (r.method == "POST") {
       in = parseJson(r.body);
@@ -162,6 +165,7 @@ class Admin {
       for (auto& n : in.at("ids")) if (catalog_.answer(n.get<int64_t>(), on) && on) activity().record("everything_on", {{"library", libraryName(n.get<int64_t>())}});
       return json(Json::object());
     }
+    if (p.ends_with(" /api/uploads") || r.path.starts_with("/api/uploads/")) return uploads(r, in, p);
     if (p == "GET /api/conversions") return json(catalog_.conversions());
     if (p == "POST /api/conversions/retry") { if (!catalog_.retryConversion(in.at("id"))) throw Refuse{404, "not_found"}; return json(Json::object()); }
     if (p == "POST /api/items/match") {
@@ -241,19 +245,96 @@ class Admin {
     throw Refuse{404, "not_found"};
   }
   void scanSoon() { scanner_.soon(); }
+  // Only someone who is signed in may send anything big.
+  size_t room(const Request& r) { checkOrigin(r); return r.method == "POST" && r.path == kPartPath && !session(r).empty() ? kUploadPart : 64 << 10; }
 
  private:
+  static constexpr const char* kPartPath = "/api/uploads/part";
   State& state_;
   Catalog& catalog_;
   Scanner& scanner_;
   Remote& remote_;
+  const std::optional<LookupOptions> service_;
   const bool lookups_;
   const Json started_;
+  Uploads uploads_;
+  std::map<std::string, std::pair<Clock::time_point, Json>> looked_;  // a whole season asks about the same series
   std::mutex m_, slow_;
   std::string setupCode_, offered_;
   struct Session { Clock::time_point until; std::string password; };
   std::map<std::string, Session> sessions_;  // keyed by hash of the cookie
   Attempts attempts_;
+
+  template <class F> static auto upload(F f) {
+    try { return f(); }
+    catch (const Json::exception&) { throw; }
+    catch (const Error& e) { throw Refuse{400, std::string("upload_") + e.what()}; }
+  }
+  // The query is the upload, the file's number and where in it this piece belongs: "ID.2.8388608"
+  Response part(const Request& r) {
+    if (session(r).empty()) throw Refuse{401, "login"};
+    std::istringstream in(r.query);
+    std::string id, file, offset;
+    std::getline(in, id, '.'); std::getline(in, file, '.'); std::getline(in, offset);
+    auto number = [](const std::string& s) { if (s.empty() || s.size() > 15 || s.find_first_not_of("0123456789") != s.npos) throw Refuse{400, "bad_request"}; return std::stoll(s); };
+    auto n = number(file), at = number(offset);
+    return json({{"size", upload([&] { return uploads_.part(id, size_t(n), at, r.body); })}});
+  }
+  Response uploads(const Request& r, const Json& in, const std::string& p) {
+    if (p == "GET /api/uploads") return json(uploads_.list());
+    if (p == "POST /api/uploads/plan") return json(upload([&] { return uploads_.plan(in); }));
+    if (p == "POST /api/uploads/look") return json(look(in));
+    if (p == "POST /api/uploads") {
+      auto made = upload([&] { return uploads_.begin(in); });
+      auto about = from(r); about["library"] = libraryName(in.at("library"));
+      activity().record("upload", about);
+      return json({{"id", made}});
+    }
+    if (p == "POST /api/uploads/remove") { upload([&] { uploads_.remove(in.at("id")); return 0; }); return json(Json::object()); }
+    if (p == "POST /api/uploads/retry") { upload([&] { uploads_.retry(in.at("id")); return 0; }); return json(Json::object()); }
+    throw Refuse{404, "not_found"};
+  }
+  // What a new video could be. Only for a library whose details are looked up online, and only its title and year are sent.
+  Json look(const Json& in) {
+    Json out{{"matches", Json::array()}, {"best", -1}, {"name", ""}, {"asked", false}}, l;
+    for (auto& x : catalog_.libraries()) if (x["id"] == in.at("library")) l = x;
+    if (l.is_null()) throw Refuse{400, "upload_library"};
+    const std::string kind = l["type"], title = in.at("title");
+    if (!service_ || kind == "home" || l["online"] != true || title.empty() || title.size() > 200) return out;
+    const auto year = in.value("year", int64_t(0)), season = in.value("season", int64_t(0)), episode = in.value("episode", int64_t(0));
+    auto imdb = in.value("imdb", "");
+    out["asked"] = true;
+    auto about = [&](const std::string& id) -> std::optional<Json> {
+      auto key = kind + "|" + id + "|" + title + "|" + std::to_string(year);
+      { std::lock_guard g(m_); std::erase_if(looked_, [](auto& x) { return Clock::now() - x.second.first > std::chrono::minutes(10); }); if (auto i = looked_.find(key); i != looked_.end()) return i->second.second; }
+      auto r = lookUp(*service_, kind, title, year, id);
+      if (r) { std::lock_guard g(m_); if (looked_.size() < 50) looked_[key] = {Clock::now(), *r}; }
+      return r;
+    };
+    auto fits = [&](const Json& m) { return titleKey(m["title"]) == titleKey(title) && (!year || std::abs(m["year"].get<int64_t>() - year) <= (kind == "films" ? 1 : 0)); };
+    std::optional<Json> known;
+    if (imdb.empty()) {
+      auto found = searchTitles(catalog_, *service_, kind, title, year, l["ai"] == true);
+      auto& all = out["matches"];
+      if (found) for (auto& m : *found) if (m.is_object() && all.size() < 12 && !m.value("imdb", "").empty()) all.push_back({{"title", m.value("title", "")}, {"year", m.value("year", 0)}, {"imdb", m.value("imdb", "")}});
+      for (size_t i = 0; i < all.size() && out["best"] == -1; ++i) if (fits(all[i])) out["best"] = i;
+      if (out["best"] == -1) {  // a search can miss a title that asking for it by name does not
+        known = about("");
+        if (!found && !known) { out["away"] = true; return out; }
+        if (known && (*known)["details"].is_object()) if (auto& d = (*known)["details"]; !d["imdb"].get<std::string>().empty()) {
+          all.erase(std::remove_if(all.begin(), all.end(), [&](auto& m) { return m["imdb"] == d["imdb"]; }), all.end());
+          all.insert(all.begin(), Json{{"title", d["title"]}, {"year", d["year"]}, {"imdb", d["imdb"]}});
+          if (fits(all[0])) out["best"] = 0;
+        }
+      }
+      if (out["best"] == -1) return out;
+      imdb = out["matches"][out["best"].get<size_t>()]["imdb"];
+    }
+    if (kind != "tv" || !episode) return out;
+    if (!known) known = about(imdb);
+    if (known) for (auto& e : (*known)["episodes"]) if (e["season"] == season && e["episode"] == episode) out["name"] = e["title"];
+    return out;
+  }
 
   static Response json(const Json& j) { return jsonResponse(j); }
   std::string libraryName(int64_t id) { for (auto& l : catalog_.libraries()) if (l["id"] == id) return l["name"]; return ""; }
@@ -262,7 +343,7 @@ class Admin {
   static Response page(const std::string& path) {
     static const std::map<std::string, std::pair<const char*, const char*>> files{
         {"/", {"index.html", "text/html; charset=utf-8"}}, {"/app.js", {"app.js", "text/javascript; charset=utf-8"}}, {"/strings.js", {"strings.js", "text/javascript; charset=utf-8"}},
-        {"/style.css", {"style.css", "text/css; charset=utf-8"}}, {"/logo.png", {"zestdeck-logo.png", "image/png"}}, {"/font.ttf", {"SpaceGrotesk.ttf", "font/ttf"}}};
+        {"/upload.js", {"upload.js", "text/javascript; charset=utf-8"}}, {"/style.css", {"style.css", "text/css; charset=utf-8"}}, {"/logo.png", {"zestdeck-logo.png", "image/png"}}, {"/font.ttf", {"SpaceGrotesk.ttf", "font/ttf"}}};
     auto f = files.find(path);
     if (f == files.end()) throw Refuse{404, "not_found"};
     return {200, f->second.second, assetText(f->second.first), ""};
@@ -283,7 +364,7 @@ class Admin {
     if (r.method == "GET") return;
     auto get = [&](const char* k) { auto i = r.headers.find(k); return i == r.headers.end() ? std::string() : i->second; };
     if (r.method != "POST") throw Refuse{405, "bad_request"};
-    if (get("x-zest") != "1" || !get("content-type").starts_with("application/json")) throw Refuse{403, "origin"};
+    if (get("x-zest") != "1" || !get("content-type").starts_with(r.path == kPartPath ? "application/octet-stream" : "application/json")) throw Refuse{403, "origin"};
     if (auto o = get("origin"); !o.empty() && lower(o) != "https://" + lower(h->second)) throw Refuse{403, "origin"};
   }
   std::string session(const Request& r) {
@@ -424,13 +505,13 @@ SSL_CTX* tls(const fs::path& file) {
 
 }  // namespace
 
-void serveAdmin(State& state, Catalog& catalog, Scanner& scanner, Remote& remote, uint16_t port, bool loopbackOnly, bool lookups, Json started) {
+void serveAdmin(State& state, Catalog& catalog, Scanner& scanner, Remote& remote, uint16_t port, bool loopbackOnly, std::optional<LookupOptions> lookups, Json started) {
   auto ctx = tls(state.dir() / "admin.pem");
   int fd = listenOn(port, loopbackOnly);
-  auto admin = std::make_shared<Admin>(state, catalog, scanner, remote, lookups, std::move(started));
+  auto admin = std::make_shared<Admin>(state, catalog, scanner, remote, std::move(lookups), std::move(started));
   char name[256] = "";
   ::gethostname(name, sizeof name - 1);
   std::cout << "Web admin: https://" << (loopbackOnly ? "localhost" : name) << ":" << port << std::endl;
-  std::thread([=] { serveHttps(fd, ctx, true, [admin](const Request& r) { return admin->handle(r); }); }).detach();
+  std::thread([=] { serveHttps(fd, ctx, true, [admin](const Request& r) { return admin->handle(r); }, 64, [admin](const Request& r) { return admin->room(r); }); }).detach();
 }
 }  // namespace zest

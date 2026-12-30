@@ -19,7 +19,7 @@ int main(int argc, char** argv) try {
   }
   if (argc == 6 && argv[3] == std::string("tv")) {  // URL CA tv PORT CODE: joins with a one-time code, and says what finds the server from now on
     auto c = fromOneTimeCode(argv[5]);
-    Client tv(uint16_t(std::stoi(argv[4])), c.device, c.secret, kBasic);
+    Client tv(uint16_t(std::stoi(argv[4])), c.secret, kBasic);
     tv.api("profile.list");
     std::cout << tv.hello.at("lookup").get<std::string>() << " " << tv.hello.at("record").get<std::string>() << "\n";
     return 0;
@@ -79,6 +79,15 @@ int main(int argc, char** argv) try {
   CHECK(post("/v1/register", makeRegistration(id, lookup, now + 100000, sealRecord(key, where))).first == 400);
   where[0]["host"] = "198.51.100.9";
   CHECK(post("/v1/register", makeRegistration(id, lookup, now, sealRecord(key, where))).first == 200 && openRecord(key, find(lookup)) == where);
+  {  // a record can move to another key, once, and only by its owner's word
+    auto own = recordIdentity(randomBytes(32), lookup), thief = registrationIdentity(randomBytes(32));
+    auto give = [&](const Identity& from, const Identity& to, uint64_t at) { return central.call("hand_over", makeHandOver(from, lookup, at, to)).first; };
+    CHECK(give(thief, thief, now + 1) == 409 && give(id, own, now) == 409);
+    auto forged = makeHandOver(id, lookup, now + 1, own); forged["to"] = makeHandOver(id, lookup, now + 1, thief)["to"]; CHECK(central.call("hand_over", forged).first == 403);
+    CHECK(give(id, own, now + 1) == 200 && give(id, thief, now + 2) == 409);
+    CHECK(post("/v1/register", makeRegistration(id, lookup, now + 5, sealRecord(key, where))).first == 409 && openRecord(key, find(lookup)) == where);
+    CHECK(post("/v1/register", makeRegistration(own, lookup, now - 80000, sealRecord(key, where))).first == 200);  // its own times start again
+  }
   try { openRecord(randomBytes(32), find(lookup)); CHECK(false); } catch (const Error&) { ++checks; }
   CHECK(post("/v1/register", Json::object()).first == 400 && post("/v1/locate", {{"lookup_id", "short"}}).first == 400);
   CHECK(post("/v1/metadata", {{"type", "film"}, {"title", "a"}, {"lookup_id", b64(lookup)}}).first == 400);      // the two jobs never mix

@@ -29,6 +29,10 @@ std::string textField(const Json& j, const char* k);
 Bytes binField(const Json& j, const char* k, size_t size);  // exactly this long
 uint64_t numberField(const Json& j, const char* k);
 Bytes padded(const Json& j);  // to a power of two, so that its length says little
+// The same for a picture or subtitles, whose exact size would show which title they belong to: the length in 4 bytes, the data, then zeros.
+constexpr size_t kLeastFile = 32 << 10, kFilePart = (1 << 20) - 4;  // most in one part. A shorter one is the last
+Bytes padFile(const Bytes& b);
+Bytes unpadFile(const Bytes& b);
 
 // `n` is the nonce for a full device. Basic ones have none, because every `aad` is different.
 Bytes sealAs(const std::string& alg, const Bytes& key, uint64_t n, const Bytes& aad, const Bytes& plain);
@@ -45,8 +49,10 @@ Bytes pairReplyAad(const Bytes& pair, uint64_t seq, uint64_t n);
 struct Credential { Bytes device, secret; };
 Credential fromOneTimeCode(const std::string& code);
 Bytes nextSecret(const Bytes& secret);                            // a basic device's, after each session starts
-// For a basic device, x is its nonce and ek is empty.
-Bytes startHash(const std::string& alg, const Bytes& device, const Bytes& x, const Bytes& ek);
+// For a basic device, x is its nonce and ek is empty. tag: how a device says which one it is. It is different every time, so that
+// someone who sees two sessions cannot tell that they are from the same device. Only the server can match it to one.
+Bytes startTag(const Bytes& secret, const Bytes& x);
+Bytes startHash(const std::string& alg, const Bytes& tag, const Bytes& x, const Bytes& ek);
 Bytes startKey(const std::string& alg, const Bytes& secret, const Bytes& start);
 struct SessionKeys { Bytes th, client, server, reply; };
 SessionKeys sessionKeys(const std::string& alg, const Bytes& secret, const Bytes& shared, const Bytes& start, const Bytes& sid, const Bytes& x, const Bytes& ct);

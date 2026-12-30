@@ -37,6 +37,7 @@ bool Caller::allowed(Services& s, const Profile& p, const std::string& item) {
   return true;
 }
 
+static Answer filePart(const Bytes& b, uint64_t from) { return {{}, padFile(Bytes(b.begin() + long(from), b.begin() + long(std::min<uint64_t>(b.size(), from + kFilePart))))}; }
 Answer answer(Services& s, Caller& who_, bool media, const std::string& method, const Json& params) {
   const bool sendsBytes = method == "media.read" || method == "artwork.read" || method == "subtitle.read" || method == "picture.read" || method == "stream.read";
   if (media != sendsBytes) throw Fault{"unknown_method", "unknown method"};
@@ -134,8 +135,7 @@ Answer answer(Services& s, Caller& who_, bool media, const std::string& method, 
     if (!who->unlimited() || !s.lookups) throw Fault{"not_allowed", "not allowed"};
     auto b = getPicture(s.lib, *s.lookups, p.at("image"));
     if (!b || off > b->size()) throw Fault{"not_found", "not found"};
-    auto end = std::min<uint64_t>(b->size(), off + kMaxRead);
-    return Answer{{}, Bytes(b->begin() + long(off), b->begin() + long(end))};
+    return filePart(*b, off);
   } else if (method == "artwork.read" || method == "subtitle.read") {
     auto& p = params;
     auto item = p.at("item").get<std::string>();
@@ -145,8 +145,7 @@ Answer answer(Services& s, Caller& who_, bool media, const std::string& method, 
     if (method == "subtitle.read") b = s.lib.subtitle(item, p.at("index").get<size_t>());
     else if (auto a = s.lib.artwork(item, p.value("show", false))) b = std::move(a->second);
     if (!b || off > b->size()) throw Fault{"not_found", "not found"};
-    auto end = std::min<uint64_t>(b->size(), off + kMaxRead);  // a short or empty reply means the end
-    return Answer{{}, Bytes(b->begin() + long(off), b->begin() + long(end))};
+    return filePart(*b, off);
   }
   else if (method == "media.read") {
     auto& p = params;

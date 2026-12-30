@@ -133,7 +133,7 @@ The two jobs share a program and database but no data: they use separate tables 
 
 ### Storage
 
-- The production service keeps its data in PostgreSQL **[decided]**. Connection details, including the password, are in an owner-only settings file on its machine, never in the code or logs.
+- The production service keeps its data in PostgreSQL **[decided]**. What was looked up is stored under keyed hashes, whether it was found or not, and stored answers are encrypted. The key is in a file on the service's machine and not in the database. Times are kept to the day. `titles` and `posters` stay readable, so that the database can be searched by IMDb number **[decided]**. Connection details, including the password, are in an owner-only settings file on its machine, never in the code or logs.
 - A database on another machine must be reached over TLS with its certificate checked. The service refuses to start otherwise. The link is post-quantum if the database server supports it, which needs OpenSSL 3.5 or later there.
 - If the database goes away, the service answers with an error and reconnects by itself.
 - SQLite remains for tests and for people who run a small service of their own.
@@ -141,7 +141,7 @@ The two jobs share a program and database but no data: they use separate tables 
 ### Addresses
 
 - Self-hostable **[decided]**. The address is configurable on both server and client.
-- Stores only: `lookup_id`, encrypted address record, a fingerprint of the server's signing key, last update time. The signing key is made only for this, so the service never sees a server's real identity.
+- Stores only: `lookup_id`, encrypted address record, a fingerprint of the server's signing key, last update time. Each record has a signing key made only for it, so the service never sees a server's real identity and cannot match two records of one server.
 - The address record holds public and local addresses and the port, padded to a fixed size.
 - The first registration for a `lookup_id` records a signing key; later updates must be signed by it. A server reinstalled with the same email and code must wait for the old record to expire, or make a new code.
 - Servers update on address change and periodically. Stale records expire after 30 days **[proposed]**.
@@ -238,7 +238,7 @@ Licence, read 2026-12-28: OMDb's home page licenses its content under CC BY-NC 4
 | Metadata cache operator (the project) | Server IP and each title looked up, while handling the request, if enabled | Email, code, account, file names, who is watching, profiles |
 | OMDb, TVmaze, Wikimedia and DeepSeek | Titles the cache has not already stored, and the cache's own IP | Which server or household asked |
 
-The same service handles addresses and metadata. Not linking or logging them is a promise, not a technical guarantee: an operator who recorded IP addresses could link a household's registration to the titles it looks up. Hosting your own, or using an outbound proxy, avoids relying on it. The message encryption protects against recording traffic now and decrypting it later. The service's key is vouched for only by its HTTPS certificate, so it does not protect against someone who controls the web server and actively swaps the key.
+The same service handles addresses and metadata. Not linking or logging them is a promise, not a technical guarantee: an operator who recorded IP addresses could link a household's registration to the titles it looks up. Hosting your own, using an outbound proxy, or a relay run by another organisation avoids relying on it. The relay is built (`--relay`), but nobody runs one yet. The message encryption protects against recording traffic now and decrypting it later. The service's key is vouched for only by its HTTPS certificate, so it does not protect against someone who controls the web server and actively swaps the key.
 
 The directory cannot *read* the encrypted record, but it necessarily sees the IP of whatever connects to it. The no-logs rule is a promise, not a technical guarantee. Self-hosting or an outbound proxy avoids relying on it.
 
@@ -255,7 +255,7 @@ C++20, CMake, SQLite, OpenSSL and Asio. FFmpeg runs as a separate process, which
 - A series can be split between folders and drives. Zest shows it as one, even when the spelling differs or only one of the folders gives the year.
 - Folder watching plus scheduled rescans.
 - Home video libraries are never looked up online **[decided]**.
-- Media folders are only ever read, unless converting is switched on for a library **[decided]**. Files are never moved.
+- Media folders are only ever read, unless converting is switched on for a library **[decided]**. Files are never moved. The one other thing written there is what someone uploads, below.
 
 ### Working out titles
 
@@ -315,7 +315,7 @@ Built, but not for public release until the privacy page describes it.
 - Age ratings and genres come from fixed lists, and shared posters are ones the service has offered, so nobody can put their own words or pictures in front of other people.
 - The app shows a switch with each correction, to keep that one on the server.
 - Nothing about personal videos is ever sent, including that a file is one.
-- Lookups send only the first part of a hash, and the server picks the match from the results.
+- Lookups send at most the first 5 characters of a hash, and the server picks the match from the results. The service says how many are useful: none while it knows few files, and one more each time a beginning would cover over 512.
 - Each choice is sent with a random-looking number made from a secret on the home server and the hash. It stops one server counting twice, and cannot link a server's choices to each other. Undoing a choice, or switching the setting off, takes it back.
 - A network has one say about each file a day, and a file at most 100, so nobody can outvote everyone else. The service knows the network only in memory.
 - One server's answer is enough to be suggested. The number of servers that agree is shown, and nothing is applied automatically.
@@ -327,6 +327,19 @@ Built, but not for public release until the privacy page describes it.
 - Tags such as "Complete Series", "S01-S04" and release details are dropped from series names, and a series found in a film library is treated as one.
 - An episode without a number is matched by its title against the series' full episode list, so `Firefly/Shindig.mp4` becomes season 1, episode 6. Only an exact match with one episode counts.
 - Descriptions stored inside MP4, M4V, MOV and MKV files (title, series, season, episode, year, summary, genre) fill gaps. They never overrule a name, an NFO file or a correction, because many are wrong or adverts.
+
+### Uploading [decided]
+
+The web admin can add videos to a library. What is dropped together is one video with its pictures, subtitles and NFO file, or several of those.
+
+- The name is read as the scanner would read it. If the library has online details on, the title and year are looked up, and an exact match is chosen. Everything can be corrected before anything is sent. A home video is never looked up.
+- A film goes in `Title (Year)/`. An episode goes in `Series/Season 01/Episode 01/` **[decided]**. A series that is already in the library keeps its own folder and its own way of naming seasons.
+- Everything takes the video's new name: the main picture `.jpg`, other pictures `-fanart.jpg` and so on, subtitles `.en.srt`, `.en.forced.srt` or `.pt-BR.srt`.
+- Only videos, JPEG and PNG pictures, SRT, VTT and ASS subtitles, and NFO files are accepted. Nothing is ever replaced.
+- Files arrive in pieces of 8 MiB. If the connection drops, sending carries on where it stopped while the page is open. The size of a big request is checked with the sign-in before any of it is read.
+- They wait in Zest's own folder. The converter's service, which has no network, puts them in place, and checks every name, type and folder again for itself. So the part of Zest that talks to the network still cannot write among the media. On a Mac one program does both.
+- New files and folders belong to whoever owns the folder they are put in. Links are never followed.
+- Uploads that stop part way are cleared after a day.
 
 ### Files beside the videos
 
@@ -388,7 +401,7 @@ Converting while someone watches is not planned. It would be needed for slow con
 - A password is mandatory, login attempts are rate-limited, and HTTPS uses a certificate generated by the server.
 - Host header checks and CSRF protection guard against malicious websites targeting the local network.
 
-Pages: setup, libraries, metadata matching, profiles, devices and approvals, settings, activity and log. Settings holds automatic approval, remote access, the private code and the admin password **[decided]**, and shows what is fixed when Zest starts. Converting is on the libraries page. Layout (milestone 3) gets its page when the feature exists.
+Pages: setup, libraries, adding videos, metadata matching, profiles, devices and approvals, settings, activity and log. Settings holds automatic approval, remote access, the private code and the admin password **[decided]**, and shows what is fixed when Zest starts. Converting is on the libraries page. Layout (milestone 3) gets its page when the feature exists.
 
 - Activity shows connected devices and the video each is being sent now. It does not show profiles' watched marks or resume points.
 - The log holds the latest 500 events since the server started, in memory only. It never names videos. It does show device names, folder paths and the home network addresses of admin sign-ins.
@@ -519,7 +532,7 @@ Status, 2026-12-29: GitHub Actions builds, tests and installs packages for Ubunt
 
 ## 16. Known limits
 
-[The security review of 2026-12-30](SECURITY-REVIEW.md) lists twelve findings. Three are fixed, and the rest are open.
+[The security review of 2026-12-30](SECURITY-REVIEW.md) lists twelve findings. All but one are fixed in the code. The other needs a relay run by another organisation. What remains of each is described there.
 
 Found in the review of 2026-12-28 and accepted for now:
 

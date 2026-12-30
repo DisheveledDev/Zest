@@ -94,11 +94,11 @@ def talk(alg, sid, k_c, k_s, seal=seal):
         "media_request": {"v": 2, "sid": b64(sid), "seq": 1, "payload": b64(seal(k_c, nonce(1), aad("zest/2 media", alg, sid, u64(1)), pad(want)))}, "media_request_opens_to": want,
         "media_reply_body": b64(u64(1) + seal(k_s, nonce(1), aad("zest/2 media reply", alg, sid, u64(1), u64(1)), video)), "media_reply_opens_to": video.decode()}
 e = exchange("session"); sid = fixed("session id", 16); first = {"places": [], "lookup": b64(lookup), "record": b64(record_key)}
-start = H("zest/2 start", FULL, device, e["x_c"], e["ek"]); k_start = expand(extract("zest/2 start", secret), b"zest/2 start" + start)
+tag = expand(secret, aad("zest/2 device tag", e["x_c"]), 16); start = H("zest/2 start", FULL, tag, e["x_c"], e["ek"]); k_start = expand(extract("zest/2 start", secret), b"zest/2 start" + start)
 th = H("zest/2 session transcript", start, sid, e["x_s"], e["ct"]); prk = extract(secret, e["secret"])
 k_c, k_s, k_r = (expand(prk, raw("zest/2 session " + x) + th) for x in ("client", "server", "reply"))
 out["session"] = {"device": b64(device), "device_secret": b64(secret),
-    "start": {"v": 2, "alg": FULL, "device": b64(device), "x": b64(e["x_c"]), "ek": b64(e["ek"]), "payload": b64(seal(k_start, ZERO, aad("zest/2 start", start), pad({})))},
+    "start": {"v": 2, "alg": FULL, "tag": b64(tag), "x": b64(e["x_c"]), "ek": b64(e["ek"]), "payload": b64(seal(k_start, ZERO, aad("zest/2 start", start), pad({})))},
     "start_reply": {"v": 2, "sid": b64(sid), "x": b64(e["x_s"]), "ct": b64(e["ct"]), "payload": b64(seal(k_r, ZERO, aad("zest/2 start reply", th), pad(first)))}, "start_reply_opens_to": first,
     "client_x25519_private": b64(e["x25519_private"]), "client_mlkem_seed": b64(e["mlkem_seed"]), "mlkem_secret_then_x25519_secret": b64(e["secret"]),
     "start_hash": b64(start), "start_key": b64(k_start), "transcript": b64(th), "client_key": b64(k_c), "server_key": b64(k_s), "reply_key": b64(k_r), **talk(FULL, sid, k_c, k_s)}
@@ -107,13 +107,13 @@ out["session"] = {"device": b64(device), "device_secret": b64(secret),
 typed = "K7MQ-2XRD-9TPA-HW4E-C6NV"; plain = typed.replace("-", "")
 first_secret = expand(extract("zest/2 one-time code", plain.encode()), "zest/2 secret"); dev = expand(extract("zest/2 one-time code", plain.encode()), "zest/2 device", 16)
 n_c, n_s, sid = fixed("basic nonce c"), fixed("basic nonce s"), fixed("basic session id", 16)
-start = H("zest/2 start", BASIC, dev, n_c, b""); k_start = expand(extract("zest/2 start", first_secret), b"zest/2 start" + start, 64)
+tag = expand(first_secret, aad("zest/2 device tag", n_c), 16); start = H("zest/2 start", BASIC, tag, n_c, b""); k_start = expand(extract("zest/2 start", first_secret), b"zest/2 start" + start, 64)
 th = H("zest/2 session transcript", start, sid, n_s, b""); prk = extract(first_secret, n_c + n_s)
 k_c, k_s, k_r = (expand(prk, raw("zest/2 session " + x) + th, 64) for x in ("client", "server", "reply"))
 fresh = fixed("basic fresh secret"); find, find_key = fixed("basic lookup"), fixed("basic record key")
 told = {"places": [], "lookup": b64(find), "record": b64(find_key), "device": b64(fixed("basic device number", 16)), "secret": b64(fresh)}
 out["basic"] = {"one_time_code": typed, "first_device": b64(dev), "first_secret": b64(first_secret),
-    "start": {"v": 2, "alg": BASIC, "device": b64(dev), "nonce": b64(n_c), "payload": b64(seal_basic(k_start, ZERO, aad("zest/2 start", start), pad({})))},
+    "start": {"v": 2, "alg": BASIC, "tag": b64(tag), "nonce": b64(n_c), "payload": b64(seal_basic(k_start, ZERO, aad("zest/2 start", start), pad({})))},
     "start_reply": {"v": 2, "sid": b64(sid), "nonce": b64(n_s), "payload": b64(seal_basic(k_r, ZERO, aad("zest/2 start reply", th), pad(told)))}, "start_reply_opens_to": told,
     "start_hash": b64(start), "start_key": b64(k_start), "transcript": b64(th), "client_key": b64(k_c), "server_key": b64(k_s), "reply_key": b64(k_r),
     "secret_after_the_next_session": b64(expand(fresh, "zest/2 next")), **talk(BASIC, sid, k_c, k_s, seal_basic)}
@@ -121,4 +121,5 @@ salt = fixed("basic record salt")
 record = salt + seal_basic(expand(find_key, b"zest/2 address" + salt, 64), ZERO, aad("zest/2 address"), places + b" " * (1000 - len(places)))
 assert len(record) == 1072
 out["basic_address"] = {"lookup_id": b64(find), "record_key": b64(find_key), "record": b64(record), "record_opens_to": json.loads(places)}
+some = fixed("a small picture", 40); out["padded_file"] = {"data": b64(some), "padded_size": 32768, "starts_with": b64(u32(len(some)) + some)}
 json.dump(out, sys.stdout, indent=1); print()

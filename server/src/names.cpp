@@ -173,6 +173,7 @@ bool isSeries(const fs::path& rel) try {
   for (const auto& d : rel.parent_path()) if (seasonFolder(d.string())) return true;
   return false;
 } catch (const std::regex_error&) { return false; }
+std::optional<int> seasonNumber(const std::string& folder) try { auto s = seasonFolder(folder); return s ? std::optional(s->number) : std::nullopt; } catch (const std::regex_error&) { return std::nullopt; }
 std::string withoutYear(const std::string& show, int64_t year) { auto y = " (" + std::to_string(year) + ")"; return year && show.ends_with(y) ? show.substr(0, show.size() - y.size()) : show; }
 std::string titleKey(const std::string& name) {
   static const std::string plain[]{"a","a","a","a","a","a","ae","c","e","e","e","e","i","i","i","i","d","n","o","o","o","o","o","","o","u","u","u","u","y","th","ss"};  // À to ß, then à to ÿ

@@ -237,7 +237,7 @@ int main() {
     { Catalog old(dir / "old.db"); old.addLibrary("TV", "tv", {(dir / "tv2").string()}); old.scan(); }
     sqlite3* db; sqlite3_open((dir / "old.db").c_str(), &db);
     CHECK(sqlite3_exec(db, "INSERT INTO online VALUES('film|kept|0', unixepoch(), '{\"title\":\"Kept\"}'), ('film|gone|0', unixepoch(), '')", nullptr, nullptr, nullptr) == SQLITE_OK);
-    CHECK(sqlite3_exec(db, "ALTER TABLE profile DROP COLUMN audio; ALTER TABLE profile DROP COLUMN subtitles; ALTER TABLE profile DROP COLUMN layout; ALTER TABLE item DROP COLUMN needs; ALTER TABLE library DROP COLUMN convert; DROP TABLE conversion; DROP TABLE frame; ALTER TABLE item DROP COLUMN tags; ALTER TABLE library DROP COLUMN suggest; ALTER TABLE library DROP COLUMN contribute; ALTER TABLE library DROP COLUMN ai; ALTER TABLE library DROP COLUMN asked; DROP TABLE picture; DROP TABLE poster; DROP TABLE show_poster; DROP TABLE sent; DROP TABLE edited; DROP TABLE edited_show; DROP TABLE own; ALTER TABLE item DROP COLUMN cover; ALTER TABLE item DROP COLUMN hash; ALTER TABLE item DROP COLUMN kind; ALTER TABLE item DROP COLUMN named; DROP TABLE file; DROP TABLE identity; ALTER TABLE item DROP COLUMN found_show; ALTER TABLE item DROP COLUMN found_year; ALTER TABLE item DROP COLUMN imdb; ALTER TABLE item DROP COLUMN last; ALTER TABLE subtitle DROP COLUMN kind; DROP TABLE progress; DROP TABLE profile_library; DROP TABLE profile; DROP TABLE show_match; ALTER TABLE item DROP COLUMN show_year; PRAGMA user_version = 2;", nullptr, nullptr, nullptr) == SQLITE_OK); sqlite3_close(db);
+    CHECK(sqlite3_exec(db, "ALTER TABLE profile DROP COLUMN audio; ALTER TABLE profile DROP COLUMN subtitles; ALTER TABLE profile DROP COLUMN layout; ALTER TABLE item DROP COLUMN needs; ALTER TABLE library DROP COLUMN convert; DROP TABLE conversion; DROP TABLE upload; DROP TABLE frame; ALTER TABLE item DROP COLUMN tags; ALTER TABLE library DROP COLUMN suggest; ALTER TABLE library DROP COLUMN contribute; ALTER TABLE library DROP COLUMN ai; ALTER TABLE library DROP COLUMN asked; DROP TABLE picture; DROP TABLE poster; DROP TABLE show_poster; DROP TABLE sent; DROP TABLE edited; DROP TABLE edited_show; DROP TABLE own; ALTER TABLE item DROP COLUMN cover; ALTER TABLE item DROP COLUMN hash; ALTER TABLE item DROP COLUMN kind; ALTER TABLE item DROP COLUMN named; DROP TABLE file; DROP TABLE identity; ALTER TABLE item DROP COLUMN found_show; ALTER TABLE item DROP COLUMN found_year; ALTER TABLE item DROP COLUMN imdb; ALTER TABLE item DROP COLUMN last; ALTER TABLE subtitle DROP COLUMN kind; DROP TABLE progress; DROP TABLE profile_library; DROP TABLE profile; DROP TABLE show_match; ALTER TABLE item DROP COLUMN show_year; PRAGMA user_version = 2;", nullptr, nullptr, nullptr) == SQLITE_OK); sqlite3_close(db);
     Catalog now(dir / "old.db"); CHECK(now.items(std::nullopt, true).size() == 4); now.scan();
     { sqlite3_stmt* q; sqlite3_open((dir / "old.db").c_str(), &db); sqlite3_prepare_v2(db, "SELECT count(*), max(checked), max(data) FROM online", -1, &q, nullptr); CHECK(sqlite3_step(q) == SQLITE_ROW && sqlite3_column_int(q, 0) == 1 && sqlite3_column_int(q, 1) == 0 && std::string(reinterpret_cast<const char*>(sqlite3_column_text(q, 2))) == R"({"title":"Kept"})"); sqlite3_finalize(q); sqlite3_close(db); }  // old details stay until newer ones arrive
     int years = 0; for (auto& i : now.items(std::nullopt, true)) years += i["show_year"] == 2002;
@@ -647,8 +647,8 @@ int main() {
       for (auto path : {"/v2/pair", "/v2/session", "/v2/message", "/v2/media", "/", "/v1/key", "/v2/../etc"}) for (auto body : {"", "{}", "[]", "null", "{\"v\":2}", "{\"v\":1}", "\xff\xfe", "{\"v\":2,\"sid\":5,\"seq\":-1,\"payload\":{}}"}) CHECK(post(path, body));
       CHECK(raw("GET / HTTP/1.1\r\n\r\n") && raw("nonsense\r\n\r\n") && raw("POST /v2/pair HTTP/1.1\r\n\r\n") && raw("POST /v2/pair HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n")
         && raw("POST /v2/pair HTTP/1.1\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\n{}") && raw("POST /v2/pair HTTP/1.1\r\nContent-Length: +2\r\n\r\n{}") && raw("POST /v2/pair HTTP/1.1\r\nContent-Length: 65537\r\n\r\n") && raw("POST /v2/pair HTTP/1.1\r\nX: " + std::string(9000, 'x')));
-      Wire w(port); w.send("OPTIONS /v2/message HTTP/1.1\r\nOrigin: null\r\n\r\n"); auto g = w.get(); CHECK(g.status == 204 && g.head.find("Access-Control-Allow-Origin: *") != g.head.npos && g.head.find("Connection: close") != g.head.npos);
-      CHECK(refused([&] { Client(port, randomBytes(16), randomBytes(32)); }) && refused([&] { Client(port, randomBytes(16), randomBytes(32), kBasic); }) && logged("device_refused"));
+      Wire w(port); w.send("OPTIONS /v2/message HTTP/1.1\r\nOrigin: null\r\nUser-Agent: Mozilla/5.0 (Web0S; Linux/SmartTV)\r\n\r\n"); auto g = w.get(); CHECK(g.status == 204 && g.head.find("Access-Control-Allow-Origin: *") != g.head.npos && g.head.find("Connection: close") != g.head.npos);
+      CHECK(refused([&] { Client(port, randomBytes(32)); }) && refused([&] { Client(port, randomBytes(32), kBasic); }) && logged("device_refused"));
     }
     CHECK(refused([&] { Pairer(port, randomBytes(32)).prove("x"); }) && logged("pair_failed") && sv.devices().empty());
     { Pairer p(port, pairing); p.nonce_ = randomBytes(32); CHECK(refused([&] { p.prove("x"); }) && sv.devices().empty()); }  // not the number it promised, which is how someone in the middle would search for a match
@@ -661,9 +661,16 @@ int main() {
     auto yes = later.get();
     CHECK(yes["status"] == "approved" && yes["alone"] == false && logged("device_paired") && binField(yes, "lookup", 32) == lookup && p.step({{"do", "wait"}})["secret"] == yes["secret"]);
     auto device = binField(yes, "device", 16), secret = binField(yes, "secret", 32);
-    { std::ifstream f(dir / "live/devices.json"); std::stringstream b; b << f.rdbuf(); CHECK(b.str().find(b64(secret)) == std::string::npos && b.str().find(id) != std::string::npos && sv.secrets(id)->second.secret == secret); }  // never on disk as it is
-    CHECK(refused([&] { Client(port, device, randomBytes(32)); }) && refused([&] { Client(port, device, secret, kBasic); }) && sv.devices()[0].fresh);  // a full device cannot be talked down
-    auto live = std::make_unique<Client>(port, device, secret);
+    { std::ifstream f(dir / "live/devices.json"); std::stringstream b; b << f.rdbuf(); CHECK(b.str().find(b64(secret)) == std::string::npos && b.str().find(id) != std::string::npos && sv.called(kAlg, startTag(secret, bytes("x")), bytes("x"))->second.secret == secret && !sv.called(kBasic, startTag(secret, bytes("x")), bytes("x"))); }  // never on disk as it is
+    CHECK(refused([&] { Client(port, randomBytes(32)); }) && refused([&] { Client(port, secret, kBasic); }) && sv.devices()[0].fresh);  // a full device cannot be talked down
+    auto live = std::make_unique<Client>(port, secret);
+    CHECK(Client(port, secret).first["tag"] != live->first["tag"] && live->first.dump().find(b64(device)) == std::string::npos);  // nothing says that two sessions are the same device's
+    {  // web pages are refused, even ones that hide where they are from, unless they are the app on an LG TV
+      auto from = [&](const std::string& head, const std::string& how = "POST") { Wire w(port); auto body = Json(live->first).dump(); w.send(how + " /v2/session HTTP/1.1\r\nHost: x\r\n" + head + "Content-Length: " + std::to_string(how == "POST" ? body.size() : 0) + "\r\n\r\n" + (how == "POST" ? body : "")); return w.get().status; };
+      const std::string tv = "User-Agent: Mozilla/5.0 (Web0S; Linux/SmartTV) AppleWebKit/537.36\r\n";
+      CHECK(from("Origin: https://example.com\r\n", "OPTIONS") == 403 && from("Origin: http://example.com\r\n" + tv, "OPTIONS") == 403 && from("Origin: null\r\n", "OPTIONS") == 403);
+      CHECK(from("Origin: null\r\n" + tv, "OPTIONS") == 204 && from("Origin: file://\r\n" + tv, "OPTIONS") == 204);
+    }
     CHECK(binField(live->hello, "lookup", 32) == lookup && live->hello["places"].empty() && activity().devices().empty() && sv.devices()[0].fresh);
     live->api("library.list"); CHECK(activity().devices().count(id) && activity().devices()[id].items.empty() && !sv.devices()[0].fresh);
     CHECK(live->media("media.read", {{"item", item}, {"offset", 0}, {"length", 4}}) == "0123" && activity().devices()[id].items == std::vector<std::string>{item});
@@ -684,28 +691,28 @@ int main() {
       CHECK(live->wire().post("/v2/message", big(s + 1902)).status == 200 && Wire(port).post("/v2/message", big(s + 1903)).status == 403);  // only a connection that has proved itself may send this much
     }
     {  // A start message copied by someone listening gets them nothing, and pushes nobody out
-      Client waiting(port, device, secret);  // started, and about to send its first message
+      Client waiting(port, secret);  // started, and about to send its first message
       for (int i = 0; i < 12; ++i) CHECK(Wire(port).post("/v2/session", live->first).status == 403 && Wire(port).post("/v2/session", waiting.first).status == 403);
       CHECK(live->api("library.list").contains("result") && waiting.api("library.list").contains("result"));
-      std::vector<std::unique_ptr<Client>> more; for (int i = 0; i < 8; ++i) { more.push_back(std::make_unique<Client>(port, device, secret)); more.back()->api("library.list"); }
+      std::vector<std::unique_ptr<Client>> more; for (int i = 0; i < 8; ++i) { more.push_back(std::make_unique<Client>(port, secret)); more.back()->api("library.list"); }
       live->reconnect(); CHECK(refused([&] { live->api("library.list"); }) && more[7]->api("library.list").contains("result"));  // the ninth session ends the oldest
       live = std::move(more[7]);
     }
     {  // A TV with a one-time code
       auto code = sv.addCode("Bedroom TV"); auto c = fromOneTimeCode(code); CHECK(code.size() == 24 && sv.devices().size() == 2 && sv.devices()[1].status == "code" && !sv.approve(hex(c.device), msg));
-      CHECK(refused([&] { Client(port, c.device, c.secret); }) && refused([&] { Client(port, c.device, randomBytes(32), kBasic); }));
-      Client lost(port, c.device, c.secret, kBasic), tv(port, c.device, c.secret, kBasic);  // the first reply went missing
+      CHECK(refused([&] { Client(port, c.secret); }) && refused([&] { Client(port, randomBytes(32), kBasic); }));
+      Client lost(port, c.secret, kBasic), tv(port, c.secret, kBasic);  // the first reply went missing
       CHECK(lost.hello["secret"] == tv.hello["secret"] && lost.hello["device"] == tv.hello["device"] && binField(tv.hello, "lookup", 32) != lookup && sv.devices()[1].status == "code");
       auto d = binField(tv.hello, "device", 16), one = binField(tv.hello, "secret", 32);
       CHECK(tv.api("library.list")["result"]["items"].size() == 1 && tv.media("media.read", {{"item", item}, {"offset", 6}, {"length", 9}}) == "6789" && sv.devices()[1].id == hex(d) && sv.devices()[1].status == "approved");
-      CHECK(refused([&] { Client(port, c.device, c.secret, kBasic); }));  // the code is used up
+      CHECK(refused([&] { Client(port, c.secret, kBasic); }));  // the code is used up
       CHECK(Wire(port).post("/v2/session", tv.first).status == 403);
-      Client second(port, d, one, kBasic); CHECK(!second.hello.contains("secret")); auto two = nextSecret(one);
-      Client moved(port, d, two, kBasic); moved.api("library.list");  // its first message was lost, but it had moved on already
-      CHECK(refused([&] { Client(port, d, one, kBasic); })); Client third(port, d, nextSecret(two), kBasic); third.api("library.list"); CHECK(refused([&] { Client(port, d, one, kBasic); }) && refused([&] { Client(port, d, two, kBasic); }));
+      Client second(port, one, kBasic); CHECK(!second.hello.contains("secret")); auto two = nextSecret(one);
+      Client moved(port, two, kBasic); moved.api("library.list");  // its first message was lost, but it had moved on already
+      CHECK(refused([&] { Client(port, one, kBasic); })); Client third(port, nextSecret(two), kBasic); third.api("library.list"); CHECK(refused([&] { Client(port, one, kBasic); }) && refused([&] { Client(port, two, kBasic); }));
       {  // It saved its new number and secret, and then its first message was lost
-        auto k = fromOneTimeCode(sv.addCode("Kitchen TV")); Client a(port, k.device, k.secret, kBasic); auto n = binField(a.hello, "device", 16), s = binField(a.hello, "secret", 32);
-        Client b(port, n, s, kBasic); CHECK(b.api("library.list").contains("result")); sv.remove(hex(n), msg); CHECK(refused([&] { b.api("library.list"); }));
+        auto k = fromOneTimeCode(sv.addCode("Kitchen TV")); Client a(port, k.secret, kBasic); auto n = binField(a.hello, "device", 16), s = binField(a.hello, "secret", 32);
+        Client b(port, s, kBasic); CHECK(b.api("library.list").contains("result")); sv.remove(hex(n), msg); CHECK(refused([&] { b.api("library.list"); }));
       }
       sv.remove(hex(d), msg); CHECK(refused([&] { third.api("library.list"); }) && sv.devices().size() == 1);
       for (int i = 0; i < 5; ++i) sv.addCode("x"); CHECK(sv.addCode("x").empty()); for (auto& x : sv.devices()) if (x.status == "code") sv.remove(x.id, msg);
@@ -726,7 +733,7 @@ int main() {
       auto old = path; for (int i = 0; i < 3; ++i) live->api("stream.link", {{"item", film}}); CHECK(get(old + "/0/0.mp4").status == 403);  // three at a time
       std::string last = live->api("stream.link", {{"item", film}})["result"]["path"]; CHECK(get(last + "/0/0.mp4").status == 200);
       auto me = *lib.profile(1), tight = me; tight.restricted = true; lib.saveProfile(tight, std::nullopt); CHECK(get(last + "/0/0.mp4").status == 403); lib.saveProfile(me, std::nullopt); CHECK(get(last + "/0/0.mp4").status == 200);  // new limits stop it at once
-      Client brief(port, device, secret); std::string gone = brief.api("stream.link", {{"item", film}})["result"]["path"]; CHECK(get(gone + "/0/0.mp4").status == 200);
+      Client brief(port, secret); std::string gone = brief.api("stream.link", {{"item", film}})["result"]["path"]; CHECK(get(gone + "/0/0.mp4").status == 200);
       fs::remove(dir / "live films/Pieces.mkv"); lib.scan(); CHECK(part(0, 0, 0, 1) == "not_found");
     }
     // Profiles: once there are two, nothing works until one is chosen, and its limits hold whatever is asked for.
@@ -770,14 +777,14 @@ int main() {
     CHECK(!sv.letIn() && !sv.devices()[0].alone); sv.setLetIn(true);
     CHECK(refused([&] { Pairer(port, randomBytes(32)).prove("x"); }) && sv.devices().size() == 1);
     { Pairer t(port, pairing); auto one = t.prove("Tablet"), two = t.step({{"do", "wait"}}); CHECK(one["status"] == "pending" && two["status"] == "approved" && two["alone"] == true && sv.devices().size() == 2 && sv.devices()[1].alone && logged("device_let_in"));
-      t.step({{"do", "forget"}}); CHECK(sv.devices().size() == 1 && logged("device_unconfirmed") && refused([&] { Client(port, binField(two, "device", 16), binField(two, "secret", 32)); })); }  // the person said the numbers differed
+      t.step({{"do", "forget"}}); CHECK(sv.devices().size() == 1 && logged("device_unconfirmed") && refused([&] { Client(port, binField(two, "secret", 32)); })); }  // the person said the numbers differed
     sv.setLetIn(false);
     { std::vector<std::unique_ptr<Pairer>> wait; for (int i = 0; i < 5; ++i) { wait.push_back(std::make_unique<Pairer>(port, pairing)); CHECK(wait.back()->prove("x")["status"] == "pending"); } CHECK(Pairer(port, pairing).prove("x")["status"] == "denied");
       sv.remove(sv.devices()[1].id, msg); CHECK(wait[0]->step({{"do", "wait"}})["status"] == "denied"); while (sv.devices().size() > 1) sv.remove(sv.devices()[1].id, msg); }
     { std::vector<std::unique_ptr<Pairer>> open; for (int i = 0; i < 4; ++i) open.push_back(std::make_unique<Pairer>(port, randomBytes(32)));  // sent all at once, guesses still count one by one
       int no403 = 0, no429 = 0; for (auto& o : open) try { o->prove("x"); } catch (const Refusal& e) { ++(e.status == 429 ? no429 : no403); }
       CHECK(no403 == 2 && no429 == 2 && refused([&] { Pairer(port, pairing); }, 429) && logged("pair_limited") && live->api("profile.list").contains("result")); }  // 5 in all with those above, and paired devices carry on
-    sv.remove(id, msg); CHECK(refused([&] { live->api("profile.list"); })); live->reconnect(); CHECK(refused([&] { live->api("profile.list"); }) && refused([&] { Client(port, device, secret); }));
+    sv.remove(id, msg); CHECK(refused([&] { live->api("profile.list"); })); live->reconnect(); CHECK(refused([&] { live->api("profile.list"); }) && refused([&] { Client(port, secret); }));
     for (int i = 0; i < 100 && !activity().devices().empty(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(30));
     CHECK(activity().devices().empty());
     {  // Servers set up before this version: their keys stay, and their devices pair again

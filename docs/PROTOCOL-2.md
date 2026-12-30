@@ -30,7 +30,7 @@ Made on 2026-12-30.
 
 | Attacker | Gets | Does not get |
 |---|---|---|
-| Watches or records the network | Addresses, times, sizes, and which requests come from the same device | Titles, video, email, code. Guessing the code later does not help |
+| Watches or records the network | Addresses, times, sizes, and which requests belong to one session | Titles, video, email, code. Guessing the code later does not help |
 | Knows the email and guesses codes over the internet | One guess for each attempt, a few an hour at the home server. If remote access is on, 30 an hour from each address at the registration service too. A right guess shows the server's address and lets a device ask for approval | Titles or video, until someone approves the device. If approval is automatic, a right guess gets in |
 | Pretends to be the server while someone is pairing at home | A way to test guesses of the code offline | The device, unless it finds the code at once **and** the person confirms a number that does not match |
 | Steals the registration service's database | Can test guesses offline for an email it knows. An easy code then gives away the server's address. A Roku's record cannot be guessed | Anything on the server |
@@ -81,11 +81,12 @@ HTTP/1.1 on TCP port 42420. The addresses are plain `http://`, because the messa
 | `POST /v2/media` | Video, posters and subtitles, answered in encrypted bytes |
 
 - **The home server answers for itself.** There is no reverse proxy in front of it, at home or from outside, so it does what a proxy would: it gives a request 10 seconds to arrive, closes connections idle for 15 seconds, and allows 128 at once and 24 from one address, at home and outside each. From outside, only 64 at once may be waiting to prove themselves, 8 of them from one address. A connection that has proved nothing is closed after 6 requests, or after one `OPTIONS`. Once a message has opened on a connection, or it has asked for a piece of video with a valid link, it gets 60 seconds for a request and 120 idle. It counts by the address of the connection itself and ignores headers such as `X-Forwarded-For`, which anyone can write.
-- The body is always JSON. The device number is in the body rather than a header, so that a web-based TV need not ask permission before each request.
+- The body is always JSON. What says who is asking is in the body rather than a header, so that a web-based TV need not ask permission before each request.
 - `Content-Length` is required, and chunked requests are refused. Headers may be 8 KiB. Bodies may be 64 KiB, or 2 MiB **on a connection where a message has already opened**, so that a stranger cannot make the server hold more. An app with something large to send makes a small request first on a new connection.
 - A device may keep connections open and use up to 6 at once.
 - `Access-Control-Allow-Origin: *` is sent, because a web-based TV needs it. It is safe here: there are no cookies, and a web page without a secret can do nothing.
-- Nothing reads `Host`, `Origin` or cookies.
+- Requests with an `Origin` that is a website, `http://` or `https://`, are refused, so that a page open in a browser at home cannot use up pairing attempts. Any other `Origin` is accepted only from a browser that says it is an LG TV, since the LG app is opened from a file. This stops an ordinary browser. It does not stop a program, or a page opened in the TV's own browser.
+- Nothing reads `Host` or cookies.
 
 ### Refusals
 
@@ -204,11 +205,12 @@ A session starts with one request and lasts until 30 minutes without use, or 24 
 
 ### Full
 
-Request: `{v: 2, alg, device, x, ek, payload}`, with a new X25519 and ML-KEM-768 key each time.
+Request: `{v: 2, alg, tag, x, ek, payload}`, with a new X25519 and ML-KEM-768 key each time.
 Reply: `{v: 2, sid, x, ct, payload}`, with a random 16-byte `sid`.
 
 ```
-start   = H("zest/2 start", alg, device, x_c, ek)
+tag     = Expand(secret, A("zest/2 device tag", x_c)), 16 bytes
+start   = H("zest/2 start", alg, tag, x_c, ek)
 k_start = Expand(HKDF-Extract("zest/2 start", secret), "zest/2 start" || start)
 th      = H("zest/2 session transcript", start, sid, x_s, ct)
 prk     = HKDF-Extract(secret, mlkem_secret || x25519_secret)
@@ -217,6 +219,7 @@ k_s     = Expand(prk, "zest/2 session server" || th)
 k_r     = Expand(prk, "zest/2 session reply" || th)
 ```
 
+- `tag` says which device is asking, to the server alone. The server works it out for each device it knows and looks for the one that matches. It is different every time, so someone watching two networks cannot tell that one device used both. The device number is never sent after pairing.
 - The request's payload is `{}`, with key `k_start`, zero nonce and AAD `A("zest/2 start", start)`. The server checks it before doing anything slow.
 - The reply's payload has the server's current `places`, `lookup` and `record`. The last two change with the private code, so the device replaces what it had saved. Key `k_r`, zero nonce, AAD `A("zest/2 start reply", th)`. If it opens, this is the right server.
 - The session counts as started when the first message opens. A start request works once: the server remembers the last 4,096 `start` values of each device until it restarts, and refuses a repeat. So copying one gets an attacker nothing, and cannot push out the device's own sessions. A device that tries again makes a new one.
@@ -227,7 +230,7 @@ Both sides throw the exchange keys away at once. That is why a secret stolen lat
 
 As above, with these changes:
 
-- `nonce`, 32 random bytes, replaces `x`, `ek` and `ct` in both directions. In `start` and `th` it takes the place of `x`, and `ek` and `ct` are empty.
+- `nonce`, 32 random bytes, replaces `x`, `ek` and `ct` in both directions. In `tag`, `start` and `th` it takes the place of `x`, and `ek` and `ct` are empty.
 - `prk = HKDF-Extract(secret, nonce_c || nonce_s)`.
 - `k_start`, `k_c`, `k_s` and `k_r` are 64 bytes, and encrypt as described under Notation.
 - After each session starts, both sides replace the secret: `secret = Expand(secret, "zest/2 next")`. A new one in the reply is used instead, if there is one. The device saves it before its first message. Until that message opens the server accepts either, and gives the same answer if asked again, so nothing lost on the way can lock the device out. Then it deletes the old one.
@@ -247,6 +250,7 @@ Request to `/v2/message` or `/v2/media`: `{v: 2, sid, seq, payload}`. The payloa
 
 - A JSON reply is `{v: 2, seq, n, payload}`, opening to `{result}` or `{error: {code, message}}`.
 - A media reply is `u64 n || ciphertext`, with nothing in base64. If there is an error instead, the reply is JSON, encrypted as a message reply. `Content-Type` says which.
+- **Pictures and subtitles are padded.** The opened bytes of `artwork.read`, `subtitle.read` and `picture.read` are `u32 length || data || zeros`, up to the next power of two and at least 32 KiB, so that a size does not give a poster away. One reply holds up to 1,048,572 bytes of the file. Pieces of video are not padded: hiding their pattern would take far more data.
 - **`seq`** starts at 0 and goes up by one for each request, shared by both addresses. The server takes each number once, and accepts them out of order within the last 1,024, because requests travel on several connections.
 - **`n`** counts the server's replies in this session, so no two are ever encrypted alike.
 - The reply is tied to its request by `seq`. A reply moved to another request does not open.

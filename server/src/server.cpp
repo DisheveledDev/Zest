@@ -36,7 +36,7 @@ constexpr size_t kMaxHead = 8 << 10, kStrangerBody = 64 << 10, kMaxBody = 2 << 2
 constexpr int kMaxConnections = 128, kMaxEach = 24, kMaxWaiting = 64, kMaxWaitingEach = 8, kMaxUnproven = 6;
 constexpr size_t kMaxStarts = 4096, kPart = 1 << 20;
 
-struct Ask { std::string method, path; Bytes body; bool close = false; };
+struct Ask { std::string method, path, origin{}, agent{}; Bytes body; bool close = false; };
 struct Reply { int status = 200; Bytes body{}; const char* type = "application/json"; uint64_t size = 0; std::function<Bytes()> next{}; };  // next: gives a long body of this size part by part, so that a slow reader cannot make the server hold it all
 Reply json(const Json& j, int status = 200) { return {status, bytes(j.dump())}; }
 struct Refused {};  // the same answer whatever was wrong, so that it tells a stranger nothing
@@ -69,6 +69,8 @@ class Conn {
       auto k = lower(line.substr(0, c)), v = line.substr(c + 1);
       v.erase(0, v.find_first_not_of(" \t")); v.erase(v.find_last_not_of(" \t") + 1);
       if (k == "transfer-encoding") throw Refused{};
+      if (k == "origin") a.origin = lower(v);
+      if (k == "user-agent") a.agent = lower(v);
       if (k == "connection" && lower(v) == "close") a.close = true;
       if (k != "content-length") continue;
       if (size || v.empty() || v.size() > 7 || v.find_first_not_of("0123456789") != v.npos) throw Refused{};
@@ -227,6 +229,7 @@ class Desk {  // everything that lasts longer than one request
   Services& services() { return s_; }
 
   Reply handle(const Ask& a, const Address& from, bool out, bool& proven, const Conn& c) {
+    if (!welcome(a)) throw Refused{};
     if (a.method == "OPTIONS") return {204};
     if (a.method == "GET" && a.path.starts_with("/v2/hls/")) { auto r = piece(a.path.substr(8), out); proven = true; return r; }  // the link was given to a device that had proved itself
     if (a.method != "POST") throw Refused{};
@@ -238,6 +241,10 @@ class Desk {  // everything that lasts longer than one request
     throw Refused{};
   }
  private:
+  // A web page open in someone's browser at home counts as being at home, so it could use up the attempts at pairing. The LG app is the
+  // only web page that has any business here. It comes from a file on the TV, so it names no website. A website can hide its name, but
+  // not which browser it is in, so what remains is a page opened in an LG TV's own browser.
+  static bool welcome(const Ask& a) { return a.origin.empty() || (!a.origin.starts_with("http:") && !a.origin.starts_with("https:") && (a.agent.find("web0s") != a.agent.npos || a.agent.find("webos") != a.agent.npos)); }
   Services s_;
   std::mutex m_;
   std::map<Bytes, std::shared_ptr<Pairing>> pairings_;
@@ -345,10 +352,10 @@ class Desk {  // everything that lasts longer than one request
     const auto alg = textField(j, "alg");
     const bool basic = alg == kBasic;
     if (!basic && alg != kAlg) throw Refused{};
-    const auto device = binField(j, "device", 16), x = binField(j, basic ? "nonce" : "x", 32), ek = basic ? Bytes{} : binField(j, "ek", 1184), payload = unb64(textField(j, "payload"));
-    const auto hash = startHash(alg, device, x, ek);
-    auto found = s_.state.secrets(hex(device));
-    const bool good = found && found->first.alg == alg && (found->first.status == "approved" || found->first.status == "code");
+    const auto tag = binField(j, "tag", 16), x = binField(j, basic ? "nonce" : "x", 32), ek = basic ? Bytes{} : binField(j, "ek", 1184), payload = unb64(textField(j, "payload"));
+    const auto hash = startHash(alg, tag, x, ek);
+    auto found = s_.state.called(alg, tag, x);
+    const bool good = found && (found->first.status == "approved" || found->first.status == "code");
     auto opens = [&](const Bytes& secret) { try { parseObject(openAs(alg, startKey(alg, secret, hash), 0, lpJoin({bytes("zest/2 start"), hash}), payload)); return true; } catch (const std::exception&) { return false; } };
     // An unknown device is tried with a made-up key, so that it takes as long as one that is known. A basic one may already have moved on to its next secret.
     Bytes used = good ? found->second.secret : randomBytes(32), next = good && !found->second.next.empty() ? found->second.next : randomBytes(32);
@@ -356,7 +363,7 @@ class Desk {  // everything that lasts longer than one request
     if (!good || (!first && !second)) { activity().record("device_refused", Json::object(), true); throw Refused{}; }
     if (!first) used = next;
     State::Turn turn{found->first.id, {}, {}};
-    if (basic) turn = s_.state.turn(hex(device), used);  // the same answer however often it is asked
+    if (basic) turn = s_.state.turn(found->first.id, used);  // the same answer however often it is asked
     if (!useStart(turn.id, hash)) { activity().record("device_refused", Json::object(), true); throw Refused{}; }
     auto s = std::shared_ptr<Session>(new Session{randomBytes(16), alg, {}, used, out, Caller(turn.id, out)});
     Json hello{{"places", s_.remote.places()}};

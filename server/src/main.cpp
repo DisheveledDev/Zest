@@ -7,6 +7,7 @@
 #include <thread>
 #include "assets.hpp"
 #include "convert.hpp"
+#include "uploads.hpp"
 #include "server.hpp"
 #include "strength.hpp"
 using namespace zest;
@@ -21,6 +22,8 @@ const char* kUsage =
     "Usage: zestd [--data-dir DIR] COMMAND\n"
     "  run [--port N] [--admin-port N] [--local-only] [--admin-local-only] [--no-discovery] [--no-admin]\n"
     "      [--metadata-url URL] [--metadata-ca FILE] [--proxy HOST:PORT]   film and TV lookups, and remote access\n"
+    "      [--relay URL]                          film and TV lookups go through this relay, so that the service\n"
+    "                                             does not see your address with them\n"
     "      [--router ADDRESS]                     for remote access, if Zest cannot find the router\n"
     "                                             start the server; set it up in the web admin\n"
     "  setup --media DIR [--type films|tv|home] [--style words|number]\n"
@@ -67,7 +70,7 @@ int main(int argc, char** argv) try {
     auto& a = args[i];
     if (!a.starts_with("--")) { pos.push_back(a); continue; }
     if (a == "--local-only" || a == "--no-discovery" || a == "--no-admin" || a == "--admin-local-only" || a == "--convert" || a == "--test-outside") opt[a] = "1";
-    else if ((a == "--data-dir" || a == "--media" || a == "--style" || a == "--type" || a == "--port" || a == "--admin-port" || a == "--metadata-url" || a == "--metadata-ca" || a == "--proxy" || a == "--metadata-pause" || a == "--router" || a == "--ffmpeg" || a == "--ffprobe" || a == "--threads" || a == "--convert-pause") && i + 1 < args.size()) { opt[a] = args[i + 1]; ++i; }
+    else if ((a == "--data-dir" || a == "--media" || a == "--style" || a == "--type" || a == "--port" || a == "--admin-port" || a == "--metadata-url" || a == "--metadata-ca" || a == "--proxy" || a == "--relay" || a == "--metadata-pause" || a == "--router" || a == "--ffmpeg" || a == "--ffprobe" || a == "--threads" || a == "--convert-pause") && i + 1 < args.size()) { opt[a] = args[i + 1]; ++i; }
     else { std::cerr << kUsage; return 2; }
   }
   if (pos.size() == 1 && pos[0] == "version") { std::cout << "Zest " << kVersion << "\n"; return 0; }
@@ -107,16 +110,23 @@ int main(int argc, char** argv) try {
     const bool test = opt.count("--test-outside");  // treats this machine as somewhere outside
     if (opt.count("--metadata-url") && (!local || test)) away = Remote::Options{opt["--metadata-url"], opt["--metadata-ca"], opt["--proxy"], port("--port", "42420"), opt["--router"], test};
     auto& remote = *new Remote(state, away);
-    if (!opt.count("--no-admin")) serveAdmin(state, catalog, scanner, remote, port("--admin-port", "42421"), local || opt.count("--admin-local-only"), opt.count("--metadata-url"),
-      {{"version", kVersion}, {"port", port("--port", "42420")}, {"admin_port", port("--admin-port", "42421")}, {"admin_home", !local && !opt.count("--admin-local-only")}, {"discovery", !local && !opt.count("--no-discovery")}, {"service", get("--metadata-url", "")}});
-    if (opt.count("--convert")) std::thread([convert] { convertLoop(convert); }).detach();
     std::optional<LookupOptions> lookups;
     if (opt.count("--metadata-url")) {
-      LookupOptions o{opt["--metadata-url"], opt["--metadata-ca"], opt["--proxy"], std::stoi(get("--metadata-pause", "3000"))};
+      LookupOptions o{opt["--metadata-url"], opt["--metadata-ca"], opt["--proxy"], std::stoi(get("--metadata-pause", "3000")), opt["--relay"]};
       if (!o.url.starts_with("https://") || o.pauseMs < 1) throw Error("--metadata-url must start with https://");
+      if (!o.relay.empty() && !o.relay.starts_with("https://")) throw Error("--relay must start with https://");
       lookups = o;
       std::thread([&catalog, o] { lookupLoop(catalog, o); }).detach();
     }
+    if (!opt.count("--no-admin")) serveAdmin(state, catalog, scanner, remote, port("--admin-port", "42421"), local || opt.count("--admin-local-only"), lookups,
+      {{"version", kVersion}, {"port", port("--port", "42420")}, {"admin_port", port("--admin-port", "42421")}, {"admin_home", !local && !opt.count("--admin-local-only")}, {"discovery", !local && !opt.count("--no-discovery")}, {"service", get("--metadata-url", "")}});
+    if (opt.count("--convert")) std::thread([convert] { convertLoop(convert); }).detach();
+#ifdef __APPLE__
+    const bool files = true;  // one program does everything here
+#else
+    const bool files = opt.count("--convert");  // otherwise the converter's service does it, which may write among the media
+#endif
+    if (files) std::thread([convert] { fileLoop(convert.database, std::min(convert.pauseMs, 1000)); }).detach();
     if (!state.exists()) {
       if (opt.count("--no-admin")) throw Error("not set up yet: run 'zestd setup' first");
       std::cout << "Open the web admin to finish setting up." << std::endl;
@@ -125,6 +135,7 @@ int main(int argc, char** argv) try {
     return serve(state, catalog, remote, port("--port", "42420"), local, !opt.count("--no-discovery"), lookups, [&scanner] { scanner.soon(); });
   } else if (cmd == "convert") {
     std::signal(SIGPIPE, SIG_IGN);
+    std::thread([convert] { fileLoop(convert.database, std::min(convert.pauseMs, 1000)); }).detach();
     convertLoop(convert);
   } else if (cmd == "set-password") {
     auto p = ask("New web admin password: ", true);

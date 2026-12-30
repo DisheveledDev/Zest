@@ -117,7 +117,7 @@ function Connect() as string
         base = bases[n]
         n = n + 1
         secret = From64(z.saved.secret)
-        r = StartSession(base, From64(z.saved.device), secret)
+        r = StartSession(base, secret)
         if r.problem = invalid
             ' The next secret is saved before anything else is sent. Until then the server accepts either.
             h = r.hello
@@ -374,8 +374,12 @@ end sub
 sub GotPicture(o as object, c as object)
     z = m.z
     if o.problem = invalid
-        c.data.append(o.result)
-        if o.result.count() = 1048576 and c.data.count() < 12000000
+        part = Unpadded(o.result)
+        if part = invalid then o = { problem: "unreachable" }
+    end if
+    if o.problem = invalid
+        c.data.append(part)
+        if part.count() = 1048572 and c.data.count() < 12000000
             c.params.offset = c.data.count()
             Send("artwork.read", c.params, GotPicture, c, true)
             return
@@ -461,8 +465,13 @@ sub GotSubtitles(o as object, c as object)
         m.z.say({ id: c.id, problem: o.problem })
         return
     end if
-    c.data.append(o.result)
-    if o.result.count() = 1048576 and c.data.count() < 4000000 then
+    part = Unpadded(o.result)
+    if part = invalid then
+        m.z.say({ id: c.id, problem: "unreachable" })
+        return
+    end if
+    c.data.append(part)
+    if part.count() = 1048572 and c.data.count() < 4000000 then
         Send("subtitle.read", { item: c.item, index: c.index, offset: c.data.count() }, GotSubtitles, c, true)
         return
     end if

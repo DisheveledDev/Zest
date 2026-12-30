@@ -17,6 +17,7 @@
 namespace zest {
 using Clock = std::chrono::steady_clock;
 constexpr size_t kMaxHead = 16 << 10, kMaxBody = 64 << 10, kMaxFetch = 4 << 20;
+constexpr int kLongSeconds = 180;  // for a big request to arrive
 using SslPtr = std::unique_ptr<SSL, decltype(&SSL_free)>;
 
 std::string lower(std::string s) { for (auto& c : s) c = char(tolower(static_cast<unsigned char>(c))); return s; }
@@ -32,11 +33,11 @@ struct Io {  // HTTPS, or plain HTTP when a proxy on this machine handles HTTPS
   int read(char* b, size_t n) const { return ssl ? SSL_read(ssl, b, int(n)) : int(::recv(fd, b, n, 0)); }
   int write(const char* b, size_t n) const { return ssl ? SSL_write(ssl, b, int(n)) : int(::send(fd, b, n, 0)); }
 };
-static Request receive(const Io& io) {
+static Request receive(const Io& io, const std::function<size_t(const Request&)>& room, const std::function<void()>& longer) {
   std::string in;
   auto by = Clock::now() + std::chrono::seconds(20);
   auto more = [&] {
-    char b[8192];
+    char b[16384];
     int n = io.read(b, sizeof b);
     if (n <= 0 || Clock::now() > by) throw Error("closed");
     in.append(b, size_t(n));
@@ -62,9 +63,13 @@ static Request receive(const Io& io) {
   }
   if (r.headers.count("transfer-encoding")) throw Refuse{400, "bad_request"};
   if (auto l = r.headers.find("content-length"); l != r.headers.end()) {
-    if (l->second.empty() || l->second.size() > 6 || l->second.find_first_not_of("0123456789") != std::string::npos) throw Refuse{413, "bad_request"};
+    if (l->second.empty() || l->second.size() > 8 || l->second.find_first_not_of("0123456789") != std::string::npos) throw Refuse{413, "bad_request"};
     size_t n = std::stoul(l->second);
-    if (n > kMaxBody) throw Refuse{413, "bad_request"};
+    if (n > kMaxBody) {
+      if (!room || n > room(r)) throw Refuse{413, "bad_request"};
+      by = Clock::now() + std::chrono::seconds(kLongSeconds); longer();
+      in.reserve(end + 4 + n);
+    }
     while (in.size() < end + 4 + n) more();
     r.body = in.substr(end + 4, n);
   }
@@ -100,7 +105,7 @@ struct Connections {
 };
 }  // namespace
 
-void serveHttps(int fd, SSL_CTX* ctx, bool homeNetworkOnly, std::function<Response(const Request&)> handle, int most) {
+void serveHttps(int fd, SSL_CTX* ctx, bool homeNetworkOnly, std::function<Response(const Request&)> handle, int most, std::function<size_t(const Request&)> room) {
   auto open = std::make_shared<Connections>();
   std::thread([open] { for (;;) { std::this_thread::sleep_for(std::chrono::seconds(1)); open->end(); } }).detach();
   for (;;) {
@@ -120,7 +125,7 @@ void serveHttps(int fd, SSL_CTX* ctx, bool homeNetworkOnly, std::function<Respon
         auto refuse = [&](int status, const std::string& code) { reply(io, {status, "application/json", Json{{"error", code}}.dump(), ""}); };
         if (!ctx || (ssl && SSL_accept(ssl.get()) == 1)) {
           try {
-            auto r = receive(io);
+            auto r = receive(io, room, [&] { open->allow(c, kLongSeconds + 60); });
             open->allow(c, 120);
             r.peer = address;
             // Only a proxy on this machine can reach plain HTTP, and it always sets this header itself.
@@ -255,7 +260,7 @@ std::pair<int, Json> CentralClient::call(const std::string& what, const Json& bo
       key = key_;
     }
     auto q = sealRequest(key, {{"do", what}, {"body", body}});
-    auto r = fetch("POST", url_ + "/v1/message", q.envelope.dump(), options_);
+    auto r = fetch("POST", (relay_.empty() ? url_ : relay_) + "/v1/message", q.envelope.dump(), options_);
     if (r.status == 409 && !attempt) { std::lock_guard l(m_); if (key_ == key) key_ = Json(); continue; }  // the service has a new key
     if (r.status != 200) throw Error("service unavailable");
     auto e = parseJson(r.body);

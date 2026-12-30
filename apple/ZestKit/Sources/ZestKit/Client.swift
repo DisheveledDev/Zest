@@ -5,7 +5,7 @@ import Security
 /// What a paired device keeps. Stored only in this device's Keychain.
 public struct PairedServer: Codable, Sendable, Equatable, Identifiable {
     public var id: Data { device }
-    /// The number and secret the server gave this device. The secret is never sent.
+    /// The number and secret the server gave this device. Neither is sent.
     let device, secret: Data
     var keys: FindKeys
     var address: String?
@@ -249,7 +249,7 @@ public actor ZestClient {
     /// Tries every place from every source at the same time, and keeps the first connection to the right server.
     private static func first(_ sources: [@Sendable () async -> [NWEndpoint]], _ s: PairedServer, _ mobile: Bool) async throws -> Session {
         @Sendable func one(_ e: NWEndpoint) async -> Result<Session, Error> {
-            do { return .success(try await Session.start(e, device: s.device, secret: s.secret, mobile: mobile)) } catch { return .failure(error) }
+            do { return .success(try await Session.start(e, secret: s.secret, mobile: mobile)) } catch { return .failure(error) }
         }
         @Sendable func best(_ jobs: [@Sendable () async -> Result<Session, Error>]) async -> Result<Session, Error> {
             await withTaskGroup(of: Result<Session, Error>.self) { g in

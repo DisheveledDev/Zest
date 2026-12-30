@@ -86,7 +86,8 @@ import XCTest
             // The tab behind the sheet has the same name, and cannot be tapped
             let named = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@ AND (elementType == %d OR elementType == %d)", choice, XCUIElement.ElementType.button.rawValue, XCUIElement.ElementType.staticText.rawValue))
             let c = { named.allElementsBoundByIndex.last { $0.isHittable } }
-            for _ in 0..<6 where c() == nil { app.swipeUp() }
+            // A swipe would throw a short list on an iPad straight past it
+            for _ in 0..<15 where c() == nil { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.62)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)), withVelocity: .slow, thenHoldForDuration: 0.2) }
             try XCTUnwrap(c()).tap()
             XCTAssert(app.buttons["layout"].waitForExistence(timeout: 5))
         }

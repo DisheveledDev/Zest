@@ -9,9 +9,12 @@ Json openRecord(const Bytes& recordKey, const Bytes& record);
 Bytes sealRecordBasic(const Bytes& recordKey, const Json& addresses);
 Json openRecordBasic(const Bytes& recordKey, const Bytes& record);
 Identity recordIdentity(const Bytes& serverEdSeed, const Bytes& lookup);
-// Signing keys used only here, so the service never sees the server's real identity.
+// Every record is signed with a key of its own, so that nothing kept shows which ones belong to the same server.
+// The key below signed all of a server's own records until version 0.1.4. It is only used to hand them over.
 Identity registrationIdentity(const Bytes& serverEdSeed);
 Bytes registrationMessage(const Bytes& lookup, uint64_t time, const Bytes& record);
+Bytes handOverMessage(const Bytes& lookup, uint64_t time, const Bytes& to);
+Json makeHandOver(const Identity& id, const Bytes& lookup, uint64_t time, const Identity& next);
 Json makeRegistration(const Identity& id, const Bytes& lookup, uint64_t time, const Bytes& record);
 
 // Encryption of each message to the central service, inside HTTPS. Web servers in between see neither

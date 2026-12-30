@@ -1,5 +1,6 @@
 #include "convert.hpp"
 #include "embedded.hpp"
+#include "files.hpp"
 #include "sql.hpp"
 #include <fcntl.h>
 #include <poll.h>
@@ -28,13 +29,6 @@
 namespace zest {
 namespace {
 using Clock = std::chrono::steady_clock;
-struct Fd {
-  int n = -1;
-  explicit Fd(int f = -1) : n(f) {}
-  ~Fd() { shut(); }
-  Fd(const Fd&) = delete;
-  void shut() { if (n >= 0) ::close(n); n = -1; }
-};
 struct Result { int code = -1; std::string out; bool stopped = false, stuck = false; };
 
 // Runs a program with nothing but its own output, `in` as file 3 and `made` as file 4.
@@ -212,20 +206,7 @@ class Work {
     std::error_code ec;
     auto real = fs::canonical(fs::path(j.root) / fs::path(j.rel).parent_path(), ec);
     if (ec || (real != fs::path(j.root) && !real.string().starts_with(j.root + "/"))) return -1;
-    // No links at all on the way there, in case one was put in its path just now.
-#ifdef __linux__
-    // One step at a time: openat2 could do it at once, but systemd turns that off for services that may not make setuid files.
-    int at = ::open("/", O_PATH | O_DIRECTORY | O_CLOEXEC);
-    auto parts = real.relative_path();
-    for (auto i = parts.begin(); i != parts.end() && at >= 0; ++i) {
-      int next = ::openat(at, i->c_str(), (std::next(i) == parts.end() ? O_RDONLY : O_PATH) | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-      ::close(at);
-      at = next;
-    }
-    return at;
-#else
-    return ::open(real.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC);
-#endif
+    return openFolder(real);  // in case a link was put in its path just now
   }
 
   void convert(const Job& j) {
@@ -380,6 +361,22 @@ class Work {
 };
 }  // namespace
 
+int openFolder(const fs::path& real) {
+#ifdef __linux__
+  // One step at a time: openat2 could do it at once, but systemd turns that off for services that may not make setuid files.
+  int at = ::open("/", O_PATH | O_DIRECTORY | O_CLOEXEC);
+  auto parts = real.relative_path();
+  for (auto i = parts.begin(); i != parts.end() && at >= 0; ++i) {
+    int next = ::openat(at, i->c_str(), (std::next(i) == parts.end() ? O_RDONLY : O_PATH) | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    int why = errno;
+    ::close(at);
+    at = next; errno = why;
+  }
+  return at;
+#else
+  return ::open(real.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC);
+#endif
+}
 ConvertPlan planConversion(const Json& probe, int threads) {
   ConvertPlan p;
   int videos = 0;

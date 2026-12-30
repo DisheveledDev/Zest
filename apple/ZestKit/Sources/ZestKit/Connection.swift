@@ -192,8 +192,8 @@ actor Session {
         self.endpoint = endpoint; self.mobile = mobile; self.keys = keys; self.about = about; idle = [Line(wire: wire)]
     }
 
-    static func start(_ endpoint: NWEndpoint, device: Data, secret: Data, mobile: Bool) async throws -> Session {
-        let wire = Wire(endpoint, mobile: mobile), start = SessionStart(mine: try Exchange(), device: device, secret: secret)
+    static func start(_ endpoint: NWEndpoint, secret: Data, mobile: Bool) async throws -> Session {
+        let wire = Wire(endpoint, mobile: mobile), start = SessionStart(mine: try Exchange(), secret: secret)
         let r = try await wire.post("/v2/session", start.message(), within: 10)
         // Anyone on the network could write a refusal, so it is never a reason to forget the server.
         guard r.status == 200 else { throw [403: .denied, 429: .tooManyTries][r.status] ?? ZestError.badMessage }
@@ -371,10 +371,11 @@ actor Session {
         while true {
             switch try await call(method, params(out.count), media: true) {
             case .json(let d): _ = try check(d, None.self); throw ZestError.badMessage
-            case .bytes(let d):
+            case .bytes(let padded):
+                let d = try unpadFile(padded)
                 out += d
                 guard out.count <= limit else { throw ZestError.badMessage }
-                if d.count < 1 << 20 { return out }
+                if d.count < filePart { return out }
             }
         }
     }

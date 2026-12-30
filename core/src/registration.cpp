@@ -40,6 +40,12 @@ Identity registrationIdentity(const Bytes& seed) {
   return Identity::fromSeeds(hkdfExpand(prk, L("ed25519")), hkdfExpand(prk, L("mldsa65")));
 }
 Bytes registrationMessage(const Bytes& lookup, uint64_t time, const Bytes& record) { return lpJoin({L("register"), lookup, be64(time), record}); }
+Bytes handOverMessage(const Bytes& lookup, uint64_t time, const Bytes& to) { return lpJoin({L("hand over"), lookup, be64(time), to}); }
+Json makeHandOver(const Identity& id, const Bytes& lookup, uint64_t time, const Identity& next) {
+  auto to = fingerprint(next.ed.publicBytes(), next.mldsa.publicBytes()), m = handOverMessage(lookup, time, to);
+  return {{"lookup_id", b64(lookup)}, {"time", time}, {"to", b64(to)}, {"ed", b64(id.ed.publicBytes())}, {"mldsa", b64(id.mldsa.publicBytes())},
+          {"sig_ed", b64(id.ed.sign(m))}, {"sig_mldsa", b64(id.mldsa.sign(m))}};
+}
 Json makeRegistration(const Identity& id, const Bytes& lookup, uint64_t time, const Bytes& record) {
   auto m = registrationMessage(lookup, time, record);
   return {{"lookup_id", b64(lookup)}, {"time", time}, {"record", b64(record)}, {"ed", b64(id.ed.publicBytes())}, {"mldsa", b64(id.mldsa.publicBytes())},

@@ -61,19 +61,19 @@ sub Main()
     check("a wrong code", ask({ do: "pair", address: "127.0.0.1:@PORT@", code: "ABCDEFGHJKMNPQRSTUVW" }).problem = "refused" and LoadServer() = invalid)
     check("nobody there", ask({ do: "pair", address: "127.0.0.1:1", code: CleanCode(code) }).problem = "unreachable")
     first = DeviceFromCode(CleanCode(code))
-    lost = StartSession("http://127.0.0.1:@PORT@", first.device, first.secret)  ' an answer that went missing
+    lost = StartSession("http://127.0.0.1:@PORT@", first.secret)  ' an answer that went missing
     check("pairs", lost.problem = invalid and ask({ do: "pair", address: "127.0.0.1:@PORT@", code: CleanCode(code) }).problem = invalid)
     s = LoadServer()
     check("keeps its own secret", s <> invalid and s.device <> first.device.toBase64String() and s.secret = lost.hello.secret and s.lookup <> invalid and s.record <> invalid)
-    check("the code is used up", StartSession(s.base, first.device, first.secret).problem = "refused")
+    check("the code is used up", StartSession(s.base, first.secret).problem = "refused")
     ' Moving on to the next secret, whatever goes missing
     before = s.secret
-    StartSession(s.base, From64(s.device), From64(s.secret))
+    StartSession(s.base, From64(s.secret))
     m.z.session = invalid
     check("after a lost answer", ask({ do: "profile.list", params: {} }).result <> invalid)
     s = LoadServer()
     check("moves to the next secret", s.secret = NextSecret(From64(before)).toBase64String())
-    StartSession(s.base, From64(s.device), From64(s.secret))
+    StartSession(s.base, From64(s.secret))
     m.z.saved.secret = NextSecret(From64(s.secret)).toBase64String()
     m.z.session = invalid
     check("after a lost first message", ask({ do: "profile.list", params: {} }).result <> invalid)

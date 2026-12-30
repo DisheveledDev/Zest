@@ -81,10 +81,12 @@ export class Pairing {
 }
 
 export class Session {
-  static async start(base, device, secret, seconds = 10) {
-    const s = new Session(), kem = ml_kem768.keygen(), xs = x25519.utils.randomSecretKey(), x = x25519.getPublicKey(xs), start = H('zest/2 start', ALG, device, x, kem.publicKey)
+  static async start(base, secret, seconds = 10) {
+    const s = new Session(), kem = ml_kem768.keygen(), xs = x25519.utils.randomSecretKey(), x = x25519.getPublicKey(xs)
+    // Says which TV this is, to the server alone, and is different for every session
+    const tag = expand(secret, A('zest/2 device tag', x)).slice(0, 16), start = H('zest/2 start', ALG, tag, x, kem.publicKey)
     const k = await cipher(expand(extract('zest/2 start', secret), join('zest/2 start', start)))
-    const r = await post(base + '/v2/session', { v: 2, alg: ALG, device: b64(device), x: b64(x), ek: b64(kem.publicKey), payload: b64(await k.seal(ZERO, A('zest/2 start', start), pad({}))) }, seconds)
+    const r = await post(base + '/v2/session', { v: 2, alg: ALG, tag: b64(tag), x: b64(x), ek: b64(kem.publicKey), payload: b64(await k.seal(ZERO, A('zest/2 start', start), pad({}))) }, seconds)
     s.base = base; s.seq = 0
     try { return await s.agree(r, { start, secret, xs, kem: kem.secretKey }) } catch { throw new Problem('refused') }  // whatever answered does not know the secret
   }
@@ -126,6 +128,8 @@ export async function registered(lookup, record, service = window.ZEST_SERVICE |
   return parse(await k.open(ZERO, bytes('zest/1 address'), b.subarray(32)))
 }
 
+// Pictures and subtitles come with their length in front and zeros after, so that their size does not give the title away.
+function unpad(b) { const n = b.length < 4 ? -1 : new DataView(b.buffer, b.byteOffset).getUint32(0); if (n < 0 || n > b.length - 4) throw new Problem('bad'); return b.subarray(4, 4 + n) }
 /** A paired server. Makes a new session when it needs one. `keep` is called when something worth saving has changed. */
 export class Server {
   constructor(saved, keep = () => {}) { this.saved = saved; this.keep = keep; this.session = null; this.going = null; this.who = null }
@@ -136,11 +140,11 @@ export class Server {
     return this.going
   }
   async open() {
-    const device = raw(this.saved.device), secret = raw(this.saved.secret), all = this.bases()
+    const secret = raw(this.saved.secret), all = this.bases()
     // All at once, and the first that is the right server wins. A refusal says more than an address that does not answer.
     const s = await new Promise((ok, no) => {
       let left = 1, last = new Problem('offline'), done = false, asked = false
-      const lost = e => { if (e && e.code !== 'offline') last = e; if (--left === 1 && !asked) look(); if (!left) no(last) }, go = b => { left++; Session.start(b, device, secret).then(s => { done = true; ok(s) }, lost) }
+      const lost = e => { if (e && e.code !== 'offline') last = e; if (--left === 1 && !asked) look(); if (!left) no(last) }, go = b => { left++; Session.start(b, secret).then(s => { done = true; ok(s) }, lost) }
       // Where it is registered, if none of the known addresses answers soon.
       const look = async () => { if (asked || done) return; asked = true; try { if (this.saved.lookup) (await registered(this.saved.lookup, this.saved.record)).map(placeOf).filter(b => !all.includes(b)).forEach(go) } catch {} lost() }
       all.forEach(go); setTimeout(look, all.length ? 1500 : 0)
@@ -167,7 +171,7 @@ export class Server {
   /** A whole picture or subtitle file, which comes in parts. */
   async file(method, params) {
     const parts = []; let at = 0
-    for (;;) { const p = await this.media(method, { ...params, offset: at }); parts.push(p); at += p.length; if (p.length < 1 << 20 || at > 40 << 20) return join(...parts) }
+    for (;;) { const p = unpad(await this.media(method, { ...params, offset: at })); parts.push(p); at += p.length; if (p.length < (1 << 20) - 4 || at > 40 << 20) return join(...parts) }
   }
   async list() {
     const all = { libraries: [], items: [], continue: [] }; let offset = 0

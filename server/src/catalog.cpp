@@ -132,7 +132,7 @@ Catalog::Catalog(const fs::path& file) {
   sqlite3_busy_timeout(db_, 5000);
   exec(db_, "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;");
   int64_t v; { Stmt q(db_, "PRAGMA user_version"); q.step(); v = q.num(0); }
-  if (v > 11) throw Error("this library was made by a newer version of Zest");
+  if (v > 12) throw Error("this library was made by a newer version of Zest");
   if (v == 0) {
     Transaction t(db_);
     exec(db_, R"(
@@ -252,6 +252,8 @@ Catalog::Catalog(const fs::path& file) {
   // frame: a picture from half way through each episode, and how long it is in seconds. stamp: the file it was taken from.
   if (v < 10) exec(db_, "BEGIN; CREATE TABLE frame(item TEXT PRIMARY KEY, stamp TEXT NOT NULL, length REAL NOT NULL, data BLOB NOT NULL); PRAGMA user_version = 10; COMMIT");
   if (v < 11) exec(db_, "BEGIN; ALTER TABLE profile ADD COLUMN audio TEXT NOT NULL DEFAULT ''; ALTER TABLE profile ADD COLUMN subtitles TEXT NOT NULL DEFAULT ''; ALTER TABLE profile ADD COLUMN layout TEXT NOT NULL DEFAULT ''; PRAGMA user_version = 11; COMMIT");
+  // upload: see uploads.hpp. The row with no ID says when files were last being put in their places.
+  if (v < 12) exec(db_, "BEGIN; CREATE TABLE upload(id TEXT PRIMARY KEY, root TEXT NOT NULL, library INTEGER NOT NULL, state TEXT NOT NULL, why TEXT NOT NULL, progress REAL NOT NULL, data TEXT NOT NULL, updated INTEGER NOT NULL); PRAGMA user_version = 12; COMMIT");
 }
 Catalog::~Catalog() { sqlite3_close(db_); }
 

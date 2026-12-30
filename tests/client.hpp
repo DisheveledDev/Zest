@@ -73,12 +73,12 @@ class Pairer {
 
 class Client {
  public:
-  Client(uint16_t port, const Bytes& device, const Bytes& secret, const std::string& alg = kAlg) : port_(port), alg_(alg), w_(new Wire(port)) {
+  Client(uint16_t port, const Bytes& secret, const std::string& alg = kAlg) : port_(port), alg_(alg), w_(new Wire(port)) {
     const bool basic = alg == kBasic;
     auto x = Key::generate("X25519"), kem = Key::generate("ML-KEM-768");
     auto mine = basic ? randomBytes(32) : x.publicBytes(), ek = basic ? Bytes{} : kem.publicBytes();
-    auto start = startHash(alg, device, mine, ek);
-    first = {{"v", 2}, {"alg", alg}, {"device", b64(device)}, {basic ? "nonce" : "x", b64(mine)}, {"payload", b64(sealAs(alg, startKey(alg, secret, start), 0, lpJoin({bytes("zest/2 start"), start}), padded(Json::object())))}};
+    auto tag = startTag(secret, mine), start = startHash(alg, tag, mine, ek);
+    first = {{"v", 2}, {"alg", alg}, {"tag", b64(tag)}, {basic ? "nonce" : "x", b64(mine)}, {"payload", b64(sealAs(alg, startKey(alg, secret, start), 0, lpJoin({bytes("zest/2 start"), start}), padded(Json::object())))}};
     if (!basic) first["ek"] = b64(ek);
     auto r = good(w_->post("/v2/session", first));
     sid = binField(r, "sid", 16);
@@ -99,7 +99,8 @@ class Client {
     auto g = w_->post("/v2/media", message(method, params, true, s));
     if (!g.media()) return read(g, s)["error"]["code"];
     auto n = readBe64(g.body.data());
-    return str(openAs(alg_, k_.server, n, replyAad(true, alg_, sid, s, n), Bytes(g.body.begin() + 8, g.body.end())));
+    auto b = openAs(alg_, k_.server, n, replyAad(true, alg_, sid, s, n), Bytes(g.body.begin() + 8, g.body.end()));
+    return str(method == "media.read" || method == "stream.read" ? b : unpadFile(b));
   }
   void reconnect() { w_.reset(new Wire(port_)); }
   Wire& wire() { return *w_; }

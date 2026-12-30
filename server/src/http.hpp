@@ -13,8 +13,10 @@ Response jsonResponse(const Json& j);
 
 // Small HTTPS server: one request per connection. Never logs requests. Without a context it speaks plain
 // HTTP, for use on loopback behind a proxy.
+// `room` says how much one request may bring, from its headers alone and before any of it is read. 64 KiB if not given.
 // At most `most` connections at once, and 24 from one address. Without `ctx` it is plain HTTP for a proxy, which has to limit addresses itself.
-[[noreturn]] void serveHttps(int fd, SSL_CTX* ctx, bool homeNetworkOnly, std::function<Response(const Request&)> handle, int most = 64);
+[[noreturn]] void serveHttps(int fd, SSL_CTX* ctx, bool homeNetworkOnly, std::function<Response(const Request&)> handle, int most = 64,
+                             std::function<size_t(const Request&)> room = {});
 
 struct Fetch {
   std::string ca{};           // extra trusted certificate, for tests and private servers
@@ -27,10 +29,11 @@ Fetched fetch(const std::string& method, const std::string& url, const std::stri
 // Calls the central service. Everything is encrypted to the service itself, inside HTTPS.
 class CentralClient {
  public:
-  CentralClient(std::string url, Fetch options) : url_(std::move(url)), options_(std::move(options)) {}
+  // With a relay, messages go there. The key still comes from the service itself, or the relay could give one of its own and read them.
+  CentralClient(std::string url, Fetch options, std::string relay = {}) : url_(std::move(url)), relay_(std::move(relay)), options_(std::move(options)) {}
   std::pair<int, Json> call(const std::string& what, const Json& body);  // {status, body}
  private:
-  std::string url_;
+  std::string url_, relay_;
   Fetch options_;
   std::mutex m_;  // for the key; calls themselves can overlap
   Json key_;

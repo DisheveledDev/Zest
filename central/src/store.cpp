@@ -15,7 +15,8 @@
 namespace zest {
 namespace {
 constexpr int64_t kExpire = 30 * 86400;
-std::string now() { return std::to_string(int64_t(::time(nullptr))); }
+// The start of today. Exact times would show which questions came together, and so perhaps whose they were.
+std::string now() { return std::to_string(int64_t(::time(nullptr)) / 86400 * 86400); }
 
 class Sqlite : public Database {
  public:
@@ -125,7 +126,7 @@ std::unique_ptr<Database> openPostgres() {
 #endif
 }
 
-Store::Store(std::unique_ptr<Database> db) : db_(std::move(db)) {
+Store::Store(std::unique_ptr<Database> db, Bytes key) : db_(std::move(db)), nameKey_(hkdfExpand(key, bytes("zest entry names"))), dataKey_(hkdfExpand(key, bytes("zest entry data"))) {
   db_->run("CREATE TABLE IF NOT EXISTS entry(key TEXT PRIMARY KEY, fetched BIGINT NOT NULL, data TEXT NOT NULL)");
   db_->run("CREATE TABLE IF NOT EXISTS usage(day BIGINT PRIMARY KEY, count BIGINT NOT NULL)");
   db_->run("CREATE TABLE IF NOT EXISTS tokens(day BIGINT PRIMARY KEY, count BIGINT NOT NULL)");
@@ -153,6 +154,48 @@ Store::Store(std::unique_ptr<Database> db) : db_(std::move(db)) {
            "FROM titles t LEFT JOIN files f ON f.imdb = t.imdb AND f.season = t.season AND t.episode BETWEEN f.episode AND (CASE WHEN f.last > f.episode THEN f.last ELSE f.episode END) GROUP BY t.imdb, t.season, t.episode");
   fillTitles();
   fillPosters();
+  sealAll();
+}
+// Pictures and their addresses are already kept under a hash.
+static bool byHash(const std::string& key) { return key.starts_with("offer|") || key.starts_with("web|image|"); }
+std::string Store::hidden(const std::string& key) const {
+  auto bar = key.find('|');
+  if (bar == key.npos || byHash(key)) return key;
+  return key.substr(0, bar) + "|~" + hex(hkdfExpand(nameKey_, bytes(key), 20));
+}
+static bool isHidden(const std::string& name) {
+  auto bar = name.find('|');
+  return byHash(name) || (bar != name.npos && name.size() == bar + 42 && name[bar + 1] == '~' && name.find_first_not_of("0123456789abcdef", bar + 2) == name.npos);
+}
+static const std::string kSealed = "z1:";
+std::string Store::sealed(const std::string& name, const std::string& data) const {
+  if (data.empty()) return "";
+  auto salt = randomBytes(16);
+  return kSealed + b64(concat({salt, seal(hkdfExpand(dataKey_, lpJoin({salt, bytes(name)})), 0, bytes(name), bytes(data))}));
+}
+std::string Store::opened(const std::string& name, const std::string& data) const {
+  if (!data.starts_with(kSealed)) return data;  // from before they were
+  try {
+    auto b = unb64(data.substr(kSealed.size()));
+    if (b.size() < 32) return "";
+    Bytes salt(b.begin(), b.begin() + 16);
+    return str(open(hkdfExpand(dataKey_, lpJoin({salt, bytes(name)})), 0, bytes(name), Bytes(b.begin() + 16, b.end())));
+  } catch (const Error&) { return ""; }
+}
+// For a database from before any of this. Each step can be repeated, so it does not matter if it is interrupted.
+void Store::sealAll() {
+  for (auto [table, column] : {std::pair<std::string, std::string>{"entry", "fetched"}, {"titles", "updated"}, {"titles", "tried"}, {"posters", "updated"}, {"address", "updated"}})
+    db_->run("UPDATE " + table + " SET " + column + " = " + column + " - " + column + " % 86400 WHERE " + column + " % 86400 <> 0");
+  std::vector<std::string> keys;
+  db_->run("SELECT key FROM entry WHERE data NOT LIKE 'z1:%'", {}, [&](auto& r) { keys.push_back(r[0]); });
+  for (auto& k : keys) {
+    const auto name = isHidden(k) ? k : hidden(k);
+    std::string data, fetched;
+    db_->run("SELECT data, fetched FROM entry WHERE key = $1", {k}, [&](auto& r) { data = r[0]; fetched = std::to_string(std::stoll(r[1])); });
+    if (fetched.empty() || (name == k && data.empty())) continue;
+    db_->run("INSERT INTO entry VALUES($1, " + fetched + ", $2) ON CONFLICT(key) DO UPDATE SET data = CASE WHEN entry.data LIKE 'z1:%' THEN entry.data ELSE excluded.data END", {name, sealed(name, data)});
+    if (name != k) db_->run("DELETE FROM entry WHERE key = $1", {k});
+  }
 }
 // For a database from when pictures were kept among the other answers, and titles did not say which was theirs. Each step can be
 // repeated, so it does not matter if it is interrupted.
@@ -169,8 +212,8 @@ void Store::fillPosters() {
   for (auto& k : keys) {
     auto ref = k.substr(old.size());
     std::string picture, address, fetched;
-    db_->run("SELECT data, fetched FROM entry WHERE key = $1", {k}, [&](auto& r) { auto d = Json::parse(r[0], nullptr, false); if (d.is_object() && d.contains("picture") && d["picture"].is_string()) picture = d["picture"]; fetched = r[1]; });
-    db_->run("SELECT data FROM entry WHERE key = $1", {"offer|" + ref}, [&](auto& r) { address = r[0]; });
+    db_->run("SELECT data, fetched FROM entry WHERE key = $1", {k}, [&](auto& r) { auto d = Json::parse(opened(k, r[0]), nullptr, false); if (d.is_object() && d.contains("picture") && d["picture"].is_string()) picture = d["picture"]; fetched = r[1]; });
+    db_->run("SELECT data FROM entry WHERE key = $1", {"offer|" + ref}, [&](auto& r) { address = opened("offer|" + ref, r[0]); });
     if (!picture.empty()) { putPoster(ref, address, picture.starts_with("iVBOR") ? "image/png" : "image/jpeg", picture); db_->run("UPDATE posters SET updated = " + std::to_string(std::stoll(fetched)) + " WHERE ref = $1", {ref}); }
     forget(k);
   }
@@ -190,7 +233,7 @@ std::vector<std::string> Store::missingPosters() {
   db_->run("SELECT DISTINCT poster FROM titles t WHERE poster <> '' AND (SELECT count(*) FROM posters) < " + std::to_string(kPictures) + " AND NOT EXISTS (SELECT 1 FROM posters p WHERE p.ref = t.poster) AND NOT EXISTS (SELECT 1 FROM entry e WHERE e.key = 'web|image|' || t.poster) ORDER BY poster LIMIT 200", {}, [&](auto& r) { out.push_back(r[0]); });
   return out;
 }
-void Store::forget(const std::string& key) { db_->run("DELETE FROM entry WHERE key = $1", {key}); }
+void Store::forget(const std::string& key) { db_->run("DELETE FROM entry WHERE key = $1", {hidden(key)}); }
 // Once, for a database from before it had titles: from the answers and votes it already holds.
 void Store::fillTitles() {
   bool any = false;
@@ -199,7 +242,7 @@ void Store::fillTitles() {
   std::vector<Title> found;
   std::set<std::string> seen;
   db_->run("SELECT data, key FROM entry WHERE data <> '' AND (key LIKE 'film|%' OR key LIKE 'series|%' OR key LIKE 'id|%') LIMIT 100000", {}, [&](auto& r) {
-    auto d = Json::parse(r[0], nullptr, false);
+    auto d = Json::parse(opened(r[1], r[0]), nullptr, false);
     if (!d.is_object()) return;
     auto text = [&](const char* k) { auto i = d.find(k); return i != d.end() && i->is_string() ? i->template get<std::string>() : ""; };
     auto imdb = text("imdb"), kind = text("kind"), title = text("title");
@@ -243,12 +286,17 @@ void Store::keep(const std::vector<Title>& titles, bool partial) {
 }
 std::optional<Store::Entry> Store::get(const std::string& key) {
   std::optional<Entry> e;
-  db_->run("SELECT " + now() + " - fetched, data FROM entry WHERE key = $1", {key}, [&](auto& r) { e = Entry{std::stoll(r[0]), r[1]}; });
+  const auto name = hidden(key);
+  db_->run("SELECT " + now() + " - fetched, data FROM entry WHERE key = $1", {name}, [&](auto& r) {
+    auto data = opened(name, r[1]);
+    if (!data.empty() || r[1].empty()) e = Entry{std::stoll(r[0]), data};
+  });
   return e;
 }
 // A title that disappears upstream keeps the details we already had.
 void Store::put(const std::string& key, const std::string& data) {
-  db_->run("INSERT INTO entry VALUES($1, " + now() + ", $2) ON CONFLICT(key) DO UPDATE SET fetched = excluded.fetched, data = CASE WHEN excluded.data = '' THEN entry.data ELSE excluded.data END", {key, data});
+  const auto name = hidden(key);
+  db_->run("INSERT INTO entry VALUES($1, " + now() + ", $2) ON CONFLICT(key) DO UPDATE SET fetched = excluded.fetched, data = CASE WHEN excluded.data = '' THEN entry.data ELSE excluded.data END", {name, sealed(name, data)});
 }
 // The first registration for an ID fixes its owner; afterwards only that key can change it, and
 // only with a newer time, so an old registration cannot be replayed. One statement, so two at once cannot both pass.
@@ -257,6 +305,12 @@ bool Store::registerAddress(const std::string& lookup, const std::string& owner,
   bool good = false;
   db_->run("INSERT INTO address VALUES($1, $2, " + std::to_string(time) + ", " + now() + ", $3) ON CONFLICT(lookup) DO UPDATE SET time = excluded.time, updated = excluded.updated, record = excluded.record "
            "WHERE address.owner = excluded.owner AND address.time < excluded.time RETURNING 1", {lookup, owner, record}, [&](auto&) { good = true; });
+  return good;
+}
+bool Store::handOver(const std::string& lookup, const std::string& owner, int64_t time, const std::string& to) {
+  bool good = false;
+  // The new key counts its times from the start. None of the old key's requests can be used again, because it is no longer the owner.
+  db_->run("UPDATE address SET owner = $1, time = -1 WHERE lookup = $2 AND owner = $3 AND time < " + std::to_string(time) + " RETURNING 1", {to, lookup, owner}, [&](auto&) { good = true; });
   return good;
 }
 std::string Store::owner(const std::string& lookup) {
@@ -282,9 +336,14 @@ void Store::share(const Shared& s, const std::string& vote) {
 }
 std::optional<Store::Title> Store::unfinished(int64_t gap) {
   std::optional<Title> t;
-  db_->run("SELECT imdb, kind, title, data, year FROM titles WHERE season = 0 AND episode = 0 AND title <> '' AND tried <= " + now() + " - " + std::to_string(gap) + " AND (added = '' OR waiting LIKE '%TVmaze%' OR waiting LIKE '%Wikipedia%' OR waiting LIKE '%poster%') ORDER BY tried, updated, imdb LIMIT 1", {},
-           [&](auto& r) { t = Title{r[0], r[1], r[2], r[3], 0, 0, std::stoll(r[4])}; });
-  if (t) db_->run("UPDATE titles SET tried = " + now() + " WHERE imdb = $1 AND season = 0 AND episode = 0", {t->imdb});
+  const int64_t at = ::time(nullptr);
+  std::lock_guard l(m_);
+  std::erase_if(tried_, [&](auto& x) { return x.second <= at - gap; });
+  db_->run("SELECT imdb, kind, title, data, year FROM titles WHERE season = 0 AND episode = 0 AND title <> '' AND (added = '' OR waiting LIKE '%TVmaze%' OR waiting LIKE '%Wikipedia%' OR waiting LIKE '%poster%') ORDER BY tried, updated, imdb LIMIT 500", {},
+           [&](auto& r) { if (!t && !tried_.count(r[0])) t = Title{r[0], r[1], r[2], r[3], 0, 0, std::stoll(r[4])}; });
+  if (!t) return t;
+  tried_[t->imdb] = at;
+  db_->run("UPDATE titles SET tried = " + now() + " WHERE imdb = $1 AND season = 0 AND episode = 0", {t->imdb});
   return t;
 }
 void Store::tidy(int64_t pictures, int64_t pages) {
@@ -313,9 +372,14 @@ std::vector<Store::Shared> Store::shared(const std::string& prefix) {
   std::vector<Shared> out;
   // With each title, so that the home server need not ask about its own file and so give away which one it has.
   db_->run("SELECT s.hash, s.kind, s.imdb, s.season, s.episode, s.last, s.servers, s.extra, coalesce(t.title, ''), coalesce(t.year, 0) FROM (SELECT hash, kind, imdb, season, episode, last, count(*) AS servers, max(extra) AS extra "
-           "FROM shared WHERE hash >= $1 AND hash < $2 GROUP BY hash, kind, imdb, season, episode, last ORDER BY count(*) DESC, hash LIMIT 500) AS s LEFT JOIN titles t ON t.imdb = s.imdb AND t.season = 0 AND t.episode = 0 AND t.kind = s.kind ORDER BY s.servers DESC, s.hash",
+           "FROM shared WHERE hash >= $1 AND hash < $2 GROUP BY hash, kind, imdb, season, episode, last ORDER BY count(*) DESC, hash LIMIT 600) AS s LEFT JOIN titles t ON t.imdb = s.imdb AND t.season = 0 AND t.episode = 0 AND t.kind = s.kind ORDER BY s.servers DESC, s.hash",
            {prefix, prefix + "g"}, [&](auto& r) { out.push_back({r[0], r[1], r[2], std::stoll(r[3]), std::stoll(r[4]), std::stoll(r[5]), std::stoll(r[6]), r[7], r[8], std::stoll(r[9])}); });
   return out;
+}
+int64_t Store::files() {
+  int64_t n = 0;
+  db_->run("SELECT count(DISTINCT hash) FROM shared", {}, [&](auto& r) { n = std::stoll(r[0]); });
+  return n;
 }
 bool Store::tokens(int64_t used, int64_t limit) {
   auto day = std::to_string(::time(nullptr) / 86400);

@@ -46,6 +46,16 @@ Bytes padded(const Json& j) {
   return bytes(s);
 }
 
+Bytes padFile(const Bytes& b) {
+  auto out = concat({be32(uint32_t(b.size())), b});
+  out.resize(std::bit_ceil(std::max(kLeastFile, out.size())));
+  return out;
+}
+Bytes unpadFile(const Bytes& b) {
+  if (b.size() < 4 || readBe32(b.data()) > b.size() - 4) throw Error("bad message");
+  return Bytes(b.begin() + 4, b.begin() + 4 + readBe32(b.data()));
+}
+
 std::string normaliseEmail(std::string s) {
   auto a = s.find_first_not_of(" \t\r\n"), z = s.find_last_not_of(" \t\r\n");
   if (a == std::string::npos) return "";
@@ -100,7 +110,8 @@ Credential fromOneTimeCode(const std::string& code) {
 }
 Bytes nextSecret(const Bytes& secret) { return hkdfExpand(secret, L2("next")); }
 static size_t keySize(const std::string& alg) { return alg == kBasic ? 64 : 32; }
-Bytes startHash(const std::string& alg, const Bytes& device, const Bytes& x, const Bytes& ek) { return H({L2("start"), bytes(alg), device, x, ek}); }
+Bytes startTag(const Bytes& secret, const Bytes& x) { return hkdfExpand(secret, lpJoin({L2("device tag"), x}), 16); }
+Bytes startHash(const std::string& alg, const Bytes& tag, const Bytes& x, const Bytes& ek) { return H({L2("start"), bytes(alg), tag, x, ek}); }
 Bytes startKey(const std::string& alg, const Bytes& secret, const Bytes& start) { return hkdfExpand(hkdfExtract(L2("start"), secret), concat({L2("start"), start}), keySize(alg)); }
 SessionKeys sessionKeys(const std::string& alg, const Bytes& secret, const Bytes& shared, const Bytes& start, const Bytes& sid, const Bytes& x, const Bytes& ct) {
   auto th = H({L2("session transcript"), start, sid, x, ct}), prk = hkdfExtract(secret, shared);

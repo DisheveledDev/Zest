@@ -25,7 +25,7 @@ How a device connects to a home server, and how it is all encrypted, is in [Zest
 | `season.get` | `item` | `episodes: [{id, summary, seconds, picture}]`, for every episode of the season this one is in. `seconds` is 0 until it is known. `picture` is empty without one and changes when the picture does; read it with `artwork.read` |
 | `item.get` | `item` | `summary, show_summary, certificate, rating, genres, cast, subtitles: [{language, format, kind}], credit`. `credit` is true when OMDb details are included |
 | `media.read` | `item, offset, length` (up to 1 MiB) | Those bytes of the file |
-| `artwork.read` | `item, offset`, and `show: true` for a series poster | Up to 1 MiB of the picture. A shorter or empty reply is the last |
+| `artwork.read` | `item, offset`, and `show: true` for a series poster | Up to 1,048,572 bytes of the picture, [padded](PROTOCOL-2.md#messages). A shorter or empty one is the last |
 | `subtitle.read` | `item, index, offset` | As `artwork.read`: the original subtitle file, or WebVTT made from one stored inside the video |
 | `stream.open`, `stream.read`, `stream.link` | | Video for TVs. See [Playing video](PROTOCOL-2.md#playing-video) |
 | `picture.read` | `image, offset` | As `artwork.read`: one of the posters `identify.pictures` offered |
@@ -53,11 +53,14 @@ Ordinary HTTPS, with every message also encrypted to the service. Binary values 
 |---|---|---|
 | `register` | `lookup_id, time, record, ed, mldsa, sig_ed, sig_mldsa` | `{}`, or 409 if the ID belongs to another key or `time` is not newer |
 | `locate` | `lookup_id` | `record`. An unknown ID gets a consistent fake that looks the same |
+| `hand_over` | `lookup_id, time, to`, and `ed, mldsa, sig_ed, sig_mldsa` of the present owner | `{}`. The record then belongs to `to`, the hash of another pair of keys. Servers use it once, to move from one signing key to one for each record |
 | `address` | nothing | `address`: the caller's public IP |
 | `reach` | `port`, 1024 to 65535 | `address` and `open`: whether that port on the caller's own public IP accepts a connection. The service sends nothing over it and closes it. No other address can be asked about |
 | `metadata` | `type` (`film`, `series`, `season`, `id`, `search`) with `title`, `year`, `season` or `imdb`. A `search` also has `kind` (`film` or `series`) and returns up to 10 `results`. A `season` takes either `title` or the series' `imdb` | `found`, `data` |
+| `shared` | `prefix`, the first 0 to 5 characters of a file's fingerprint | `length` and `files`: what people said about each file whose fingerprint starts with the first `length` characters. The service asks for no more characters than it needs for each beginning to cover many files, and a home server starts with none |
 
-- Signing keys: `prk = HKDF-Extract("zest/1 registration", server Ed25519 seed)`, then HKDF-Expand with `zest/1 ed25519` and `zest/1 mldsa65`.
+- **Relays.** `POST /v1/message` may come through a relay, which sees who asks and not what. The service has a list of the relays it knows, and accepts only `metadata`, `shared` and `share` from them. A home server started with `--relay` still fetches the service's key directly, so a relay cannot put its own in its place. `deploy/zest-relay.nginx` sets one up.
+- Each record has signing keys of its own, so that nobody can match two records of one server: `prk = HKDF-Extract("zest/1 registration", seed)`, where `seed = HKDF-Expand(HKDF-Extract("zest/2 device record", server Ed25519 seed), lookup_id)`, then HKDF-Expand with `zest/1 ed25519` and `zest/1 mldsa65`.
 - Both keys sign `LP("zest/1 register") || LP(lookup_id) || LP(u64 time) || LP(record)`.
 - Record, always 1,072 bytes: `salt (32) || AES-256-GCM(HKDF-Expand(record_key, "zest/1 address" || salt), zero nonce, AAD "zest/1 address", JSON padded to 1,024 bytes)`.
 - Record JSON: a list of `{host, port}`, the public address first. An empty list means remote access is off.

@@ -1,5 +1,6 @@
 #pragma once
 #include <filesystem>
+#include <map>
 #include <mutex>
 #include <optional>
 #include "zest/protocol.hpp"
@@ -9,7 +10,7 @@ namespace fs = std::filesystem;
 // strong: whether the private code is hard to guess, for the warnings in the web admin. 1 yes, 0 no, -1 if it was chosen before Zest kept note.
 // seed: signs this server's address record. devices: encrypts what is kept about each device.
 struct Config { Bytes seed, devices, lookup, record, pairing; std::string media; int strong = -1; };
-struct RemoteSetting { bool on = false, listed = false; uint64_t time = 0; };  // listed: an address may be registered. time: of the last registration
+struct RemoteSetting { bool on = false, listed = false; uint64_t time = 0; std::map<std::string, uint64_t> times{}; };  // listed: an address may be registered. times: of the last registration of each. time: the same for all, until version 0.1.4
 // id: its number in hex. status: pending, approved, or code for a TV that has not used its one-time code yet. alone: approved by nobody.
 // fresh: has not connected since it was approved. next: the number it is changing to, for a basic device.
 struct Device {
@@ -31,7 +32,9 @@ class State {
   RemoteSetting remote() const;
   void setRemote(bool on);
   void setListed(bool listed);
-  uint64_t registering();                       // the time to register with, which is always later than the last
+  // The time to register an address with: later than the last for that ID, and otherwise up to a day out. Each ID counts for itself,
+  // so that nothing kept by the service shows which ones changed together.
+  uint64_t registering(const Bytes& lookup);
   bool letIn() const;                           // whether new devices are approved without asking
   void setLetIn(bool on);
   std::string layout() const;                   // how libraries are laid out for profiles that have not chosen: "library" or "categories"
@@ -48,7 +51,8 @@ class State {
   std::optional<Device> device(const std::string& id) const;
   bool request(Device d, const Bytes& secret);   // false if too many are waiting
   std::string addCode(const std::string& name);  // a one-time code for a basic device; empty if too many are unused
-  std::optional<std::pair<Device, Secrets>> secrets(const std::string& id) const;  // by its number, or the one it is changing to
+  // The device that made this tag, with its secret or the one it is changing to. Every device is tried, so that the time taken does not say which.
+  std::optional<std::pair<Device, Secrets>> called(const std::string& alg, const Bytes& tag, const Bytes& x) const;
   // A basic device started a session with `used`. Returns its next secret, and its next number if that changes too.
   struct Turn { std::string id, name; Bytes secret; };  // its number now, and the number and secret it moves to
   Turn turn(const std::string& id, const Bytes& used);

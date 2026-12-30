@@ -179,8 +179,15 @@ void Remote::run() {
   }
 }
 bool Remote::publish(const Config& c, const Json& places) {
-  const auto id = registrationIdentity(c.seed);
-  auto status = central_->call("register", makeRegistration(id, c.lookup, state_.registering(), sealRecord(c.record, places))).first;
+  const auto put = [&](const Identity& id) { return central_->call("register", makeRegistration(id, c.lookup, state_.registering(c.lookup), sealRecord(c.record, places))).first; };
+  const auto own = recordIdentity(c.seed, c.lookup);
+  auto status = put(own);
+  if (status == 409) {  // it may still be registered with the one key that a server used for everything until version 0.1.4
+    const auto old = registrationIdentity(c.seed);
+    auto moved = central_->call("hand_over", makeHandOver(old, c.lookup, state_.registering(c.lookup), own)).first;
+    if (moved == 200) status = put(own);
+    else if (moved == 404) status = put(old);  // a service that has not been updated yet
+  }
   if (status != 200 && status != 409) throw Error("not registered");
   return status == 200;  // 409: it belongs to another server
 }
@@ -190,7 +197,7 @@ void Remote::publishEach(const Config& c, const Json& places, bool again) {
   for (auto& d : state_.listings()) {
     const auto want = d.gone ? Json::array() : fits;
     if (auto i = each_.find(d.id); !again && !d.gone && i != each_.end() && i->second == want) continue;
-    auto status = central_->call("register", makeRegistration(recordIdentity(c.seed, d.lookup), d.lookup, state_.registering(), sealRecordBasic(d.record, want))).first;
+    auto status = central_->call("register", makeRegistration(recordIdentity(c.seed, d.lookup), d.lookup, state_.registering(d.lookup), sealRecordBasic(d.record, want))).first;
     if (status != 200 && status != 409) throw Error("not registered");
     if (d.gone) { state_.unlisted(d.id); each_.erase(d.id); } else each_[d.id] = want;
   }
